@@ -23,7 +23,7 @@ pub const POLICY_MUTED_SERVERS_BADGE: u32 = 1 << 21;
 #[phencord_sdk::plugin_v2(
     id = "mutedServersActivityBadge",
     name = "MutedServersActivityBadge",
-    description = "Keeps the servers activity badge visible even when server is muted.",
+    description = "Shows the small activity icon, such as for voice chats, on muted servers too",
     authors = ["aerosstube"],
     tags = ["Servers", "Appearance", "Activity", "Voice"],
     default_enabled = false,

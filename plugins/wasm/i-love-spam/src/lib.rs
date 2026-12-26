@@ -26,7 +26,7 @@ const SPAM_CSS: &str = "\
 #[phencord_sdk::plugin(
     id = "iLoveSpam",
     name = "iLoveSpam",
-    description = "Do not hide messages from 'likely spammers'",
+    description = "Shows messages from accounts Discord marked as spammers instead of collapsing them",
     authors = ["aerosstube"],
     tags = ["Utility", "Chat"],
     default_enabled = false,

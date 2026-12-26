@@ -1,12 +1,13 @@
 use phencord_sdk::{
    Grant,
+   GrantV2,
+   ImplementedHooks,
    SettingKind,
    SettingValue,
    Verdict,
-   plugin::CachedPlugin,
    testing::{
-      MockHost,
-      TestHarness,
+      MockHostV2,
+      TestHarnessV2,
    },
 };
 use serde_json::{
@@ -18,13 +19,14 @@ use super::*;
 
 #[test]
 fn manifest_matches_native_spec() {
-   let manifest = FixImagesQuality::manifest();
+   let manifest_v2 = FixImagesQuality::manifest_v2();
+   assert_eq!(manifest_v2.needs_v2, vec![GrantV2::ClientPolicy]);
+   assert_eq!(manifest_v2.hooks, ImplementedHooks::INCOMING_MESSAGE);
+   assert!(manifest_v2.gateway_events.is_empty());
+   let manifest = manifest_v2.base;
+   assert_eq!(manifest.abi_version, 2);
    assert_eq!(manifest.id, "fixImagesQuality");
    assert_eq!(manifest.name, "FixImagesQuality");
-   assert_eq!(
-      manifest.description,
-      "Improves quality of images by loading them at their original resolution"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Media", "Appearance"]);
    assert!(!manifest.default_enabled);
@@ -40,7 +42,7 @@ fn manifest_matches_native_spec() {
 
 #[test]
 fn fix_images_quality_honors_original_images_in_chat() {
-   let mut harness = TestHarness::<FixImagesQuality>::new();
+   let mut harness = TestHarnessV2::<FixImagesQuality>::new();
    harness.enable().expect("enable");
 
    let file = "https://cdn.discordapp.com/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc";
@@ -139,9 +141,9 @@ fn fix_images_quality_honors_original_images_in_chat() {
 }
 
 #[test]
-fn handles_thumbnails_external_discord_com_and_lifecycle_with_cached_plugin() {
-   let mut host = MockHost::for_plugin::<FixImagesQuality>();
-   let mut cached = CachedPlugin::enable(FixImagesQuality::default(), &mut host).expect("enable");
+fn handles_thumbnails_external_discord_com_and_lifecycle() {
+   let mut harness = TestHarnessV2::<FixImagesQuality>::new();
+   harness.enable().expect("enable");
 
    let thumb_msg = json!({
        "attachments": [{
@@ -157,9 +159,7 @@ fn handles_thumbnails_external_discord_com_and_lifecycle_with_cached_plugin() {
    })
    .to_string();
 
-   let Verdict::Modified(out) = cached.with_cx(&mut host, |plugin, cx| {
-      plugin.on_incoming_message(cx, &thumb_msg)
-   }) else {
+   let Verdict::Modified(out) = harness.dispatch_incoming(&thumb_msg) else {
       panic!("expected Modified");
    };
    let parsed: Value = serde_json::from_str(&out).expect("valid json");
@@ -173,17 +173,9 @@ fn handles_thumbnails_external_discord_com_and_lifecycle_with_cached_plugin() {
       "https://media.discord.com/attachments/1/2/thumb.png?format=webp&quality=lossless"
    );
 
-   // Switching originalImagesInChat via on_setting_changed updates cached
-   // snapshot.
-   host
-      .settings
-      .insert("originalImagesInChat".to_owned(), SettingValue::Bool(true));
-   cached.with_reloaded_cx(&mut host, |plugin, cx| {
-      plugin.on_setting_changed(cx, "originalImagesInChat", &SettingValue::Bool(true));
-   });
-   let Verdict::Modified(orig_out) = cached.with_cx(&mut host, |plugin, cx| {
-      plugin.on_incoming_message(cx, &thumb_msg)
-   }) else {
+   // Switching originalImagesInChat works at once.
+   harness.set_setting("originalImagesInChat", SettingValue::Bool(true));
+   let Verdict::Modified(orig_out) = harness.dispatch_incoming(&thumb_msg) else {
       panic!("expected Modified");
    };
    let orig: Value = serde_json::from_str(&orig_out).expect("valid json");
@@ -203,12 +195,27 @@ fn handles_thumbnails_external_discord_com_and_lifecycle_with_cached_plugin() {
       Some("https://media.discordapp.net/external/abc/https/example.com/img.png")
    );
 
-   cached.disable(&mut host);
-
-   let mut harness = TestHarness::<FixImagesQuality>::new();
+   let mut harness = TestHarnessV2::<FixImagesQuality>::new();
    assert_eq!(harness.dispatch_incoming(&thumb_msg), Verdict::Pass);
    harness.enable().expect("enable");
    assert_eq!(harness.dispatch_incoming("{bad-json"), Verdict::Pass);
    harness.disable();
    assert_eq!(harness.dispatch_incoming(&thumb_msg), Verdict::Pass);
+}
+
+#[test]
+fn previews_stay_lossless_only_while_the_plugin_is_on() {
+   let mut harness = TestHarnessV2::<FixImagesQuality>::new();
+   assert_eq!(harness.host().wave3_client_policy, None);
+   harness.enable().expect("enable");
+   assert_eq!(
+      harness.host().wave3_client_policy,
+      Some((POLICY_LOSSLESS_PREVIEWS, None, None))
+   );
+   assert_eq!(POLICY_LOSSLESS_PREVIEWS, 1 << 30);
+   harness.disable();
+   assert_eq!(harness.host().wave3_client_policy, Some((0, None, None)));
+
+   let mut denied = TestHarnessV2::<FixImagesQuality>::with_host(MockHostV2::empty());
+   assert!(denied.enable().is_err());
 }

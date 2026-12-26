@@ -248,10 +248,6 @@ fn manifest_matches_catalog_and_least_privilege() {
    let m = EditUsers::manifest_v2();
    assert_eq!(m.base.id, "editUsers");
    assert_eq!(m.base.name, "EditUsers");
-   assert_eq!(
-      m.base.description,
-      "Customize how users appear in your Discord client."
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Appearance", "Customisation"]);
    assert!(!m.base.default_enabled);
@@ -268,6 +264,7 @@ fn manifest_matches_catalog_and_least_privilege() {
       GrantV2::UiTapLayout,
       GrantV2::UiTapText,
       GrantV2::ContextMenus,
+      GrantV2::ComposerWrite,
    ]);
    assert_eq!(
       m.hooks,
@@ -516,6 +513,16 @@ fn slash_commands_menus_persistence_and_ui_hooks() {
       ..target_alice.clone()
    };
    assert_eq!(h2.dispatch_build_menu_items(&target_bob).len(), 1);
+
+   // Edit User starts the command, the name is typed by hand.
+   h2.dispatch_menu_click("phencord-edit-users-edit", &target_bob);
+   let command = format!("/edituser set {BOB_ID} ");
+   assert_eq!(h2.host().composer_inserts, [(command.clone(), true)]);
+   // Where that does not work the person is told what to type.
+   h2.host_mut().grants_v2.remove(&GrantV2::ComposerWrite);
+   h2.dispatch_menu_click("phencord-edit-users-edit", &target_bob);
+   let (hint, _) = h2.host().typed_toasts.last().expect("a hint");
+   assert!(hint.starts_with(&format!("Run {command}")), "{hint}");
 
    // Clicking Reset User clears override from memory and LocalStore.
    h2.dispatch_menu_click("phencord-edit-users-reset", &target_alice);

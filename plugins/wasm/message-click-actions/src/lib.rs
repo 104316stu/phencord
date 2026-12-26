@@ -3,13 +3,14 @@
 //! Uses the host-minted CSPRNG `gesture_token` injected into
 //! `UiMouseEvent::payload_json` for Backspace+Click delete, and routes
 //! double-click Edit and Shift+double-click Reply through the click-scoped,
-//! owner-gated host `ChatPaneOps` bridge (falling back gracefully to
-//! `composer_mention` for Reply when the native pane handle is unavailable).
+//! owner-gated host `ChatPaneOps` bridge. Where the host cannot open Discord's
+//! own reply bar, the next message is sent as the reply.
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
 mod decode;
+mod reply;
 mod settings;
 
 use std::collections::{
@@ -20,8 +21,9 @@ use std::collections::{
 use decode::{
    CachedMessageMeta,
    clamp_utf8,
-   message_row_id,
-   parse_gesture_token,
+   message_id_fallback,
+   message_row,
+   parse_click_payload,
    parse_incoming_meta,
    parse_snowflake,
 };
@@ -29,6 +31,7 @@ use phencord_sdk::{
    Cx,
    CxV2,
    DispatchPhase,
+   GetMessageRoute,
    HeldActionKey,
    HostError,
    MouseButton,
@@ -38,6 +41,7 @@ use phencord_sdk::{
    PluginManifestV2,
    PluginV2,
    RestResponse,
+   RestRoute,
    SettingValue,
    ToastKind,
    UiLeafTarget,
@@ -56,35 +60,34 @@ pub const ACTION_MSG_CLICK: &str = "message_click_action";
 /// Panel snapshot channel intercepted by the owner-gated host `ChatPaneOps`
 /// bridge while `on_ui_mouse_action` is executing.
 pub const CHAT_OP_PANEL_ID: &str = "message-click-chat-op";
-pub const MAX_MSG_CACHE: usize = 256;
+pub const MAX_MSG_CACHE: usize = 1024;
+const MAX_LOOKUPS: usize = 8;
+const DOUBLE_CLICK_MS: u64 = 500;
 pub const MAX_TOAST_BYTES: usize = 256;
-const TARGET_MESSAGE_ROW: u16 = 0;
 
-/// Single verified `message-row-` leaf target for attaching click bindings.
+/// The row of a message, its number is the message ID.
 pub fn message_click_targets() -> Vec<UiTarget> {
-   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-      "message-row-".to_owned(),
-   ))]
+   vec![UiTarget::Leaf(UiLeafTarget::Id("msg".to_owned()))]
 }
 
 #[phencord_sdk::plugin_v2(
     id = "messageClickActions",
     name = "MessageClickActions",
-    description = "Hold Backspace and click to delete, double click to edit/reply",
+    description = "Deletes a message when you hold Backspace and click it, replies to one or edits your own when you double-click it",
     authors = ["aerosstube"],
     tags = ["Chat", "Shortcuts"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, IncomingMessage, Notifications],
+    needs = [Gateway, IncomingMessage, OutgoingMessage, Notifications, Time],
     needs_v2 = [
         UiTapLayout,
         UiTapMouse,
         Keybind,
         MessageActions,
-        ComposerWrite,
         SettingsPanelSnapshot,
+        DiscordRestRead,
     ],
-    hooks = [IncomingMessage, UiLayout, UiMouse, AsyncCallbacks],
+    hooks = [IncomingMessage, OutgoingMessage, UiLayout, UiMouse, AsyncCallbacks],
 )]
 #[derive(Debug, Default)]
 pub struct MessageClickActions {
@@ -92,6 +95,14 @@ pub struct MessageClickActions {
    cache:           BTreeMap<u64, CachedMessageMeta>,
    cache_order:     VecDeque<u64>,
    pending_deletes: BTreeMap<u64, u64>,
+   /// Messages from before the plugin was on, asked for after a double click,
+   /// and whether Shift was held.
+   lookups:         BTreeMap<u64, bool>,
+   /// Message and time of the click before.
+   last_click:      Option<(u64, u64)>,
+   /// What the next message replies to.
+   reply_to:        Option<CachedMessageMeta>,
+   told_no_edit:    bool,
 }
 
 impl MessageClickActions {
@@ -125,19 +136,16 @@ impl MessageClickActions {
    fn handle_backspace_delete(
       &mut self,
       cx: &mut CxV2<'_, MessageClickActionsSettings>,
-      meta: &CachedMessageMeta,
-      payload_json: Option<&str>,
+      channel_id: u64,
+      message_id: u64,
+      token: Option<u64>,
    ) -> UiMouseVerdict {
-      if self
-         .pending_deletes
-         .values()
-         .any(|&mid| mid == meta.message_id)
-      {
+      if self.pending_deletes.values().any(|&mid| mid == message_id) {
          return UiMouseVerdict {
             stop_propagation: true,
          };
       }
-      let Some(token) = parse_gesture_token(payload_json) else {
+      let Some(token) = token else {
          self.toast(
             cx,
             "Delete on click requires a trusted click gesture token from the host",
@@ -147,11 +155,11 @@ impl MessageClickActions {
             stop_propagation: true,
          };
       };
-      let ch = meta.channel_id.to_string();
-      let mid = meta.message_id.to_string();
+      let ch = channel_id.to_string();
+      let mid = message_id.to_string();
       match cx.actions().delete_message(&ch, &mid, token) {
          Ok(req_id) => {
-            self.pending_deletes.insert(req_id, meta.message_id);
+            self.pending_deletes.insert(req_id, message_id);
             self.toast(cx, "Deleting message...", ToastKind::Info);
          },
          Err(HostError::LimitExceeded) => {
@@ -170,61 +178,78 @@ impl MessageClickActions {
       }
    }
 
+   fn ask_discord(
+      cx: &mut CxV2<'_, MessageClickActionsSettings>,
+      op: &serde_json::Value,
+   ) -> Result<(), HostError> {
+      cx.ui_tap()
+         .publish_panel_snapshot(CHAT_OP_PANEL_ID, &op.to_string())
+   }
+
    fn request_edit(
-      &self,
+      &mut self,
       cx: &mut CxV2<'_, MessageClickActionsSettings>,
       meta: &CachedMessageMeta,
    ) -> UiMouseVerdict {
-      let payload = json!({
-         "op": "edit",
-         "channel_id": meta.channel_id.to_string(),
-         "message_id": meta.message_id.to_string(),
-      })
-      .to_string();
+      let done = Self::ask_discord(
+         cx,
+         &json!({
+            "op": "edit",
+            "channel_id": meta.channel_id.to_string(),
+            "message_id": meta.message_id.to_string(),
+         }),
+      );
+      match done {
+         // The message had to be fetched first, Discord takes this only from a
+         // click itself.
+         Err(HostError::PermissionDenied) => {
+            self.toast(cx, "Double-click once more to edit", ToastKind::Info);
+         },
+         Err(_) if !self.told_no_edit => {
+            self.told_no_edit = true;
+            self.toast(
+               cx,
+               "Editing by double click does not work on this system yet",
+               ToastKind::Warning,
+            );
+         },
+         _ => {},
+      }
       UiMouseVerdict {
-         stop_propagation: cx
-            .ui_tap()
-            .publish_panel_snapshot(CHAT_OP_PANEL_ID, &payload)
-            .is_ok(),
+         stop_propagation: done.is_ok(),
       }
    }
 
    fn request_reply(
-      &self,
+      &mut self,
       cx: &mut CxV2<'_, MessageClickActionsSettings>,
       meta: &CachedMessageMeta,
    ) -> UiMouseVerdict {
-      let ch_str = meta.channel_id.to_string();
-      let author_str = meta.author_id.to_string();
-      let payload = json!({
-         "op": "reply",
-         "channel_id": ch_str,
-         "message_id": meta.message_id.to_string(),
-         "author_id": author_str,
-         "mention": true,
-      })
-      .to_string();
-      if cx
-         .ui_tap()
-         .publish_panel_snapshot(CHAT_OP_PANEL_ID, &payload)
-         .is_ok()
-      {
-         return UiMouseVerdict {
-            stop_propagation: true,
-         };
-      }
-      // Fallback directly if host bridge rejects panel snapshot transport.
-      match cx.composer().composer_mention(&ch_str, &author_str) {
-         Ok(()) => {
-            self.toast(
-               cx,
-               &format!("Replying to @{}", meta.author_name),
-               ToastKind::Info,
-            );
-         },
-         Err(_) => {
-            self.toast(cx, "Could not insert reply mention", ToastKind::Failure);
-         },
+      let done = Self::ask_discord(
+         cx,
+         &json!({
+            "op": "reply",
+            "channel_id": meta.channel_id.to_string(),
+            "message_id": meta.message_id.to_string(),
+            "author_id": meta.author_id.to_string(),
+            "mention": true,
+         }),
+      );
+      if done.is_ok() {
+         self.reply_to = None;
+      } else if self.reply_to.as_ref() == Some(meta) {
+         self.reply_to = None;
+         self.toast(cx, "Reply canceled", ToastKind::Info);
+      } else {
+         self.reply_to = Some(meta.clone());
+         self.toast(
+            cx,
+            &format!(
+               "Your next message replies to {}. Double-click again to cancel.",
+               meta.author_name
+            ),
+            ToastKind::Info,
+         );
       }
       UiMouseVerdict {
          stop_propagation: true,
@@ -234,25 +259,39 @@ impl MessageClickActions {
    fn handle_double_click(
       &mut self,
       cx: &mut CxV2<'_, MessageClickActionsSettings>,
-      ev: &UiMouseEvent,
+      shift: bool,
       meta: &CachedMessageMeta,
    ) -> UiMouseVerdict {
       let settings = cx.settings().clone();
-      if settings.require_modifier && !(ev.shift || ev.ctrl) {
-         return UiMouseVerdict::default();
-      }
       let author_str = meta.author_id.to_string();
       let is_own = cx.gateway().is_own_account(&author_str).unwrap_or(false);
-      if ev.shift && settings.enable_double_click_to_reply {
-         return self.request_reply(cx, meta);
-      }
-      if is_own && settings.enable_double_click_to_edit {
+      if is_own && settings.enable_double_click_to_edit && !shift {
          return self.request_edit(cx, meta);
       }
       if settings.enable_double_click_to_reply {
          return self.request_reply(cx, meta);
       }
+      if is_own && settings.enable_double_click_to_edit {
+         return self.request_edit(cx, meta);
+      }
       UiMouseVerdict::default()
+   }
+
+   /// Whether this click and the one before are a double click on `msg_id`.
+   /// Discord counts the clicks only while the button goes down.
+   fn is_double_click(
+      &mut self,
+      cx: &mut CxV2<'_, MessageClickActionsSettings>,
+      msg_id: u64,
+   ) -> bool {
+      let Ok(now) = cx.time().now_ms() else {
+         return false;
+      };
+      let double = self
+         .last_click
+         .is_some_and(|(id, at)| id == msg_id && now.saturating_sub(at) <= DOUBLE_CLICK_MS);
+      self.last_click = (!double).then_some((msg_id, now));
+      double
    }
 }
 
@@ -286,8 +325,13 @@ impl PluginV2 for MessageClickActions {
       self.enabled = false;
       self.cache.clear();
       self.cache_order.clear();
-      let ids: Vec<u64> = self.pending_deletes.keys().copied().collect();
+      let open = self.pending_deletes.keys().chain(self.lookups.keys());
+      let ids: Vec<u64> = open.copied().collect();
       self.pending_deletes.clear();
+      self.lookups.clear();
+      self.last_click = None;
+      self.reply_to = None;
+      self.told_no_edit = false;
       for id in ids {
          let _ = cx.rest().cancel_request(id);
       }
@@ -326,13 +370,16 @@ impl PluginV2 for MessageClickActions {
    }
 
    fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.enabled
-         || node.matched_target_idx != TARGET_MESSAGE_ROW
-         || !cx.settings().any_active()
-      {
+      if !self.enabled || !cx.settings().any_active() {
          return Vec::new();
       }
-      let Some(msg_id) = message_row_id(node) else {
+      let Some((channel_id, msg_id)) = message_row(node).or_else(|| {
+         let msg_id = message_id_fallback(node)?;
+         let channel_id = self.cache.get(&msg_id).map(|m| m.channel_id).or_else(|| {
+            parse_snowflake(cx.messages().active_channel_id().ok().flatten().as_deref())
+         })?;
+         Some((channel_id, msg_id))
+      }) else {
          return Vec::new();
       };
       vec![UiOp::AttachClick(UiMouseBinding {
@@ -340,7 +387,7 @@ impl PluginV2 for MessageClickActions {
          button:       MouseButton::Left,
          phase:        DispatchPhase::Bubble,
          target_id:    Some(msg_id.to_string()),
-         payload_json: None,
+         payload_json: Some(json!({ "channel_id": channel_id.to_string() }).to_string()),
       })]
    }
 
@@ -355,21 +402,59 @@ impl PluginV2 for MessageClickActions {
       let Some(msg_id) = parse_snowflake(ev.target_id.as_deref()) else {
          return UiMouseVerdict::default();
       };
-      let Some(meta) = self.cache.get(&msg_id).cloned() else {
+      let (channel_id, token) = parse_click_payload(ev.payload_json.as_deref());
+      let Some(channel_id) = channel_id else {
          return UiMouseVerdict::default();
       };
-      if cx.settings().enable_delete_on_click
+      let settings = cx.settings().clone();
+      if settings.enable_delete_on_click
          && cx
             .keybinds()
             .is_action_key_held(HeldActionKey::Backspace)
             .unwrap_or(false)
       {
-         return self.handle_backspace_delete(cx, &meta, ev.payload_json.as_deref());
+         return self.handle_backspace_delete(cx, channel_id, msg_id, token);
       }
-      if ev.clicks == 2 {
-         return self.handle_double_click(cx, ev, &meta);
+      if !self.is_double_click(cx, msg_id)
+         || !(settings.enable_double_click_to_edit || settings.enable_double_click_to_reply)
+         || settings.require_modifier && !(ev.shift || ev.ctrl)
+      {
+         return UiMouseVerdict::default();
+      }
+      if let Some(meta) = self.cache.get(&msg_id).cloned() {
+         return self.handle_double_click(cx, ev.shift, &meta);
+      }
+      if self.lookups.len() < MAX_LOOKUPS {
+         let route = RestRoute::GetMessage(GetMessageRoute {
+            channel_id: channel_id.to_string(),
+            message_id: msg_id.to_string(),
+         });
+         if let Ok(req_id) = cx.rest().rest_send(&route) {
+            self.lookups.insert(req_id, ev.shift);
+         }
       }
       UiMouseVerdict::default()
+   }
+
+   fn on_outgoing_message_v2(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      payload_json: &str,
+   ) -> Verdict {
+      if !self.enabled {
+         return Verdict::Pass;
+      }
+      let Some(to) = self.reply_to.as_ref() else {
+         return Verdict::Pass;
+      };
+      let active = cx.messages().active_channel_id().ok().flatten();
+      match reply::reply_to(payload_json, to, active.as_deref()) {
+         Some(payload) => {
+            self.reply_to = None;
+            Verdict::Modified(payload)
+         },
+         None => Verdict::Pass,
+      }
    }
 
    fn on_rest_response(
@@ -378,6 +463,17 @@ impl PluginV2 for MessageClickActions {
       req_id: u64,
       res: Result<&RestResponse, HostError>,
    ) {
+      if let Some(shift) = self.lookups.remove(&req_id) {
+         let found = res
+            .ok()
+            .filter(|resp| (200..300).contains(&resp.status_code))
+            .and_then(|resp| parse_incoming_meta(&resp.body_json));
+         if let Some(meta) = found.filter(|_| self.enabled) {
+            self.cache_insert(meta.clone());
+            self.handle_double_click(cx, shift, &meta);
+         }
+         return;
+      }
       if self.pending_deletes.remove(&req_id).is_none() || !self.enabled {
          return;
       }

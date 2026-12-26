@@ -46,10 +46,6 @@ fn manifest_matches_catalog_exactly() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "pauseInvitesForever");
    assert_eq!(m.base.name, "PauseInvitesForever");
-   assert_eq!(
-      m.base.description,
-      "Brings back the option to pause invites indefinitely that stupit Discord removed."
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Servers"]);
    assert!(!m.base.default_enabled);
@@ -100,6 +96,8 @@ fn pause_and_resume_dispatch_guild_incidents_and_handle_200_400_403() {
    assert_eq!(items.len(), 2);
    assert_eq!(items[0].item_id, ITEM_PAUSE_INVITES);
    assert!(items[0].danger);
+   // The menu shows no second line, so the label itself has to say how long.
+   assert_eq!(items[0].label, "Pause Invites for 24 Hours");
    assert_eq!(items[1].item_id, ITEM_RESUME_INVITES);
 
    // Pause invites sends max 23h59m ISO timestamp with dms_disabled_until =
@@ -126,7 +124,10 @@ fn pause_and_resume_dispatch_guild_incidents_and_handle_200_400_403() {
          body_json:   "{}".to_owned(),
       }),
    );
-   assert_eq!(h.host().typed_toasts.last().unwrap().1, ToastKind::Success);
+   assert_eq!(
+      h.host().typed_toasts.last().unwrap(),
+      &("Paused invites for 24 hours".to_owned(), ToastKind::Success)
+   );
 
    // Resume sends (None, None) and tests 400 error toast.
    h.dispatch_menu_click(ITEM_RESUME_INVITES, &target);

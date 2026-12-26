@@ -61,7 +61,7 @@ pub const MAX_TOAST_BYTES: usize = 256;
 #[phencord_sdk::plugin_v2(
     id = "quickReply",
     name = "QuickReply",
-    description = "Reply to messages using ctrl + up/down (ctrl + shift toggles mention)",
+    description = "Lets you use Ctrl+Up and Ctrl+Down to choose a message to reply to. Add Shift to flip whether the reply pings.",
     authors = ["aerosstube"],
     tags = ["Chat", "Shortcuts"],
     default_enabled = false,

@@ -91,6 +91,7 @@ pub(crate) fn allowlisted_icon_name(name: &str) -> Option<&'static str> {
       "Eye" => "Eye",
       "EyeSlash" => "EyeSlash",
       "Folder" => "Folder",
+      "GameController" => "GameController",
       "Bell" => "Bell",
       "BellSlash" => "BellSlash",
       "Crown" => "Crown",
@@ -120,8 +121,42 @@ pub(crate) fn allowlisted_icon_name(name: &str) -> Option<&'static str> {
       "PuzzlePiece" => "PuzzlePiece",
       "Wrench" => "Wrench",
       "File" => "File",
+      "Browser" => "Browser",
+      "MobilePhone" => "MobilePhone",
+      "Screen" => "Screen",
+      "VoiceNormal" => "VoiceNormal",
       _ => return None,
    })
+}
+
+/// The picture a guest means with an icon name, `avatar:<user id>/<hash>`,
+/// `avatar:<user id>` for a person without one, or `role-icon:<role
+/// id>/<hash>`.
+fn named_picture(name: &str, size: f32) -> Option<Ui> {
+   let (kind, rest) = name.split_once(':')?;
+   let (folder, round) = match kind {
+      "avatar" => ("avatars", true),
+      "role-icon" => ("role-icons", false),
+      _ => return None,
+   };
+   let (id, hash) = match rest.split_once('/') {
+      Some((id, hash)) => (id, Some(hash)),
+      None => (rest, None),
+   };
+   if id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+      return None;
+   }
+   let id: u64 = id.parse().ok()?;
+   let is_hash = |hash: &str| {
+      (1..=64).contains(&hash.len()) && hash.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+   };
+   let path = match hash {
+      Some(hash) if is_hash(hash) => format!("{folder}/{id}/{hash}.png?size=32"),
+      None if round => format!("embed/avatars/{}.png", (id >> 22) % 6),
+      _ => return None,
+   };
+   let url = format!("https://cdn.discordapp.com/{path}");
+   Some(Ui::Picture { url, size, round })
 }
 
 /// Converts a WIT v0.2 `UiColor` into a host `plugins::api::UiColor`.
@@ -223,6 +258,9 @@ fn convert_leaf(plugin_id: &str, leaf: &UiLeafElement) -> Option<Ui> {
          };
          with_tooltip(ui, t.tooltip.as_deref())
       },
+      UiLeafElement::Icon(i) if i.icon_name.contains(':') => {
+         named_picture(&i.icon_name, i.size_px.unwrap_or(16.0))?
+      },
       UiLeafElement::Icon(i) => {
          let icon = allowlisted_icon_name(&i.icon_name)?;
          let ui = Ui::Icon {
@@ -246,6 +284,7 @@ fn convert_leaf(plugin_id: &str, leaf: &UiLeafElement) -> Option<Ui> {
          let button = Ui::icon_button(icon, b.tooltip.clone().unwrap_or_default(), action);
          match &b.color {
             Some(color) => button.color(convert_ui_color(color)),
+            None if b.active => button.color(HostUiColor::Strong),
             None => button,
          }
       },

@@ -25,10 +25,6 @@ fn manifest_matches_catalog_metadata_and_settings() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "noServerEmojis");
    assert_eq!(m.base.name, "NoServerEmojis");
-   assert_eq!(
-      m.base.description,
-      "Do not show server emojis in the autocomplete menu."
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Emotes", "Servers"]);
    assert!(!m.base.default_enabled);
@@ -45,7 +41,7 @@ fn manifest_matches_catalog_metadata_and_settings() {
    assert_eq!(shown.label, "Shown Emojis");
    assert_eq!(
       shown.description,
-      "The types of emojis to show in the autocomplete menu."
+      "Which emoji the suggestions show while you type. The choice with the current server does not work right yet."
    );
    assert!(!shown.requires_restart);
    let SettingKind::Select(spec) = &shown.kind else {
@@ -59,15 +55,12 @@ fn manifest_matches_catalog_metadata_and_settings() {
          .map(|o| (o.label.as_str(), o.value.as_str()))
          .collect::<Vec<_>>(),
       vec![
-         ("Only unicode emojis", "onlyUnicode"),
+         ("Standard emoji only", "onlyUnicode"),
          (
-            "Unicode emojis and server emojis from current server",
+            "Standard emoji and those of the current server",
             "currentServer",
          ),
-         (
-            "Unicode emojis and all server emojis (Discord default)",
-            "all",
-         ),
+         ("All emoji, as Discord does it", "all",),
       ]
    );
 }

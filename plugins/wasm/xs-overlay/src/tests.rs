@@ -37,6 +37,7 @@ use crate::{
    DEFAULT_WS_PORT,
    MAX_OVERLAY_WIRE_BYTES,
    MAX_XSOVERLAY_PAYLOAD_BYTES,
+   ShownNames,
    XsOverlay,
    XsOverlayEndpoint,
    XsOverlayEventKind,
@@ -245,7 +246,14 @@ fn manifest_v2_declares_least_privilege_loopback_notifier() {
       Grant::Time
    ]);
    assert_eq!(m.needs_v2, vec![GrantV2::LocalNotifier]);
-   assert!(m.gateway_events.is_empty());
+   assert_eq!(m.gateway_events, [
+      "READY",
+      "GUILD_CREATE",
+      "CHANNEL_CREATE",
+      "CHANNEL_UPDATE",
+      "GUILD_ROLE_CREATE",
+      "GUILD_ROLE_UPDATE",
+   ]);
    assert!(m.hooks.contains(ImplementedHooks::INCOMING_MESSAGE));
    assert!(!m.hooks.contains(ImplementedHooks::TIMER_CALLBACK));
 }
@@ -268,6 +276,7 @@ fn xsoverlay_builds_udp_and_ws_unwrapped_payloads_honoring_settings() {
       kind:        XsOverlayEventKind::ServerMessage,
       title:       "Bot".to_owned(),
       content:     "hello".to_owned(),
+      names:       ShownNames::default(),
       is_bot:      true,
       icon_base64: None,
    };
@@ -277,6 +286,7 @@ fn xsoverlay_builds_udp_and_ws_unwrapped_payloads_honoring_settings() {
       kind:        XsOverlayEventKind::ServerMessage,
       title:       "Alice (#general)".to_owned(),
       content:     "Hey <@123456> check <#789012> and @here".to_owned(),
+      names:       ShownNames::default(),
       is_bot:      false,
       icon_base64: Some("iVBORw0KGgo=".to_owned()),
    };
@@ -297,19 +307,16 @@ fn xsoverlay_builds_udp_and_ws_unwrapped_payloads_honoring_settings() {
    assert!(
       payload
          .content
-         .contains("<color=#ff00aa>&lt;@123456&gt;</color>")
+         .contains("<color=#ff00aa>@unknown-user</color>")
    );
-   assert!(
-      payload
-         .content
-         .contains("<color=#00ccff>&lt;#789012&gt;</color>")
-   );
+   assert!(payload.content.contains("<color=#00ccff>#unknown</color>"));
    assert!(payload.content.contains("<color=#ff00aa>@here</color>"));
 
    let tmp_inject = XsOverlayInput {
       kind:        XsOverlayEventKind::DirectMessage,
       title:       "<b>Mallory</b>".to_owned(),
       content:     "<size=999>boom</size>".to_owned(),
+      names:       ShownNames::default(),
       is_bot:      false,
       icon_base64: None,
    };
@@ -341,6 +348,7 @@ fn xsoverlay_builds_udp_and_ws_unwrapped_payloads_honoring_settings() {
       kind:        XsOverlayEventKind::Call,
       title:       "Incoming Call".to_owned(),
       content:     "Ringing...".to_owned(),
+      names:       ShownNames::default(),
       is_bot:      false,
       icon_base64: None,
    };
@@ -350,6 +358,7 @@ fn xsoverlay_builds_udp_and_ws_unwrapped_payloads_honoring_settings() {
       kind:        XsOverlayEventKind::DirectMessage,
       title:       "Bob".to_owned(),
       content:     "hi".to_owned(),
+      names:       ShownNames::default(),
       is_bot:      false,
       icon_base64: None,
    };
@@ -393,6 +402,7 @@ fn xsoverlay_validates_hex_alpha_and_sanitizes_non_finite_floats() {
       kind:        XsOverlayEventKind::DirectMessage,
       title:       "Alice".to_owned(),
       content:     "ping <@123> <#456>".to_owned(),
+      names:       ShownNames::default(),
       is_bot:      false,
       icon_base64: None,
    };
@@ -400,13 +410,9 @@ fn xsoverlay_validates_hex_alpha_and_sanitizes_non_finite_floats() {
    assert!(
       payload
          .content
-         .contains("<color=#7289da>&lt;@123&gt;</color>")
+         .contains("<color=#7289da>@unknown-user</color>")
    );
-   assert!(
-      payload
-         .content
-         .contains("<color=#445566>&lt;#456&gt;</color>")
-   );
+   assert!(payload.content.contains("<color=#445566>#unknown</color>"));
    assert!(payload.timeout.is_finite());
    assert!((payload.timeout - 3.0).abs() < 1.0e-5);
    assert!(payload.opacity.is_finite());

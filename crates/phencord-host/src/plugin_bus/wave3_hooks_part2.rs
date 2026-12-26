@@ -18,9 +18,6 @@
 //!
 //! Targets intentionally NOT hooked due to unverified or complex struct/enum
 //! ABIs (counted in `summary.skipped`):
-//! - `media_pip_gate_1_rva` (`0x8cd6f64`): returns 6-byte packed `PipSettings`
-//!   (`enabled: Option<bool>` at byte 5 + config bits at bytes 0..4), not
-//!   `bool`
 //! - `link_open_checked_rva` (`0xb3f1d08`): 7-arg `sret` returning a
 //!   `0x90+`-byte tagged union with owned `String` and `rustc`-specific
 //!   discriminants
@@ -186,6 +183,34 @@ pub(super) unsafe fn install_part2(
          outcome,
          only_active,
       );
+      super::gif_view_hook::install_gif_view_hook(
+         &mut summary,
+         base_live,
+         sigs,
+         outcome,
+         only_active,
+      );
+      super::lossless_preview_hook::install_lossless_preview_hook(
+         &mut summary,
+         base_live,
+         sigs,
+         outcome,
+         only_active,
+      );
+      super::relative_time_hook::install_relative_time_hooks(
+         &mut summary,
+         base_live,
+         sigs,
+         outcome,
+         only_active,
+      );
+      super::emoji_view_hook::install_emoji_view_hook(
+         &mut summary,
+         base_live,
+         sigs,
+         outcome,
+         only_active,
+      );
    }
 
    summary
@@ -195,7 +220,6 @@ pub(super) unsafe fn install_part2(
 /// to unverified or complex struct/enum ABIs.
 pub(super) fn count_deferred_present(sigs: &Wave3HookSigs) -> usize {
    let scalar = [
-      sigs.media_pip_gate_1_rva,
       sigs.link_open_checked_rva,
       sigs.gif_picker_front_page_rva,
       sigs.gif_picker_front_page_poll_rva,

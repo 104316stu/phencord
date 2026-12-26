@@ -46,6 +46,7 @@ pub(crate) struct TestHostV2 {
    pub(crate) visible_ch_reqs: Vec<u64>,
    pub(crate) next_req:        u64,
    pub(crate) rest_error:      Option<HostError>,
+   pub(crate) timers:          Vec<u64>,
 }
 
 impl TestHostV2 {
@@ -57,6 +58,7 @@ impl TestHostV2 {
          visible_ch_reqs: Vec::new(),
          next_req:        1,
          rest_error:      None,
+         timers:          Vec::new(),
       }
    }
 }
@@ -189,6 +191,14 @@ impl HostApiV2 for TestHostV2 {
       self.rest_calls.push((id, route.clone()));
       Ok(id)
    }
+   fn set_timer(&mut self, interval_ms: u64, _: bool) -> Result<u64, HostError> {
+      self.timers.push(interval_ms);
+      Ok(self.timers.len() as u64)
+   }
+   fn cancel_timer(&mut self, _: u64) -> Result<(), HostError> {
+      self.timers.clear();
+      Ok(())
+   }
    fn request_visible_channel(&mut self) -> Result<u64, HostError> {
       let id = self.next_req;
       self.next_req += 1;
@@ -210,7 +220,8 @@ fn parses_ids_encodes_emojis_caches_and_respects_rate_limits() {
    assert_eq!(m.needs_v2, vec![
       GrantV2::UiTapLayout,
       GrantV2::DiscordRestRead,
-      GrantV2::Navigation
+      GrantV2::Navigation,
+      GrantV2::Timers
    ]);
    assert_eq!(
       m.hooks,
@@ -218,6 +229,7 @@ fn parses_ids_encodes_emojis_caches_and_respects_rate_limits() {
          | ImplementedHooks::INCOMING_MESSAGE
          | ImplementedHooks::UI_LAYOUT
          | ImplementedHooks::ASYNC_CALLBACKS
+         | ImplementedHooks::TIMER_CALLBACK
    );
 
    assert_eq!(

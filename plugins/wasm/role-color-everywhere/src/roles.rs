@@ -27,8 +27,8 @@ use crate::gateway::{
 const MAX_MEMBER_CACHE: usize = 2_048;
 const MAX_GUILD_CACHE: usize = 256;
 const MAX_ROLES_PER_GUILD: usize = 256;
-const MAX_NAMES_PER_GUILD: usize = 512;
-const MAX_CHANNELS: usize = 4_096;
+const MAX_NAMES_PER_GUILD: usize = 2_048;
+const MAX_CHANNELS: usize = 16_384;
 const MAX_MSG_AUTHORS: usize = 2_048;
 const MAX_NAME_BYTES: usize = 128;
 
@@ -132,9 +132,12 @@ pub(crate) struct RoleCache {
    role_name_colors: FifoMap<u64, FifoMap<String, (i64, u32)>>,
    member_roles:     FifoMap<(u64, u64), (Option<String>, Vec<u64>)>,
    member_top_color: FifoMap<(u64, u64), u32>,
-   name_colors:      FifoMap<u64, FifoMap<String, u32>>,
+   /// The color of a name, and whether it is the one people see and not a
+   /// username.
+   name_colors:      FifoMap<u64, FifoMap<String, (u32, bool)>>,
    channel_guilds:   FifoMap<u64, u64>,
-   msg_authors:      FifoMap<u64, (u64, u64)>,
+   /// The server is `None` when Discord did not name it.
+   msg_authors:      FifoMap<u64, (Option<u64>, u64)>,
 }
 
 impl RoleCache {
@@ -156,20 +159,24 @@ impl RoleCache {
       self.member_roles.retain(|&(g, _), _| g != gid);
       self.member_top_color.retain(|&(g, _), _| g != gid);
       self.channel_guilds.retain(|_, &mut g| g != gid);
-      self.msg_authors.retain(|_, &mut (g, _)| g != gid);
+      self.msg_authors.retain(|_, &mut (g, _)| g != Some(gid));
    }
 
    pub(crate) fn guild_for_channel(&self, channel_id: u64) -> Option<u64> {
       self.channel_guilds.get(&channel_id).copied()
    }
 
+   pub(crate) fn knows(&self, gid: u64, uid: u64) -> bool {
+      self.member_roles.get(&(gid, uid)).is_some()
+   }
+
    pub(crate) fn member_color(&self, gid: u64, uid: u64) -> Option<u32> {
       self.member_top_color.get(&(gid, uid)).copied()
    }
 
-   pub(crate) fn message_author_color(&self, msg_id: u64) -> Option<u32> {
+   pub(crate) fn message_author_color(&self, open: Option<u64>, msg_id: u64) -> Option<u32> {
       let &(gid, uid) = self.msg_authors.get(&msg_id)?;
-      self.member_top_color.get(&(gid, uid)).copied()
+      self.member_color(gid.or(open)?, uid)
    }
 
    pub(crate) fn role_header_color(&self, gid: Option<u64>, header_text: &str) -> Option<u32> {
@@ -210,11 +217,11 @@ impl RoleCache {
          return None;
       }
       if let Some(g) = gid {
-         return self.name_colors.get(&g)?.get(key).copied();
+         return self.name_colors.get(&g)?.get(key).map(|&(rgb, _)| rgb);
       }
       let mut hit: Option<u32> = None;
       for gmap in self.name_colors.map.values() {
-         if let Some(&rgb) = gmap.get(key) {
+         if let Some(&(rgb, _)) = gmap.get(key) {
             match hit {
                None => hit = Some(rgb),
                Some(prev) if prev == rgb => {},
@@ -223,6 +230,11 @@ impl RoleCache {
          }
       }
       hit
+   }
+
+   pub(crate) fn color_for_shown_name(&self, gid: u64, name: &str) -> Option<u32> {
+      let &(rgb, shown) = self.name_colors.get(&gid)?.get(name.trim())?;
+      shown.then_some(rgb)
    }
 
    pub(crate) fn ingest_ready(&mut self, ready: &ReadyPayload) {
@@ -438,7 +450,10 @@ impl RoleCache {
          self.ingest_user(author);
       }
       for mention in &msg.mentions {
-         self.ingest_user(mention);
+         self.ingest_user(&mention.user);
+         if let Some((g, member)) = gid.zip(mention.member.as_ref()) {
+            self.ingest_member(g, parse_u64_id(mention.user.id.as_deref()), member);
+         }
       }
       let author_uid = msg
          .author
@@ -447,8 +462,11 @@ impl RoleCache {
       if let (Some(g), Some(member)) = (gid, &msg.member) {
          self.ingest_member(g, author_uid, member);
       }
-      if let (Some(mid), Some(g), Some(uid)) = (parse_u64_id(msg.id.as_deref()), gid, author_uid) {
-         self.msg_authors.insert(mid, (g, uid), MAX_MSG_AUTHORS);
+      if let Some((mid, uid)) = parse_u64_id(msg.id.as_deref()).zip(author_uid) {
+         let gid = gid
+            .or_else(|| self.guild_for_channel(cid?))
+            .or_else(|| self.msg_authors.get(&mid).and_then(|&(old, _)| old));
+         self.msg_authors.insert(mid, (gid, uid), MAX_MSG_AUTHORS);
       }
    }
 
@@ -504,8 +522,11 @@ impl RoleCache {
       }
       if let Some(rgb) = color {
          let gmap = self.name_colors.entry_or_default(gid, MAX_GUILD_CACHE);
-         for name in names {
-            gmap.insert(name, rgb, MAX_NAMES_PER_GUILD);
+         for (i, name) in names.into_iter().enumerate() {
+            let taken = i > 0 && gmap.get(&name).is_some_and(|&(_, shown)| shown);
+            if !taken {
+               gmap.insert(name, (rgb, i == 0), MAX_NAMES_PER_GUILD);
+            }
          }
       } else if let Some(gmap) = self.name_colors.get_mut(&gid) {
          for name in names {

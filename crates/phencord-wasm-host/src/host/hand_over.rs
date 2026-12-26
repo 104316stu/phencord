@@ -11,6 +11,7 @@ use std::sync::{
 };
 
 use super::{
+   heard::marked,
    inbox::{
       Message,
       Waiting,
@@ -25,14 +26,17 @@ use super::{
       PluginSlot,
    },
 };
-use crate::instance::ActiveInstance;
+use crate::{
+   instance::ActiveInstance,
+   session::MEMBER_LIST_UPDATE,
+};
 
 /// What a plugin took from its inbox.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Handed {
    News,
-   /// See [`Message::Session`].
-   Session,
+   /// See [`Message::Session`] and [`Message::Heard`].
+   Past,
 }
 
 impl LivePlugins {
@@ -65,7 +69,7 @@ impl LivePlugins {
             long_call = Some(slot.begin_long_call());
          }
          match self.hand_over_next(slot, &mut instance) {
-            Some(handed) => caught_up |= handed == Handed::Session,
+            Some(handed) => caught_up |= handed == Handed::Past,
             None => break,
          }
       }
@@ -84,7 +88,7 @@ impl LivePlugins {
       }
       let message = slot.next_message()?;
       let handed = match message {
-         Message::Session(_) => Handed::Session,
+         Message::Session(_) | Message::Heard(_) => Handed::Past,
          _ => Handed::News,
       };
       self.deliver(slot, instance, message);
@@ -104,9 +108,9 @@ impl LivePlugins {
             slot.put_back(&event.whole().name, parts);
          },
          Message::Event(event) | Message::Session(event) | Message::Server(event) => {
-            slot.status().reads_ready = matches!(
+            slot.status().reads_past = matches!(
                event.name.as_str(),
-               "READY" | "READY_SUPPLEMENTAL" | "GUILD_CREATE"
+               "READY" | "READY_SUPPLEMENTAL" | "GUILD_CREATE" | MEMBER_LIST_UPDATE
             );
             let account = event.current_user_id.as_deref();
             self.backend.run_as_account(account, &mut || {
@@ -114,7 +118,14 @@ impl LivePlugins {
                   inst.call_on_gateway_event(wd, &event)
                });
             });
-            slot.status().reads_ready = false;
+            slot.status().reads_past = false;
+         },
+         Message::Heard(message) => {
+            // Discord shows it already, whatever the plugin says.
+            let message = marked(&message);
+            self.invoke(slot, instance, |inst, wd| {
+               inst.call_on_incoming_message(wd, &message)
+            });
          },
          Message::Rest(event) => {
             self.invoke(slot, instance, |inst, wd| {

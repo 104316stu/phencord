@@ -72,12 +72,45 @@ fn to_local_dt(unix_secs: i64, offset_secs: i32) -> LocalDateTime {
    }
 }
 
+/// How Discord writes the time of a day in the language it runs in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Clock {
+   #[default]
+   Hours24,
+   Hours12,
+}
+
+impl Clock {
+   /// The clock of the time `label` ends with, as in `Mia , Hello , 7:50 PM`.
+   pub fn at_end_of(label: &str) -> Option<Self> {
+      let (rest, clock) = match label.strip_suffix("AM").or(label.strip_suffix("PM")) {
+         Some(rest) => (rest.trim_end(), Self::Hours12),
+         None => (label, Self::Hours24),
+      };
+      let (hours, minutes) = rest.rsplit_once(':')?;
+      let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+      (minutes.len() == 2 && digits(minutes) && hours.ends_with(|c: char| c.is_ascii_digit()))
+         .then_some(clock)
+   }
+
+   fn write(self, hour: u32, minute: u32) -> String {
+      match self {
+         Self::Hours24 => format!("{hour:02}:{minute:02}"),
+         Self::Hours12 => {
+            let half = if hour < 12 { "AM" } else { "PM" };
+            format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+         },
+      }
+   }
+}
+
 /// Formats a reply timestamp `(short_label, full_tooltip)` using per-instant
 /// local UTC offsets so DST transitions between the replied message and
 /// `now_ms` resolve accurately.
 pub fn format_reply_timestamp(
    target_ms: u64,
    now_ms: u64,
+   clock: Clock,
    mut offset_at: impl FnMut(i64) -> Option<i32>,
 ) -> (String, String) {
    let target_secs = (target_ms / 1_000).min(i64::MAX as u64) as i64;
@@ -95,14 +128,15 @@ pub fn format_reply_timestamp(
    let t = to_local_dt(target_secs, t_off);
    let n = to_local_dt(now_secs, n_off);
 
+   let time = clock.write(t.hour, t.minute);
    let short = if t.day_index == n.day_index {
-      format!("Today at {:02}:{:02}{zone_suffix}", t.hour, t.minute)
+      format!("{time}{zone_suffix}")
    } else if t.day_index.checked_add(1) == Some(n.day_index) {
-      format!("Yesterday at {:02}:{:02}{zone_suffix}", t.hour, t.minute)
+      format!("Yesterday at {time}{zone_suffix}")
    } else {
       format!(
-         "{:04}-{:02}-{:02} {:02}:{:02}{zone_suffix}",
-         t.year, t.month, t.day, t.hour, t.minute
+         "{:04}-{:02}-{:02} {time}{zone_suffix}",
+         t.year, t.month, t.day
       )
    };
    let tooltip = format!(

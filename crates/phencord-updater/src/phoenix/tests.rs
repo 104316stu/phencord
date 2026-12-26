@@ -291,6 +291,75 @@ fn extracts_valid_archive_with_intra_staging_symlink_and_swaps_dest() {
 }
 
 #[test]
+fn the_old_build_stays_until_the_new_one_is_complete() {
+   let root = test_root("before-swap");
+   let dest = root.join("phoenix");
+   fs::create_dir_all(&dest).unwrap();
+   fs::write(dest.join("old.txt"), "old").unwrap();
+   let entries = [
+      raw_tar_entry("files/", b'5', "", b"", 0o755),
+      raw_tar_entry("files/app", b'0', "", b"new", 0o755),
+   ];
+   let archive = compress_brotli(&finish_tar(&entries));
+   let install = |answer: Result<()>| {
+      let downloaded = std::cell::Cell::new(0);
+      let out = verify_extract_and_swap_from_reader_with_progress(
+         &archive[..],
+         &sha256_hex(&archive),
+         archive.len() as u64,
+         &dest,
+         MAX_COMPRESSED_BYTES,
+         MAX_DECOMPRESSED_BYTES,
+         MAX_ARCHIVE_ENTRIES,
+         &mut |done, _| downloaded.set(done),
+         || {
+            assert_eq!(downloaded.get(), archive.len() as u64);
+            assert!(dest.join("old.txt").exists());
+            answer
+         },
+      );
+      let left = fs::read_dir(&root).unwrap().count();
+      assert_eq!(left, 1, "no temporary files are left");
+      out
+   };
+
+   let refused = install(Err(anyhow::anyhow!("Discord does not close"))).unwrap_err();
+   assert_eq!(refused.to_string(), "Discord does not close");
+   assert!(dest.join("old.txt").exists());
+
+   install(Ok(())).unwrap();
+   assert!(!dest.join("old.txt").exists());
+   assert_eq!(fs::read(dest.join("app")).unwrap(), b"new");
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_in_use_for_a_moment_does_not_stop_the_swap() {
+   use std::os::windows::fs::OpenOptionsExt;
+   let root = test_root("in-use");
+   let (dest, staging) = (root.join("phoenix"), root.join("staging"));
+   for dir in [&dest, &staging] {
+      fs::create_dir_all(dir).unwrap();
+   }
+   let old = dest.join("old.txt");
+   fs::write(&old, "old").unwrap();
+   let mut alone = fs::OpenOptions::new();
+   let held = alone.read(true).share_mode(0).open(&old).unwrap();
+   let release = std::thread::spawn(move || {
+      std::thread::sleep(std::time::Duration::from_millis(400));
+      drop(held);
+   });
+
+   swap_staged_into_dest(&staging, &dest, &root.join(".backup-old")).unwrap();
+   release.join().unwrap();
+   assert!(!old.exists());
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn backup_swap_rolls_back_on_rename_failure() {
    let root = test_root("rollback");
    let dest = root.join("phoenix");

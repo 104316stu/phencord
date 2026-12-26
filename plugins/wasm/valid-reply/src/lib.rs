@@ -11,21 +11,14 @@ pub use cache::{
    ERROR_TTL_MS,
    MAX_CACHED_MESSAGES,
    MAX_IN_FLIGHT,
-   MAX_INTERCEPT_MESSAGES,
-   MAX_MISSING_REFS,
-   MAX_NEGATIVE_ENTRIES,
    NEGATIVE_TTL_MS,
    RATE_LIMIT_BACKOFF_MS,
    ReplyCache,
    is_valid_snowflake,
-   parse_bounded_messages,
-   parse_reply_bar_message_id,
 };
 use cache::{
    PendingFetch,
-   WireMessage,
-   WireMessageDelete,
-   WireRefMessage,
+   id_of,
 };
 use phencord_sdk::{
    Cx,
@@ -34,17 +27,18 @@ use phencord_sdk::{
    GetMessageRoute,
    HostError,
    NoSettings,
+   ParentTarget,
    Plugin,
    PluginError,
    PluginManifest,
    PluginManifestV2,
    PluginV2,
-   RestInterceptClass,
-   RestInterceptEvent,
    RestResponse,
    RestRoute,
+   UiBoxSpec,
    UiColor,
    UiElement,
+   UiInsert,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
@@ -52,37 +46,65 @@ use phencord_sdk::{
    UiTarget,
    UiTextSpec,
    Verdict,
+   helpers::was_read_before,
 };
+use serde_json::Value;
 
-/// Targets `reply-bar-*` elements via `element_id` or `automation_id`.
+/// How many parts the line above a reply has when it only says that the
+/// original could not be loaded: the bent line, that text and the room after
+/// it.
+const PARTS_WITHOUT_QUOTE: u32 = 3;
+
+/// The line above a reply that quotes the original, by the bent line at its
+/// start.
 pub fn valid_reply_targets() -> Vec<UiTarget> {
-   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-      "reply-bar-".to_owned(),
-   ))]
+   vec![UiTarget::ParentOf(ParentTarget {
+      child: UiLeafTarget::IdOrAutomation("reply-glyph".to_owned()),
+      depth: 1,
+   })]
 }
 
-fn build_reply_badge(msg: &CachedMessage) -> UiElement {
-   UiElement::Leaf(UiLeafElement::Text(UiTextSpec {
-      text:         format!("@{}: {}", msg.author_name, msg.snippet),
-      color:        Some(UiColor::SemanticToken("muted".to_owned())),
-      font_size_px: Some(12.0),
-      bold:         false,
-      tooltip:      Some(format!("Loaded reply from {}", msg.author_name)),
-   }))
+/// The message the line `node` stands above.
+fn message_below(node: &UiNodeSnapshot) -> Option<u64> {
+   node
+      .ancestors
+      .iter()
+      .find(|a| a.id_name.as_deref() == Some("msg"))?
+      .id_number
+}
+
+fn quote(msg: &CachedMessage) -> UiElement {
+   let text = |text: &str, color: &str| {
+      UiLeafElement::Text(UiTextSpec {
+         text:         text.to_owned(),
+         color:        Some(UiColor::SemanticToken(color.to_owned())),
+         font_size_px: Some(14.0),
+         bold:         false,
+         tooltip:      None,
+      })
+   };
+   UiElement::Row(UiBoxSpec {
+      gap_px:     Some(4.0),
+      padding_px: None,
+      children:   vec![
+         text(&msg.author_name, "muted"),
+         text(&msg.snippet, "normal"),
+      ],
+   })
 }
 
 #[phencord_sdk::plugin_v2(
     id = "validReply",
     name = "ValidReply",
-    description = "Fixes \"Message could not be loaded\" upon hovering over the reply",
+    description = "Shows the original above a reply when Discord says it could not be loaded",
     authors = ["aerosstube"],
     tags = ["Chat", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, Time, UiSurface],
-    needs_v2 = [UiTapLayout, DiscordRestRead, DiscordRestIntercept],
-    gateway_events = ["MESSAGE_CREATE", "MESSAGE_UPDATE", "MESSAGE_DELETE"],
-    hooks = [GatewayEvent, UiLayout, AsyncCallbacks],
+    needs = [Gateway, IncomingMessage, Time, UiSurface],
+    needs_v2 = [UiTapLayout, DiscordRestRead],
+    gateway_events = ["MESSAGE_DELETE"],
+    hooks = [GatewayEvent, IncomingMessage, UiLayout, AsyncCallbacks],
 )]
 #[derive(Debug, Default)]
 pub struct ValidReply {
@@ -156,8 +178,6 @@ impl PluginV2 for ValidReply {
       self.enabled = true;
       self.cache.clear();
       cx.ui_tap().set_ui_targets(&valid_reply_targets())?;
-      cx.rest()
-         .subscribe_rest_responses(&[RestInterceptClass::ChannelMessages])?;
       Ok(())
    }
 
@@ -165,62 +185,78 @@ impl PluginV2 for ValidReply {
       self.enabled = false;
       self.cache.clear();
       let _ = cx.ui_tap().set_ui_targets(&[]);
-      let _ = cx.rest().subscribe_rest_responses(&[]);
    }
 
-   fn on_gateway_event_v2(&mut self, _cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
-      if !self.enabled {
+   fn on_gateway_event_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
+      if !self.enabled || event.name != "MESSAGE_DELETE" {
          return;
       }
-      // Check event.name strictly BEFORE deserializing.
-      match event.name.as_str() {
-         "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
-            if let Ok(msg) = serde_json::from_str::<WireMessage>(&event.payload_json) {
-               self.cache.ingest_message(&msg, None);
-            }
-         },
-         "MESSAGE_DELETE" => {
-            if let Ok(del) = serde_json::from_str::<WireMessageDelete>(&event.payload_json) {
-               if let Some(id) = del.id.as_deref() {
-                  self.cache.remove_message(id);
-               }
-            }
-         },
-         _ => {},
+      if let Some(id) = serde_json::from_str::<Value>(&event.payload_json)
+         .ok()
+         .as_ref()
+         .and_then(id_of)
+      {
+         if self.cache.remove_message(id) {
+            let _ = cx.ui().request_refresh();
+         }
       }
    }
 
-   fn on_rest_intercept(
+   fn on_incoming_message_v2(
       &mut self,
       _cx: &mut CxV2<'_, Self::Settings>,
-      ev: &RestInterceptEvent,
+      payload_json: &str,
    ) -> Verdict {
-      if !self.enabled
-         || ev.class != RestInterceptClass::ChannelMessages
-         || !(200..300).contains(&ev.status_code)
-      {
+      if !self.enabled {
          return Verdict::Pass;
       }
-      let fallback_ch = ev.channel_id.as_deref();
-      for msg in parse_bounded_messages(&ev.body_json) {
-         self.cache.ingest_message(&msg, fallback_ch);
+      let read_before = was_read_before(payload_json);
+      let Ok(mut msg) = serde_json::from_str::<Value>(payload_json) else {
+         return Verdict::Pass;
+      };
+      if read_before {
+         if let Some(fields) = msg.as_object_mut() {
+            fields.remove("phencord_read_before");
+         }
       }
-      Verdict::Pass
+      // An update of a message can come without its author.
+      let known = id_of(&msg).is_some_and(|id| self.cache.messages.contains_key(&id));
+      if known || msg.get("author").is_some_and(Value::is_object) {
+         self
+            .cache
+            .learn(&msg, (!read_before).then_some(payload_json));
+      }
+      if read_before {
+         self.cache.remember_missing(&msg);
+         return Verdict::Pass;
+      }
+      let Some(original) = self.cache.original_for(&msg) else {
+         return Verdict::Pass;
+      };
+      // Discord then draws its own quote, with the picture and the jump to the
+      // original.
+      msg["referenced_message"] = original;
+      Verdict::Modified(msg.to_string())
    }
 
    fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.enabled || node.matched_target_idx != 0 {
+      if !self.enabled || node.child_count != PARTS_WITHOUT_QUOTE {
          return Vec::new();
       }
-      let Some(reply_msg_id) = parse_reply_bar_message_id(node) else {
+      let Some(broken) = message_below(node).and_then(|id| self.cache.missing_refs.get(&id)) else {
          return Vec::new();
       };
-      let Some(broken) = self.cache.missing_refs.get(&reply_msg_id).cloned() else {
-         return Vec::new();
-      };
-      if let Some(cached) = self.cache.messages.get(&broken.target_message_id) {
-         return vec![UiOp::PushElement(build_reply_badge(cached))];
+      let target = broken.target_message_id.parse().unwrap_or_default();
+      if let Some(original) = self.cache.messages.get(&target) {
+         return vec![
+            UiOp::RemoveChild(1),
+            UiOp::InsertElement(UiInsert {
+               index:   1,
+               element: quote(original),
+            }),
+         ];
       }
+      let broken = broken.clone();
       let now_ms = cx.time().now_ms().unwrap_or(0);
       self.maybe_fetch_target(cx, &broken.channel_id, &broken.target_message_id, now_ms);
       Vec::new()
@@ -243,16 +279,12 @@ impl PluginV2 for ValidReply {
       let now_ms = cx.time().now_ms().unwrap_or(0);
       match res {
          Ok(resp) if (200..300).contains(&resp.status_code) => {
-            if let Ok(msg) = serde_json::from_str::<WireRefMessage>(&resp.body_json) {
-               if msg.id.as_deref().is_some_and(is_valid_snowflake) {
-                  self
-                     .cache
-                     .ingest_ref_message(&msg, Some(&pending.channel_id));
-                  let _ = cx.ui().request_refresh();
-                  return;
-               }
+            if let Ok(msg) = serde_json::from_str::<Value>(&resp.body_json) {
+               self.cache.learn(&msg, None);
+               let _ = cx.ui().request_refresh();
+            } else {
+               self.cache.record_negative(key, now_ms, ERROR_TTL_MS);
             }
-            self.cache.record_negative(key, now_ms, ERROR_TTL_MS);
          },
          Ok(resp) if resp.status_code == 429 => {
             self.cache.backoff_until_ms = Some(now_ms.saturating_add(RATE_LIMIT_BACKOFF_MS));

@@ -332,6 +332,45 @@ fn music_rpc_snapshot_debug_redacts_api_key_and_settings() {
 }
 
 #[test]
+fn the_buttons_of_a_song_go_to_discord_in_its_own_format() {
+   let typed = super::MusicTypedConfig {
+      provider: "lastfm".to_owned(),
+      username: "alice".to_owned(),
+      share_username: true,
+      clickable_links: true,
+      ..Default::default()
+   };
+   let track = crate::plugins::permissions_rpc_dev::MusicTrackInfo {
+      title: "Resonance".to_owned(),
+      artist: "HOME".to_owned(),
+      track_url: Some("https://www.last.fm/music/HOME/_/Resonance".to_owned()),
+      ..Default::default()
+   };
+   let sent = super::music::now_playing_payload(
+      &super::MusicRpcSnapshot::default(),
+      Some(&typed),
+      &track,
+      true,
+   )
+   .expect("activity");
+   assert_eq!(
+      sent["buttons"],
+      json!([
+         { "label": "View Last.fm Profile", "url": "https://www.last.fm/user/alice" },
+         { "label": "View Track", "url": "https://www.last.fm/music/HOME/_/Resonance" },
+      ])
+   );
+   assert_eq!(
+      (&sent["details"], &sent["state"]),
+      (&json!("Resonance"), &json!("HOME"))
+   );
+   assert!(
+      sent.get("metadata").is_none() && sent.get("application_id").is_none(),
+      "{sent}"
+   );
+}
+
+#[test]
 fn music_activity_from_typed_percent_encodes_profile_username() {
    let typed = super::MusicTypedConfig {
       provider: "lastfm".to_owned(),

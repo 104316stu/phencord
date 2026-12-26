@@ -16,6 +16,7 @@ use super::{
    ACTIVE_INCOMING,
    ACTIVE_OUTGOING,
    ACTIVE_TYPING,
+   KEEPS_MESSAGES,
    ORIG_CREATE_MSG_TO_VALUE,
    ORIG_EDIT_MSG_POLL,
    ORIG_FROM_STR_MESSAGE,
@@ -420,7 +421,8 @@ pub(super) unsafe extern "C" fn detour_from_str_message(
    // `from_str_message`.
    let orig: FromStrMessageFn = unsafe { std::mem::transmute(tramp) };
 
-   let incoming_on = ACTIVE_INCOMING.load(Ordering::Relaxed);
+   let incoming_on =
+      ACTIVE_INCOMING.load(Ordering::Relaxed) || KEEPS_MESSAGES.load(Ordering::Relaxed);
    let spoilers_on =
       super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_REVEAL_ALL_SPOILERS);
    let keep_deleted =
@@ -608,10 +610,11 @@ pub fn dispatch_edit_content(text: &str) -> Option<String> {
 /// Message JSON bytes.
 pub fn dispatch_incoming_json(raw: &[u8]) -> Option<Vec<u8>> {
    let mut current: Option<Vec<u8>> = crate::fakenitro::rewrite_incoming_bytes(raw);
+   let slice = current.as_deref().unwrap_or(raw);
+   crate::wasm_bridge::remember_message(slice);
    if !crate::plugins::has_active_cap(HookCaps::INCOMING_MESSAGE) {
       return current;
    }
-   let slice = current.as_deref().unwrap_or(raw);
    let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(slice) else {
       return current;
    };

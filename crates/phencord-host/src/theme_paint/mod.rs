@@ -16,6 +16,8 @@
    allow(dead_code, unused_imports)
 )]
 
+pub(crate) mod backdrop;
+#[cfg(test)] mod backdrop_tests;
 pub(crate) mod gray;
 mod quad;
 #[cfg(test)] mod tests;
@@ -47,7 +49,10 @@ use phencord_common::health::{
    self,
    HookState,
 };
-use phencord_hook::InlineHook;
+use phencord_hook::{
+   HookError,
+   InlineHook,
+};
 use phencord_sigscan::ThemePaintSigs;
 use phencord_themes::{
    ElementRules,
@@ -255,6 +260,59 @@ fn trip_breaker(reason: &str) {
 pub(crate) fn sync(rules: Option<Arc<ElementRules>>) -> bool {
    let _guard = SYNC_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
    sync_locked(rules)
+}
+
+/// The `paint_quad` hook as the wallpaper finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuadHook {
+   Attached,
+   /// A thread of Discord stood in the function. Nothing is broken, the next
+   /// try will do.
+   Busy,
+   /// This build has no such function, or the hook failed.
+   Missing,
+}
+
+/// Attaches the `paint_quad` hook for the wallpaper. Runs on Discord's UI
+/// thread.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub(crate) fn attach_for_backdrop() -> QuadHook {
+   let _guard = SYNC_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+   attach_for_backdrop_with(|addr, detour, slot| {
+      // SAFETY: `addr` is verified by sigscan; trampoline is published before
+      // patching.
+      unsafe { InlineHook::attach_into(addr, detour, slot) }.map(|h| {
+         let _ = h.leak();
+      })
+   })
+}
+
+fn attach_for_backdrop_with(
+   attach: impl FnOnce(usize, usize, &AtomicUsize) -> Result<(), HookError>,
+) -> QuadHook {
+   if cfg!(all(target_os = "macos", target_arch = "x86_64")) || is_poisoned() {
+      return QuadHook::Missing;
+   }
+   if ORIG_PAINT_QUAD.load(Ordering::Acquire) != 0 {
+      return QuadHook::Attached;
+   }
+   let Some((addr, detour)) = current_syms().and_then(|s| Surface::Quad.target(&s)) else {
+      return QuadHook::Missing;
+   };
+   match attach(addr, detour, &ORIG_PAINT_QUAD) {
+      Ok(()) => {
+         log::info!("theme_paint: attached paint_quad hook for the wallpaper");
+         QuadHook::Attached
+      },
+      Err(HookError::Busy { .. }) => {
+         log::warn!("theme_paint: paint_quad busy, will retry");
+         QuadHook::Busy
+      },
+      Err(err) => {
+         trip_breaker(&format!("paint_quad hook failed: {err}"));
+         QuadHook::Missing
+      },
+   }
 }
 
 /// Returns `true` when paint hook installation is waiting for Discord's UI
@@ -578,6 +636,35 @@ unsafe extern "C-unwind" fn paint_image_detour(
    }
 }
 
+/// The rectangle as it is painted over a wallpaper, `None` to paint it as it
+/// is. A panic takes the wallpaper away for good.
+///
+/// # Safety
+/// `window` must be a live `gpui::Window` and `quad_ptr` a live `PaintQuad`.
+unsafe fn see_through(
+   window: *const c_void,
+   quad_ptr: *const u8,
+) -> Option<quad::AlignedPaintQuad> {
+   catch_unwind(AssertUnwindSafe(|| {
+      // SAFETY: forwarded contract; a byte array has no alignment.
+      let painted = unsafe { &*quad_ptr.cast::<[u8; quad::PAINT_QUAD_SIZE]>() };
+      backdrop::let_through(painted, backdrop::opacity(), backdrop::panel(), || {
+         // SAFETY: forwarded contract, `window_id_stack_off` is verified by
+         // sigscan.
+         current_syms().map_or(backdrop::Place::Above, |s| unsafe {
+            window::place(window, s.window_id_stack_off)
+         })
+      })
+      .map(quad::AlignedPaintQuad)
+   }))
+   .unwrap_or_else(|_| {
+      backdrop::show_in(0);
+      trip_breaker("backdrop paint panicked");
+      crate::window_backdrop::give_up();
+      None
+   })
+}
+
 unsafe extern "C-unwind" fn paint_quad_detour(window: *mut c_void, quad_ptr: *const u8) {
    // SAFETY: `ORIG_PAINT_QUAD` holds the trampoline published before patching.
    let orig: PaintQuadFn = unsafe { std::mem::transmute(ORIG_PAINT_QUAD.load(Ordering::Acquire)) };
@@ -601,6 +688,14 @@ unsafe extern "C-unwind" fn paint_quad_detour(window: *mut c_void, quad_ptr: *co
          // SAFETY: restores `element_opacity` on drop, including unwinds.
          _guard = unsafe { RestoreOpacityGuard::apply(window, off, opacity) };
          quad_override = copy;
+      }
+   }
+   if backdrop::is_shown_in(window as usize) && !quad_ptr.is_null() {
+      let painted = quad_override.as_ref().map_or(quad_ptr, |q| q.0.as_ptr());
+      // SAFETY: `painted` is the caller's `PaintQuad` or the copy of it above,
+      // both `0x8c` B and live here; `window` stays live during this call.
+      if let Some(copy) = unsafe { see_through(window, painted) } {
+         quad_override = Some(copy);
       }
    }
    let out_ptr = quad_override.as_ref().map_or(quad_ptr, |q| q.0.as_ptr());

@@ -133,7 +133,7 @@ pub fn expand_spotify_share_command_from_media(
 #[phencord_sdk::plugin_v2(
     id = "spotifyShareCommands",
     name = "SpotifyShareCommands",
-    description = "Turns /track, /album or /artist followed by a Spotify link, URI or ID into an open.spotify.com link. Without an argument it uses the track SpotifyControls last saw, which carries an ID only on macOS",
+    description = "Makes a Spotify link from an address or ID typed after /track, /album or /artist",
     authors = ["aerosstube"],
     tags = ["Media", "Commands"],
     default_enabled = false,

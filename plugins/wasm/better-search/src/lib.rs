@@ -54,7 +54,7 @@ pub struct BetterSearchSettings {
    #[setting(
         key = "defaultSort",
         label = "Default Sort Order",
-        description = "Override the default sort order sent when searching messages",
+        description = "How results are sorted when your search does not say",
         default = "default",
         options = [
             ("Discord default", "default"),
@@ -67,7 +67,7 @@ pub struct BetterSearchSettings {
    #[setting(
         key = "includeNsfw",
         label = "NSFW Results Filter",
-        description = "Default NSFW inclusion filter when the search query leaves it unset",
+        description = "Include or leave out age-restricted channels when your search does not say",
         default = "default",
         options = [
             ("Discord default", "default"),
@@ -79,7 +79,7 @@ pub struct BetterSearchSettings {
    #[setting(
       key = "showResultActions",
       label = "Quick Result Copy Button",
-      description = "Show a quick Copy Message ID action on each search result row",
+      description = "Show a button on each result that copies the message ID",
       default = true
    )]
    pub show_result_actions: bool,
@@ -197,7 +197,7 @@ fn extract_search_msg_id(node: &UiNodeSnapshot) -> Option<u64> {
 #[phencord_sdk::plugin_v2(
     id = "betterSearch",
     name = "BetterSearch",
-    description = "Enhances message search with default sort/NSFW query options and quick search-result actions",
+    description = "Sets a default order for message search and lets you copy message IDs from the results",
     authors = ["aerosstube"],
     tags = ["Utility"],
     default_enabled = false,

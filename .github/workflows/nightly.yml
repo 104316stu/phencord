@@ -117,9 +117,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check source file size limits (500 code / 2000 test lines)
         run: ./scripts/check-file-lines.sh
-      - name: Install WebKitGTK dev libraries
+      - name: Install dev libraries
         if: runner.environment == 'github-hosted'
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
@@ -128,7 +128,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: ci-linux
       - name: Run workspace tests (excluding wasm_e2e)
         run: cargo test --workspace --lib --bins --test no_alloc_while_parked --test thread_parking --test apply_update_e2e --test macros_integration
@@ -152,6 +152,7 @@ jobs:
     timeout-minutes: 45
     env:
       PHENCORD_BUILD_CHANNEL: nightly
+      PHENCORD_BUILD_VERSION: ${{ needs.meta.outputs.version }}
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
@@ -178,7 +179,9 @@ jobs:
   build-macos:
     needs: [meta, build-wasm-plugins, build-macos-bins]
     if: needs.meta.outputs.should_release == 'true'
-    runs-on: macos-latest
+    # Not macos-latest: GitHub had no free arm64 machine for 0.3.9, and an Intel one packs the same file.
+    runs-on: macos-26-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -286,6 +289,7 @@ jobs:
     timeout-minutes: 60
     env:
       PHENCORD_BUILD_CHANNEL: nightly
+      PHENCORD_BUILD_VERSION: ${{ needs.meta.outputs.version }}
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
@@ -333,6 +337,7 @@ jobs:
     timeout-minutes: 60
     env:
       PHENCORD_BUILD_CHANNEL: nightly
+      PHENCORD_BUILD_VERSION: ${{ needs.meta.outputs.version }}
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
@@ -341,9 +346,9 @@ jobs:
         with:
           name: wasm-plugins
           path: dist/wasm-in
-      - name: Install WebKitGTK dev libraries for GUI installer
+      - name: Install dev libraries for GUI installer
         if: runner.environment == 'github-hosted'
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
@@ -492,7 +497,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted' && hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: ci-wasm-components
       - name: Run phencord-wasm-host end-to-end tests
         if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
@@ -540,7 +545,6 @@ jobs:
       - name: Generate nightly changelog
         env:
           CUR_TAG: ${{ needs.meta.outputs.tag }}
-          CUR_VERSION: ${{ needs.meta.outputs.version }}
           BUILD_DATE: ${{ needs.meta.outputs.date }}
         run: |
           git fetch --tags --force >/dev/null 2>&1 || true
@@ -585,61 +589,8 @@ jobs:
                   print(stable_candidates[0][1])
           PY
           )"
-          PHOENIX_VER="$(awk -F'"' '/^\[workspace\.metadata\.phencord\]/{in_meta=1; next} /^\[/{in_meta=0} in_meta && /^phoenix_version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
-          {
-            echo "Automated nightly build \`${CUR_VERSION}\` from \`main\`."
-            echo ""
-            echo "## What's Changed"
-            echo ""
-            if [ -n "$PREV_TAG" ]; then
-              CHANGES="$(git log --no-merges -n 50 --pretty=format:"- %s (\`%h\`)" "${PREV_TAG}..HEAD")"
-            else
-              CHANGES="$(git log --no-merges -n 25 --pretty=format:"- %s (\`%h\`)" HEAD)"
-            fi
-            if [ -n "$CHANGES" ]; then
-              printf '%s\n' "$CHANGES"
-            else
-              echo "- Nightly rebuild at \`${GITHUB_SHA::7}\`"
-            fi
-            echo ""
-            if [ -n "$PREV_TAG" ]; then
-              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${CUR_TAG}"
-              echo ""
-            fi
-            echo "## Downloads"
-            echo ""
-            echo "| Platform | Standalone Installer | Archive / CLI |"
-            echo "|---|---|---|"
-            echo "| macOS (Apple Silicon + Intel) | \`PhencordInstaller-macos-universal.dmg\` | \`Phencord-macos-universal.tar.gz\` |"
-            echo "| Windows (x86_64) | \`PhencordInstaller-windows-x86_64.exe\` | \`phencord-windows-x86_64.zip\` |"
-            echo "| Windows (ARM64) | \`PhencordInstaller-windows-aarch64.exe\` | \`phencord-windows-aarch64.zip\` |"
-            echo "| Linux (x86_64) | \`PhencordInstaller-linux-x86_64\` | \`phencord-linux-x86_64.tar.gz\` |"
-            echo "| Linux (ARM64) | \`PhencordInstaller-linux-aarch64\` | \`phencord-linux-aarch64.tar.gz\` |"
-            if [ -f release-files/phencord-plugins-wasm.tar.gz ]; then
-              echo "| WASM Plugins (All Platforms) | \`-\` | \`phencord-plugins-wasm.tar.gz\` + \`plugins-manifest.json\` |"
-            fi
-            echo ""
-            printf '%s\n' \
-              '### macOS Quick Install (No Gatekeeper Warning)' \
-              '' \
-              '```sh' \
-              'curl -fsSL https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/install.sh | PHENCORD_CHANNEL=nightly sh' \
-              '```' \
-              '' \
-              'If you download `PhencordInstaller-macos-universal.dmg` via a browser, drag **Phencord Installer** to **Applications** and clear browser quarantine once:' \
-              '' \
-              '```sh' \
-              'xattr -dr com.apple.quarantine "/Applications/Phencord Installer.app"' \
-              '```' \
-              '' \
-              '*(Or allow it in **System Settings → Privacy & Security → Open Anyway**.)*'
-            echo ""
-            if [ -n "$PHOENIX_VER" ]; then
-              echo "- Discord Phoenix: \`${PHOENIX_VER}\`"
-            fi
-            echo "- Commit: \`${GITHUB_SHA}\`"
-            echo "- Built: \`${BUILD_DATE}\` (UTC) · Channel: \`nightly\` · Verify with \`checksums.sha256\`."
-          } > nightly-notes.md
+          python3 -B scripts/release_notes.py --tag "$CUR_TAG" --channel nightly --previous "$PREV_TAG" \
+            --files release-files --commit "$GITHUB_SHA" --built "$BUILD_DATE" > nightly-notes.md
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.meta.outputs.tag }}

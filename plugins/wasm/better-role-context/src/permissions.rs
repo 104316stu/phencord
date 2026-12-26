@@ -352,19 +352,10 @@ pub fn format_role_permissions_summary(
       return (msg.clone(), msg);
    }
    let names: Vec<&str> = granted.iter().map(|p| p.name).collect();
-   let full = format!(
-      "{name} ({role_id}) - {} permission(s): {}",
-      names.len(),
-      names.join(", ")
-   );
-   let preview = if names.len() <= 4 {
-      format!("{name}: {}", names.join(", "))
-   } else {
-      format!(
-         "{name}: {} (+{} more, copied)",
-         names[..4].join(", "),
-         names.len() - 4
-      )
+   let count = match names.len() {
+      1 => "1 permission".to_owned(),
+      more => format!("{more} permissions"),
    };
-   (full, preview)
+   let full = format!("{name} ({role_id}) - {count}: {}", names.join(", "));
+   (full, format!("Copied {count} of {name}"))
 }

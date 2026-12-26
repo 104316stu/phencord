@@ -729,10 +729,14 @@ fn refuses_symlinked_builtin_plugins_dir_on_sync_and_remove() {
    paths.ensure_dirs().unwrap();
    fs::write(paths.themes_dir.join("keep.css"), b"/* css */").unwrap();
 
-   let (bundle, _) = build_valid_bundle(&[("a", "a.wasm", fake_component(b"a"))], false);
+   let (bundle, manifest) = build_valid_bundle(&[("a", "a.wasm", fake_component(b"a"))], false);
+   // Behind the link everything is as it was delivered.
+   fs::write(outside.join(WASM_MANIFEST_ASSET_NAME), manifest).unwrap();
+   fs::write(outside.join("a.wasm"), fake_component(b"a")).unwrap();
 
    // Outside-root symlink.
    symlink(&outside, paths.builtin_plugins_dir()).unwrap();
+   assert_eq!(check_builtin_plugins(&paths), None);
    assert!(sync_builtin_plugins_from_bundle(&paths, &bundle, None, None, false).is_err());
    assert!(remove_builtin_plugins(&paths).is_err());
    assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"SAFE");
@@ -766,6 +770,54 @@ fn refuses_symlinked_builtin_plugins_dir_on_sync_and_remove() {
       stale.exists(),
       "cleanup must not traverse symlinked root with trailing slash"
    );
+
+   let _ = fs::remove_dir_all(&base);
+}
+
+/// A check says how the plugins are and changes nothing, so it also makes no
+/// folders.
+#[cfg(unix)]
+#[test]
+fn a_check_does_not_follow_a_link_on_the_way_to_the_plugins() {
+   use std::os::unix::fs::symlink;
+
+   let base = temp_dir("check-links");
+   let real = PhencordPaths::from_root(base.join("real"));
+   let (bundle, _) = build_valid_bundle(&[("a", "a.wasm", fake_component(b"a"))], false);
+   sync_builtin_plugins_from_bundle(&real, &bundle, None, None, false).unwrap();
+   let good = Some(BuiltinPluginsCheck { all: 1, bad: 0 });
+   assert_eq!(check_builtin_plugins(&real), good);
+   let slash = PathBuf::from(format!("{}/", real.root.display()));
+   assert_eq!(
+      check_builtin_plugins(&PhencordPaths::from_root(slash)),
+      good
+   );
+
+   // The whole home, also with a slash behind it.
+   let link = base.join("link");
+   symlink(&real.root, &link).unwrap();
+   for root in [link.clone(), PathBuf::from(format!("{}/", link.display()))] {
+      let paths = PhencordPaths::from_root(root);
+      assert_eq!(check_builtin_plugins(&paths), None);
+   }
+
+   // Only the folder with the plugins, outside of the home and inside.
+   let home = PhencordPaths::from_root(base.join("home"));
+   assert_eq!(check_builtin_plugins(&home), None);
+   assert!(!home.root.exists());
+   fs::create_dir(&home.root).unwrap();
+   let inside = home.root.join("other");
+   symlink(&real.plugins_dir, &home.plugins_dir).unwrap();
+   assert_eq!(check_builtin_plugins(&home), None);
+   fs::remove_file(&home.plugins_dir).unwrap();
+   fs::rename(&real.plugins_dir, &inside).unwrap();
+   symlink(&inside, &home.plugins_dir).unwrap();
+   assert_eq!(check_builtin_plugins(&home), None);
+
+   // The same files without a link.
+   fs::remove_file(&home.plugins_dir).unwrap();
+   fs::rename(&inside, &home.plugins_dir).unwrap();
+   assert_eq!(check_builtin_plugins(&home), good);
 
    let _ = fs::remove_dir_all(&base);
 }
@@ -900,4 +952,38 @@ fn accepts_discord_desktop_dotted_plugin_ids_and_rejects_malformed_dots() {
 fn bundle_over_the_size_limit_is_not_read() {
    let err = read_builtin_plugins(&vec![0; MAX_WASM_BUNDLE_BYTES + 1]).unwrap_err();
    assert!(err.to_string().contains("safety limit"), "{err}");
+}
+
+#[test]
+fn a_check_counts_missing_and_changed_built_in_plugins() {
+   let root = temp_dir("check");
+   let paths = PhencordPaths::from_root(root.clone());
+   assert_eq!(check_builtin_plugins(&paths), None);
+
+   let plugins: Vec<(&str, &str, Vec<u8>)> = ["a", "b", "c", "d"]
+      .into_iter()
+      .zip(["a.wasm", "b.wasm", "c.wasm", "d.wasm"])
+      .map(|(id, file)| (id, file, fake_component(id.as_bytes())))
+      .collect();
+   let (bundle, _) = build_valid_bundle(&plugins, false);
+   sync_builtin_plugins_from_bundle(&paths, &bundle, None, None, false).unwrap();
+   let check = |bad| Some(BuiltinPluginsCheck { all: 4, bad });
+   assert_eq!(check_builtin_plugins(&paths), check(0));
+
+   // Missing, cut, and changed without another length.
+   let dir = paths.builtin_plugins_dir();
+   fs::remove_file(dir.join("a.wasm")).unwrap();
+   assert_eq!(check_builtin_plugins(&paths), check(1));
+   fs::write(dir.join("b.wasm"), b"\0asm").unwrap();
+   assert_eq!(check_builtin_plugins(&paths), check(2));
+   fs::write(dir.join("c.wasm"), fake_component(b"x")).unwrap();
+   assert_eq!(check_builtin_plugins(&paths), check(3));
+
+   // Repair brings them back, and without the list nothing can start.
+   sync_builtin_plugins_from_bundle(&paths, &bundle, None, None, true).unwrap();
+   assert_eq!(check_builtin_plugins(&paths), check(0));
+   fs::write(dir.join(WASM_MANIFEST_ASSET_NAME), b"{").unwrap();
+   assert_eq!(check_builtin_plugins(&paths), None);
+
+   let _ = fs::remove_dir_all(&root);
 }

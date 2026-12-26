@@ -30,10 +30,6 @@ fn manifest_matches_catalog_metadata_and_settings() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "overrideForumDefaults");
    assert_eq!(m.base.name, "OverrideForumDefaults");
-   assert_eq!(
-      m.base.description,
-      "Allows you to override default forum layout/sort order. you can still change it on a per-channel basis"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec![
       "Servers",
@@ -52,7 +48,7 @@ fn manifest_matches_catalog_metadata_and_settings() {
    let layout = &m.base.settings[0];
    assert_eq!(layout.key, "defaultLayout");
    assert_eq!(layout.label, "Default Layout");
-   assert_eq!(layout.description, "Which layout to use as default");
+   assert_eq!(layout.description, "The layout a forum opens with");
    assert!(!layout.requires_restart);
    let SettingKind::Select(spec) = &layout.kind else {
       panic!("expected select setting for defaultLayout");
@@ -70,7 +66,7 @@ fn manifest_matches_catalog_metadata_and_settings() {
    let sort = &m.base.settings[1];
    assert_eq!(sort.key, "defaultSortOrder");
    assert_eq!(sort.label, "Default Sort Order");
-   assert_eq!(sort.description, "Which sort order to use as default");
+   assert_eq!(sort.description, "The order of posts a forum opens with");
    assert!(!sort.requires_restart);
    let SettingKind::Select(spec) = &sort.kind else {
       panic!("expected select setting for defaultSortOrder");

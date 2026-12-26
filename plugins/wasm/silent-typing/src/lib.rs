@@ -70,14 +70,14 @@ impl Settings for SilentTypingSettings {
          SettingDef {
             key:              "isEnabled".to_owned(),
             label:            "Is Enabled".to_owned(),
-            description:      "Toggle functionality".to_owned(),
+            description:      "Keep others from seeing that you are typing".to_owned(),
             kind:             SettingKind::Bool(true),
             requires_restart: false,
          },
          SettingDef {
             key:              "showTypingIn".to_owned(),
             label:            "Show Typing In".to_owned(),
-            description:      "Comma-separated list of channel IDs to always show typing in"
+            description:      "Channels where others still see that you are typing. Write their IDs with commas in between."
                .to_owned(),
             kind:             SettingKind::String(StringSpec {
                default_val: String::new(),
@@ -182,7 +182,7 @@ impl SilentTypingPolicy {
 #[phencord_sdk::plugin_v2(
     id = "silentTyping",
     name = "SilentTyping",
-    description = "Hide that you are typing",
+    description = "Stops others from seeing that you are typing, except in channels you list",
     authors = ["aerosstube"],
     tags = ["Chat", "Privacy"],
     needs = [DynamicTheme, UiSurface],

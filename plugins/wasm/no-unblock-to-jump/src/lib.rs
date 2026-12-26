@@ -58,7 +58,7 @@ pub fn build_direct_jump_url(mref: &Map<String, Value>) -> Option<String> {
 #[phencord_sdk::plugin_v2(
     id = "noUnblockToJump",
     name = "NoUnblockToJump",
-    description = "Allows you to jump to messages of blocked or ignored users and likely spammers without unblocking them",
+    description = "Takes you straight to messages from blocked or ignored people, without a warning window",
     authors = ["aerosstube"],
     tags = ["Utility"],
     needs_v2 = [ClientUiPolicy],

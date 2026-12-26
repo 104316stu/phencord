@@ -194,13 +194,7 @@ impl<'a> BinaryImage<'a> {
    /// Finds every occurrence of `needle` across all `rodata` sections and
    /// returns their VAs.
    pub fn find_bytes_in_rodata(&self, needle: &[u8]) -> Vec<u64> {
-      let mut out = Vec::new();
-      for sec in &self.rodata {
-         for idx in memchr::memmem::find_iter(sec.bytes, needle) {
-            out.push(sec.va + idx as u64);
-         }
-      }
-      out
+      crate::index::rodata::find_bytes_in_rodata(self, needle)
    }
 
    /// Looks up the function boundary `[start, end)` containing `va`.

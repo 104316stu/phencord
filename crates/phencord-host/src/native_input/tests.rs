@@ -227,3 +227,70 @@ fn theme_param_escape_discards_while_submit_and_blur_commit() {
    blur();
    assert!(take_test_theme_param_commits().is_empty());
 }
+
+#[test]
+fn blur_if_unchanged_blurs_outside_clicks_and_preserves_refocus() {
+   use super::state::{
+      blur_if_unchanged,
+      focus_gen,
+      take_test_theme_param_commits,
+   };
+
+   let _guard = INPUT_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   blur();
+   let _ = take_test_theme_param_commits();
+
+   // Clicking outside PluginSearch does not bump focus_gen -> blurs and keeps
+   // query.
+   focus(InputField::PluginSearch, "");
+   let _ = apply_edit(KeyEdit::SelectAll);
+   let _ = apply_edit(KeyEdit::Insert("fakenitro".into()));
+   let g0 = focus_gen();
+   assert!(blur_if_unchanged(g0));
+   assert!(!has_any_focus());
+   assert_eq!(plugin_search_query(), "fakenitro");
+   assert!(!blur_if_unchanged(g0));
+   assert!(!blur_if_unchanged(0));
+
+   // Re-clicking the same focused PluginSearch bumps focus_gen -> stays
+   // focused.
+   focus(InputField::PluginSearch, "");
+   let g1 = focus_gen();
+   focus(InputField::PluginSearch, "");
+   assert_ne!(focus_gen(), g1);
+   assert!(!blur_if_unchanged(g1));
+   assert!(is_focused(InputField::PluginSearch));
+   let _ = apply_edit(KeyEdit::SelectAll);
+   let _ = apply_edit(KeyEdit::Backspace { all: true });
+   blur();
+   assert_eq!(plugin_search_query(), "");
+
+   // Re-clicking the same focused ThemeParamText bumps focus_gen -> stays
+   // focused without committing, so Escape can still discard.
+   focus_theme_param("demo.theme.css", "glow", "#111111");
+   let _ = apply_edit(KeyEdit::SelectAll);
+   let _ = apply_edit(KeyEdit::Insert("#222222".into()));
+   let g2 = focus_gen();
+   focus_theme_param("demo.theme.css", "glow", "#111111");
+   assert_ne!(focus_gen(), g2);
+   assert!(!blur_if_unchanged(g2));
+   assert!(is_theme_param_focused("demo.theme.css", "glow"));
+   assert!(take_test_theme_param_commits().is_empty());
+   let _ = apply_edit(KeyEdit::Escape);
+   assert!(take_test_theme_param_commits().is_empty());
+
+   // Clicking outside a focused ThemeParamText commits its edit once.
+   focus_theme_param("demo.theme.css", "glow", "#111111");
+   let _ = apply_edit(KeyEdit::SelectAll);
+   let _ = apply_edit(KeyEdit::Insert("#333333".into()));
+   let g3 = focus_gen();
+   assert!(blur_if_unchanged(g3));
+   assert!(!has_any_focus());
+   assert_eq!(take_test_theme_param_commits(), vec![(
+      "demo.theme.css".to_owned(),
+      "glow".to_owned(),
+      "#333333".to_owned(),
+   )]);
+}

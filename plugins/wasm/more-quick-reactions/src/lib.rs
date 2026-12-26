@@ -24,7 +24,7 @@ pub struct MoreQuickReactionsSettings {
    #[setting(
       key = "reactionCount",
       label = "Reaction Count",
-      description = "Number of reactions (0-42)",
+      description = "How many quick reactions appear over a message",
       default = 5,
       min = 0,
       max = 42,
@@ -33,11 +33,11 @@ pub struct MoreQuickReactionsSettings {
    pub reaction_count: u32,
 }
 
-/// Increases the number of reactions available in the Quick React hover menu.
+/// Sets how many quick reactions appear over a message.
 #[phencord_sdk::plugin_v2(
     id = "moreQuickReactions",
     name = "MoreQuickReactions",
-    description = "Increases the number of reactions available in the Quick React hover menu",
+    description = "Lets you choose how many quick reactions appear over a message, up to 42",
     authors = ["aerosstube"],
     tags = ["Emotes", "Reactions", "Customisation", "Shortcuts"],
     needs_v2 = [ClientUiPolicy],

@@ -5,10 +5,21 @@
 //! functions.
 
 mod arm64;
-mod callers;
+pub(crate) mod callers;
+mod saved_args;
+#[cfg(test)] mod saved_args_tests;
 mod x64;
 
 pub use callers::find_callers;
+pub(crate) use callers::find_callers_near;
+pub(crate) use saved_args::{
+   arm64_stp,
+   arm64_writes_reg,
+   is_callee_saved,
+   is_stack_probe_call,
+   keeps_args,
+   keeps_saved_args,
+};
 pub(crate) use x64::scan_x64_cmp_imm64;
 
 use crate::image::{
@@ -144,6 +155,43 @@ pub struct Step {
    pub va:  u64,
    pub len: u8,
    pub op:  StepOp,
+}
+
+/// What a step does to a register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+   No,
+   /// Its lowest byte stays.
+   #[cfg_attr(
+      not(any(target_arch = "x86_64", feature = "all-targets")),
+      allow(dead_code)
+   )]
+   AboveByte,
+   Yes,
+}
+
+/// Tells what `step` does to `reg`. When in doubt it is a change.
+pub(crate) fn change_of(img: &BinaryImage<'_>, step: &Step, reg: u8) -> Change {
+   let is_changed = match step.op {
+      // A constant can come from a `pop`, which moves the stack too.
+      StepOp::MovImm { .. } | StepOp::Other if img.arch == Arch::X64 => {
+         return img
+            .read_va(step.va, step.len.into())
+            .map_or(Change::Yes, |bytes| {
+               x64::change_by_other(step.va, bytes, reg)
+            });
+      },
+      StepOp::MovReg { rd: written, .. }
+      | StepOp::MovImm { reg: written, .. }
+      | StepOp::Load { reg: written, .. }
+      | StepOp::Addr { reg: written, .. }
+      | StepOp::AddImm { rd: written, .. } => written == reg,
+      StepOp::Store { .. } | StepOp::Jump { .. } | StepOp::CondBranch { .. } | StepOp::Ret => false,
+      StepOp::Call { .. } | StepOp::IndirectBranch | StepOp::PreIdxLoad { .. } | StepOp::Other => {
+         true
+      },
+   };
+   if is_changed { Change::Yes } else { Change::No }
 }
 
 /// Decodes all instructions inside `[start, end)` into normalized [`Step`]s.

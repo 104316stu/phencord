@@ -357,3 +357,53 @@ fn apply_update_rejects_external_wasm_paths_and_leaves_files_untouched() {
 
    let _ = fs::remove_dir_all(&root);
 }
+
+/// Longer than any of these tests takes when nothing is wrong.
+const LONG: Duration = Duration::from_secs(10);
+
+#[test]
+fn update_goes_on_during_the_search_and_discord_waits_for_both() {
+   use std::sync::{
+      Arc,
+      atomic::AtomicBool,
+   };
+
+   let (update_is_over, heard) = mpsc::channel();
+   let found = Arc::new(AtomicBool::new(false));
+   let search = {
+      let found = Arc::clone(&found);
+      move || {
+         if heard.recv_timeout(LONG).is_ok() {
+            thread::sleep(Duration::from_millis(50));
+            found.store(true, Ordering::Release);
+         }
+      }
+   };
+   update_beside_search(search, LONG, || Ok(update_is_over.send(())?)).unwrap();
+   assert!(found.load(Ordering::Acquire));
+}
+
+#[test]
+fn search_that_does_not_end_is_left_behind() {
+   let (search_ends, wait) = mpsc::channel::<()>();
+   let search = move || {
+      let _ = wait.recv_timeout(LONG);
+   };
+   update_beside_search(search, Duration::from_millis(50), || Ok(())).unwrap();
+   assert!(
+      search_ends.send(()).is_ok(),
+      "waited until the search ended"
+   );
+}
+
+#[test]
+fn failed_search_does_not_hold_the_update_and_a_failed_update_stays_one() {
+   let started = Instant::now();
+   update_beside_search(|| panic!("a search that fails"), LONG, || Ok(())).unwrap();
+   let (_search_ends, wait) = mpsc::channel::<()>();
+   let search = move || {
+      let _ = wait.recv_timeout(LONG);
+   };
+   assert!(update_beside_search(search, LONG, || bail!("no space left")).is_err());
+   assert!(started.elapsed() < LONG);
+}

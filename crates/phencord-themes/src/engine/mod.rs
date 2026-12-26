@@ -2,7 +2,10 @@ mod semantic;
 #[cfg(test)] mod tests;
 
 use std::{
-   collections::BTreeMap,
+   collections::{
+      BTreeMap,
+      HashMap,
+   },
    fs::{
       self,
       File,
@@ -27,6 +30,7 @@ use phencord_common::{
    PhencordConfig,
    PhencordPaths,
 };
+pub use semantic::BACKDROP_MARKS;
 use semantic::SemanticGetMutFn;
 use serde::{
    Deserialize,
@@ -230,8 +234,7 @@ impl ThemeEngine {
    }
 
    /// Updates whether the native backdrop renderer has successfully drawn a
-   /// frame. When `false`, translucent background tokens automatically fall
-   /// back to opaque (`a=255`).
+   /// frame.
    pub fn set_backdrop_drawn(&self, drawn: bool) {
       self.backdrop_drawn.store(drawn, Ordering::Release);
    }
@@ -300,7 +303,16 @@ impl ThemeEngine {
          .as_deref()
          .and_then(|f| cfg.theme_params.get(f))
          .unwrap_or(&empty_params);
-      let sheet = parse_theme_sheet(&theme_css, theme_file, quickcss.as_deref(), overrides);
+      let mut sheet = parse_theme_sheet(&theme_css, theme_file, quickcss.as_deref(), overrides);
+      let mut image_cache: HashMap<String, Option<String>> = HashMap::new();
+      sheet
+         .dark
+         .elements
+         .resolve_content_images_with_cache(paths, &mut image_cache);
+      sheet
+         .light
+         .elements
+         .resolve_content_images_with_cache(paths, &mut image_cache);
 
       for prob in &sheet.dark.elements.problems {
          log::warn!("{prob}");
@@ -417,23 +429,21 @@ impl ThemeEngine {
       out
    }
 
-   /// Computes effective RGBA palette for the active mode respecting the
-   /// `backdrop_drawn` safety gate, merging active `.theme.css` / QuickCSS with
-   /// live enabled plugin CSS and semantic overrides.
-   pub fn effective_palette(
-      &self,
-      surface_opacity_override: Option<f32>,
-   ) -> BTreeMap<String, Color> {
-      self.effective_palette_for_mode(self.active_mode(), surface_opacity_override)
+   /// Computes effective RGBA palette for the active mode, merging active
+   /// `.theme.css` / QuickCSS with live enabled plugin CSS and semantic
+   /// overrides.
+   pub fn effective_palette(&self) -> BTreeMap<String, Color> {
+      self.effective_palette_for_mode(self.active_mode())
    }
 
    /// Computes effective RGBA palette for an explicit `ThemeMode`.
-   pub fn effective_palette_for_mode(
-      &self,
-      mode: ThemeMode,
-      surface_opacity_override: Option<f32>,
-   ) -> BTreeMap<String, Color> {
-      let allow_alpha = self.is_backdrop_drawn();
+   ///
+   /// Surfaces come out solid whatever alpha the theme gives them: a theme
+   /// written for the web client counts on a page behind them, here it would
+   /// be the chat behind a menu. How much of the wallpaper the main screen
+   /// lets through is decided while it is painted ([`BACKDROP_MARKS`]). Hover
+   /// and selection tints lie on a surface and keep their alpha.
+   pub fn effective_palette_for_mode(&self, mode: ThemeMode) -> BTreeMap<String, Color> {
       let mut merged = BTreeMap::new();
 
       if let Ok(guard) = self.sheet.read() {
@@ -470,15 +480,11 @@ impl ThemeEngine {
             || token.starts_with("surface-")
             || matches!(
                token.as_str(),
-               "channeltextarea-background" | "input-background"
+               "chat-background-default" | "channeltextarea-background" | "input-background"
             );
-         if is_surface {
-            if !allow_alpha {
-               effective = effective.with_alpha(255);
-            } else if let Some(op) = surface_opacity_override.filter(|v| v.is_finite()) {
-               let max_a = (op.clamp(0.05, 1.0) * 255.0).round() as u8;
-               effective = effective.with_alpha(effective.a.min(max_a));
-            }
+         let is_tint = token.starts_with("background-mod");
+         if is_surface && !is_tint {
+            effective = effective.with_alpha(255);
          }
          out.insert(token, effective);
       }

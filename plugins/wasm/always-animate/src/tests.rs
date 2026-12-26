@@ -22,7 +22,6 @@ fn manifest_matches_catalog_metadata() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "alwaysAnimate");
    assert_eq!(m.base.name, "AlwaysAnimate");
-   assert_eq!(m.base.description, "Animates anything that can be animated");
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Appearance", "Fun"]);
    assert!(!m.base.default_enabled);

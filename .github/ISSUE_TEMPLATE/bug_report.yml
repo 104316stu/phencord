@@ -1,0 +1,56 @@
+name: Report a problem
+description: Something in Phencord does not work. The form takes about two minutes.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Everybody can read what you send here, so please do not paste tokens or private messages.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you see, and what did you expect instead? A picture helps, you can drop it into the field.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Your system
+      options:
+        - Windows
+        - Mac with Apple Silicon
+        - Mac with Intel
+        - Linux
+        - Windows or Linux on ARM
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: What is it about?
+      options:
+        - The installer
+        - A plugin
+        - A theme
+        - The wallpaper
+        - The settings of Phencord
+        - Discord does not start
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: Name of the plugin or theme
+      description: Leave it empty if it is about neither.
+  - type: markdown
+    attributes:
+      value: |
+        **The debug info** comes from **User Settings > Phencord Settings > Phencord > Copy Debug Info**. It holds your system, Safe Mode, the name of your theme, how many plugins are on and which parts of Phencord work, but not which plugins these are, no version and nothing about your account.
+
+        **If Discord does not start any more, or on Linux, where the button cannot copy,** paste the last lines of `logs/phencord.log` from the [Phencord folder](https://github.com/aerosstube/phencord/blob/main/docs/ADVANCED.md#files-and-folders) instead, and read them before you do. To get Discord running again, open the installer and choose **More**, then **Start without plugins**. [The manual](https://github.com/aerosstube/phencord/blob/main/docs/ADVANCED.md#when-something-goes-wrong) says how to go on from there.
+  - type: textarea
+    id: debug-info
+    attributes:
+      label: Debug info
+      description: Please write the version of Phencord above it. The installer shows it at the bottom, Discord on the Updater page.

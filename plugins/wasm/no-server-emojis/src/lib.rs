@@ -26,16 +26,16 @@ pub struct NoServerEmojisSettings {
    #[setting(
       key = "shownEmojis",
       label = "Shown Emojis",
-      description = "The types of emojis to show in the autocomplete menu.",
+      description = "Which emoji the suggestions show while you type. The choice with the current server does not work right yet.",
       default = "onlyUnicode",
       options = [
-         ("Only unicode emojis", "onlyUnicode"),
+         ("Standard emoji only", "onlyUnicode"),
          (
-            "Unicode emojis and server emojis from current server",
+            "Standard emoji and those of the current server",
             "currentServer"
          ),
          (
-            "Unicode emojis and all server emojis (Discord default)",
+            "All emoji, as Discord does it",
             "all"
          ),
       ],
@@ -74,7 +74,7 @@ pub fn policy_bits(settings: &NoServerEmojisSettings) -> u32 {
 #[phencord_sdk::plugin_v2(
     id = "noServerEmojis",
     name = "NoServerEmojis",
-    description = "Do not show server emojis in the autocomplete menu.",
+    description = "Leaves only standard emoji in the suggestions shown while you type",
     authors = ["aerosstube"],
     tags = ["Emotes", "Servers"],
     default_enabled = false,

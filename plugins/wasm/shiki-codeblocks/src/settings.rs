@@ -9,7 +9,7 @@ pub struct ShikiCodeblocksSettings {
    #[setting(
       key = "theme",
       label = "Theme",
-      description = "Syntax highlighting theme",
+      description = "Colors for the code",
       default = "dark-plus",
       options = [
          ("Dark Plus", "dark-plus"),
@@ -29,7 +29,7 @@ pub struct ShikiCodeblocksSettings {
    #[setting(
       key = "customTheme",
       label = "Custom Theme",
-      description = "A link to a custom vscode theme JSON (raw.githubusercontent.com, unpkg.com, cdn.jsdelivr.net)",
+      description = "Link to a VS Code theme, a JSON file on raw.githubusercontent.com, unpkg.com or cdn.jsdelivr.net",
       default = "",
       placeholder = "https://.../theme.json",
       requires_restart = false

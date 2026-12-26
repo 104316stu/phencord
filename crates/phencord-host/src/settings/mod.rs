@@ -37,6 +37,7 @@ use std::{
 pub use install::install;
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) use lifecycle::is_host_window_alive;
+pub(crate) use lifecycle::note_closed;
 #[cfg_attr(
    not(any(target_os = "macos", target_os = "windows")),
    allow(unused_imports)
@@ -154,6 +155,7 @@ pub(super) type SetterFn = unsafe extern "C" fn(state: *mut c_void, page: u8, cx
 pub(super) type SelectFn = unsafe extern "C" fn(*mut c_void, usize, *mut c_void, usize) -> usize;
 pub(super) type SelectedFn = unsafe extern "C" fn(page: u8) -> u8;
 pub(super) type AppNotifyFn = unsafe extern "C" fn(app: *mut c_void, generation: u32, idx: u32);
+pub(super) type HostStateDropFn = unsafe extern "C" fn(host_state: *mut c_void);
 
 pub(super) type RowFn = unsafe extern "C" fn(
    out: *mut u8,
@@ -229,6 +231,7 @@ pub(super) static SETTINGS_ENTITY_GEN: AtomicU32 = AtomicU32::new(0);
 pub(super) static SETTINGS_ENTITY_IDX: AtomicU32 = AtomicU32::new(u32::MAX);
 pub(super) static SETTINGS_APP_PTR: AtomicUsize = AtomicUsize::new(0);
 pub(super) static SETTINGS_WINDOW_PTR: AtomicUsize = AtomicUsize::new(0);
+pub(super) static SETTINGS_HOST_PTR: AtomicUsize = AtomicUsize::new(0);
 pub(super) static APP_NOTIFY: OnceLock<AppNotifyFn> = OnceLock::new();
 pub(super) static WINDOW_REFRESH: OnceLock<WindowRefresh> = OnceLock::new();
 
@@ -237,6 +240,7 @@ pub(super) static WINDOW_REFRESH: OnceLock<WindowRefresh> = OnceLock::new();
 // prologues.
 pub(super) static ORIG_SECTION: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_SIDEBAR: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_HOST_STATE_DROP: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_OVERLAY: AtomicUsize = AtomicUsize::new(0);
 pub(super) static OVERLAY_VEC_PUSH: OnceLock<VecPushAnyFn> = OnceLock::new();
 pub(in crate::settings) static OVERLAY_GROW_ONE: OnceLock<splice::OverlayGrowOneFn> =

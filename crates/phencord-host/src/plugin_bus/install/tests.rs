@@ -317,6 +317,7 @@ fn companion_hooks_busy_retry_attaches_and_marks_active_only_when_complete() {
       presence_loop: PresenceLoopSigs {
          idle_task_poll_rva:   Some(idle_poll_page.as_ptr() as u64),
          idle_threshold_ms:    Some(600_000),
+         idle_threshold_off:   0x20,
          presence_publish_rva: Some(publish_page.as_ptr() as u64),
          note_activity_rva:    Some(note_act_page.as_ptr() as u64),
       },

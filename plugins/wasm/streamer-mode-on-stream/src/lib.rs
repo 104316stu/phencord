@@ -30,7 +30,7 @@ pub const MAX_STREAM_ENTRIES: usize = 1024;
 #[phencord_sdk::plugin(
     id = "streamerModeOnStream",
     name = "StreamerModeOnStream",
-    description = "Automatically enables streamer mode when you start streaming in Discord",
+    description = "Turns Streamer Mode on while you share your screen and off again afterwards",
     authors = ["aerosstube"],
     tags = ["Privacy", "Utility"],
     default_enabled = false,

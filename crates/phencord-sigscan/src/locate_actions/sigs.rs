@@ -147,7 +147,7 @@ impl ActionSigs {
    pub const CORE_AND_LAYOUT_FIELDS: usize = 41;
    /// Total number of fields tracked in [`Self::all_fields`] (`41` core/layout
    /// + `20` REST + `12` store + `10` ops/files).
-   pub const TOTAL_FIELDS: usize = 83;
+   pub const TOTAL_FIELDS: usize = 84;
 
    /// Returns `(field_name, value)` for every action RVA, layout offset, and
    /// future size.
@@ -263,6 +263,7 @@ impl ActionSigs {
             "ops.mark_guilds_read_fut_size",
             u(o.mark_guilds_read_fut_size),
          ),
+         ("ops.mark_guilds_read_fn_rva", o.mark_guilds_read_fn_rva),
          ("ops.pick_status_rva", o.pick_status_rva),
          ("ops.status_label_rva", o.status_label_rva),
       ]

@@ -4,6 +4,18 @@ use phencord_sigscan::ManaThemeSigs;
 
 use super::ThemeEngine;
 
+/// Backgrounds of Discord's main screen, from the window up to the message box
+/// and the cards. While a wallpaper shows, each carries an alpha of its own
+/// just below opaque. The host tells them by it while Discord paints and lets
+/// the wallpaper through there, so menus and cards of the same color stay
+/// solid. Where nothing looks for the marks, the colors look opaque.
+pub const BACKDROP_MARKS: [(&str, u8); 4] = [
+   ("background-base-lowest", 253),
+   ("background-base-lower", 252),
+   ("chat-background-default", 251),
+   ("background-base-low", 250),
+];
+
 pub(super) type SemanticGetMutFn = unsafe extern "C" fn(*mut u8, *const u8, usize) -> *mut u32;
 
 fn semantic_ptr_in_bounds(table_ptr: *mut u8, table_bytes: usize, ptr: *mut u32) -> bool {
@@ -120,29 +132,17 @@ impl ThemeEngine {
    /// `table_ptr` must point to an owned, mutable, 4-byte-aligned
    /// `SemanticColors` table buffer covering at least `semantic_table_bytes`
    /// bytes.
-   pub unsafe fn apply_to_semantic_table(
-      &self,
-      table_ptr: *mut u8,
-      backdrop_surface_opacity: Option<f32>,
-   ) -> usize {
+   pub unsafe fn apply_to_semantic_table(&self, table_ptr: *mut u8, mark_backdrop: bool) -> usize {
       // SAFETY: forwarded contract.
-      unsafe {
-         self.apply_to_semantic_table_for_mode(
-            self.active_mode(),
-            table_ptr,
-            backdrop_surface_opacity,
-         )
-      }
+      unsafe { self.apply_to_semantic_table_for_mode(self.active_mode(), table_ptr, mark_backdrop) }
    }
 
    /// Applies the effective theme palette for an explicit `mode` (`Dark` or
    /// `Light`) onto a live `SemanticColors` table buffer using the self-tested
    /// `SemanticColors::get_mut` function.
    ///
-   /// When `backdrop_surface_opacity` is `Some(op)` AND `is_backdrop_drawn()`
-   /// is true, Discord's main background surface tokens are also made
-   /// translucent (even if no custom `.theme.css` is active) so the GPU
-   /// wallpaper layer shows through cleanly.
+   /// With `mark_backdrop` the backgrounds of the main screen also get their
+   /// [`BACKDROP_MARKS`], with or without a custom `.theme.css`.
    ///
    /// # Safety
    /// `table_ptr` must point to an owned, mutable, 4-byte-aligned
@@ -152,7 +152,7 @@ impl ThemeEngine {
       &self,
       mode: crate::css::ThemeMode,
       table_ptr: *mut u8,
-      backdrop_surface_opacity: Option<f32>,
+      mark_backdrop: bool,
    ) -> usize {
       if table_ptr.is_null() || !self.get_mut_verified.load(Ordering::Acquire) {
          return 0;
@@ -163,50 +163,9 @@ impl ThemeEngine {
       let table_bytes = self.semantic_table_bytes.load(Ordering::Acquire);
       let mut applied = 0usize;
 
-      // 1. If a wallpaper backdrop is active & drawn, reduce alpha of core
-      //    canvas surfaces so the Metal/GPU wallpaper shines through even with
-      //    Discord's default dark theme.
-      if self.is_backdrop_drawn() {
-         if let Some(op) = backdrop_surface_opacity.filter(|v| v.is_finite()) {
-            let max_a = (op.clamp(0.08, 1.0) * 255.0).round() as u8;
-            const BACKDROP_SURFACES: &[&str] = &[
-               "background-base-low",
-               "background-base-lower",
-               "background-base-lowest",
-               "background-surface-high",
-               "background-surface-higher",
-               "background-surface-highest",
-               "bg-base-primary",
-               "bg-base-secondary",
-               "bg-base-tertiary",
-               "background-primary",
-               "background-secondary",
-               "background-tertiary",
-               "channeltextarea-background",
-            ];
-            for &tok in BACKDROP_SURFACES {
-               // SAFETY: `get_mut` was self-tested and `table_ptr`/`tok` are
-               // valid for the call.
-               let ptr = unsafe { get_mut(table_ptr, tok.as_ptr(), tok.len()) };
-               if semantic_ptr_in_bounds(table_ptr, table_bytes, ptr) {
-                  // SAFETY: `semantic_ptr_in_bounds` verified `ptr` is
-                  // non-null, 4-byte aligned, and within `[table_ptr, table_ptr
-                  // + table_bytes)`.
-                  let cur = unsafe { ptr.read() };
-                  let cur_a = (cur & 0xFF) as u8;
-                  let new_a = cur_a.min(max_a);
-                  // SAFETY: Same alignment and bounds guarantee as the read
-                  // above.
-                  unsafe { ptr.write((cur & 0xFFFF_FF00) | u32::from(new_a)) };
-                  applied += 1;
-               }
-            }
-         }
-      }
-
-      // 2. Apply explicit `.theme.css` / QuickCSS semantic color overrides on
-      //    top for `mode`.
-      let palette = self.effective_palette_for_mode(mode, backdrop_surface_opacity);
+      // Apply explicit `.theme.css` / QuickCSS semantic color overrides for
+      // `mode`.
+      let palette = self.effective_palette_for_mode(mode);
       for (token, color) in palette {
          // SAFETY: `get_mut` was self-tested and `table_ptr`/`token` are valid
          // for the call.
@@ -218,6 +177,17 @@ impl ThemeEngine {
             unsafe {
                ptr.write(color.to_rgba_u32());
             }
+            applied += 1;
+         }
+      }
+
+      // The marks go on last, over Discord's own colors and the theme's alike.
+      for (token, mark) in BACKDROP_MARKS.into_iter().filter(|_| mark_backdrop) {
+         // SAFETY: as above.
+         let ptr = unsafe { get_mut(table_ptr, token.as_ptr(), token.len()) };
+         if semantic_ptr_in_bounds(table_ptr, table_bytes, ptr) {
+            // SAFETY: as above.
+            unsafe { ptr.write((ptr.read() & 0xFFFF_FF00) | u32::from(mark)) };
             applied += 1;
          }
       }

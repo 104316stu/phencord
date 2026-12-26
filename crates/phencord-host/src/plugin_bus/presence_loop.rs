@@ -3,8 +3,8 @@
 //! (`GameActivityToggle`, `IgnoreActivities`, `AutoDndWhilePlaying`).
 //!
 //! Discord decides auto-idle in a background task that reads its threshold
-//! (stock 10 minutes) from the first field of its own state on every round, so
-//! rewriting that field lets Discord itself publish idle at the chosen moment,
+//! (stock 10 minutes) from its own state on every round, so rewriting that
+//! field lets Discord itself publish idle at the chosen moment,
 //! keep Do Not Disturb, Invisible and a manually chosen Idle untouched, and
 //! still go idle at once when the session is locked or suspended.
 
@@ -35,7 +35,9 @@ static PUBLISH_FN: AtomicUsize = AtomicUsize::new(0);
 /// Stock idle threshold of this Discord build in milliseconds (`0` until
 /// located).
 static STOCK_IDLE_MS: AtomicU64 = AtomicU64::new(0);
-/// Set once an idle task state held the stock threshold in its first field.
+/// Byte offset of the threshold in the state of the idle task.
+static IDLE_THRESHOLD_OFF: AtomicUsize = AtomicUsize::new(0);
+/// Set once an idle task state held the stock threshold in that field.
 static IDLE_LAYOUT_OK: AtomicBool = AtomicBool::new(false);
 static IDLE_LAYOUT_WARNED: AtomicBool = AtomicBool::new(false);
 /// Bumped by every activity filter change; each signed-in account publishes
@@ -100,10 +102,14 @@ pub fn idle_threshold_write(
 
 fn adjust_idle_threshold(state: *mut u64) {
    let stock = STOCK_IDLE_MS.load(Ordering::Acquire);
+   let offset = IDLE_THRESHOLD_OFF.load(Ordering::Acquire);
    // SAFETY: `state` is the idle task future Discord is polling; it is 8-byte
-   // aligned and its first field is a plain `u64` (validated against the stock
-   // value before any write).
-   let current = unsafe { state.read() };
+   // aligned and the scanner read this offset out of the function that fills
+   // the state. The field is a plain `u64`, validated against the stock value
+   // before any write.
+   let threshold = unsafe { state.byte_add(offset) };
+   // SAFETY: See above.
+   let current = unsafe { threshold.read() };
    let layout_ok = IDLE_LAYOUT_OK.load(Ordering::Acquire);
    let desired = crate::wasm_bridge::active_custom_idle_timeout_ms()
       .or_else(|| {
@@ -121,7 +127,7 @@ fn adjust_idle_threshold(state: *mut u64) {
    if let Some(next) = idle_threshold_write(current, stock, layout_ok, desired) {
       // SAFETY: same field as above; the task is polled by one thread at a time
       // and reads the threshold only later in this very poll.
-      unsafe { state.write(next) };
+      unsafe { threshold.write(next) };
    }
 }
 
@@ -217,7 +223,11 @@ pub(super) unsafe fn attach_presence_loop(
    sigs: &PresenceLoopSigs,
 ) -> super::retry::SyncOutcome {
    let mut outcome = super::retry::SyncOutcome::default();
-   if let (Some(rva), Some(stock)) = (sigs.idle_task_poll_rva, sigs.idle_threshold_ms) {
+   let stock = sigs
+      .idle_threshold_ms
+      .filter(|_| sigs.idle_threshold_off.is_multiple_of(8));
+   if let (Some(rva), Some(stock)) = (sigs.idle_task_poll_rva, stock) {
+      IDLE_THRESHOLD_OFF.store(sigs.idle_threshold_off, Ordering::Release);
       STOCK_IDLE_MS.store(stock, Ordering::Release);
       if ORIG_IDLE_POLL.load(Ordering::Acquire) == 0 {
          let addr = base_live.wrapping_add(rva as usize);
@@ -288,6 +298,8 @@ pub(super) fn reset_for_tests() {
    ORIG_NOTE_ACTIVITY.store(0, Ordering::Release);
    PUBLISH_FN.store(0, Ordering::Release);
    STOCK_IDLE_MS.store(0, Ordering::Release);
+   IDLE_THRESHOLD_OFF.store(0, Ordering::Release);
+   IDLE_LAYOUT_OK.store(false, Ordering::Release);
 }
 
 #[cfg(test)]

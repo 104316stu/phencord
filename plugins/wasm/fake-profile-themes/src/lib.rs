@@ -56,7 +56,7 @@ pub struct FakeProfileThemesSettings {
    #[setting(
         key = "nitroFirst",
         label = "Nitro First",
-        description = "Default color source if both are present",
+        description = "Does nothing yet, because Phencord does not color profiles",
         default = "true",
         options = [("Nitro colors", "true"), ("Fake colors", "false")],
         requires_restart = false
@@ -126,7 +126,7 @@ fn extract_node_user_id(node: &UiNodeSnapshot) -> Option<&str> {
 #[phencord_sdk::plugin_v2(
     id = "fakeProfileThemes",
     name = "FakeProfileThemes",
-    description = "Allows profile theming by hiding the colors in your bio thanks to invisible 3y3 encoding",
+    description = "Turns two colors into invisible text for your bio with the /fakeprofiletheme command",
     authors = ["aerosstube"],
     tags = ["Appearance", "Customisation"],
     default_enabled = false,

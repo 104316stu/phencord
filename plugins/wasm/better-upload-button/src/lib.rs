@@ -1,13 +1,12 @@
 //! WASM `@0.3.0` port of `BetterUploadButton` (`betterUploadButton`).
 //!
-//! Attaches capture-phase mouse listeners on Discord Phoenix's verified
-//! `"composer-attach"` `+` button anchor (not the `"channel-attach"` popup
-//! menu ID). On left-click, returns `stop_propagation: true` so the owner-gated
-//! host bridge dispatches the zero-sized `nav::UploadFile` action (or falls
-//! back to letting the native click propagate if native dispatch is
-//! unavailable). Hold Shift/Ctrl/Alt/Meta while left-clicking to pass through
-//! to Discord's native attach popover (`channel_attach_open_rva`'s ABI is not
-//! yet wired).
+//! Attaches capture-phase mouse listeners on the `+` button of the message box
+//! (not on `"channel-attach"`, the menu it opens). On left-click, returns
+//! `stop_propagation: true` so the owner-gated host bridge runs Discord's
+//! `nav::UploadFile` action (or falls back to letting the native click
+//! propagate if native dispatch is unavailable). Hold Shift/Ctrl/Alt/Meta while
+//! left-clicking to pass through to Discord's native attach popover
+//! (`channel_attach_open_rva`'s ABI is not yet wired).
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
@@ -32,9 +31,13 @@ use phencord_sdk::{
    UiTarget,
 };
 
-/// Verified Discord Phoenix composer `+` attach button anchor (`2.0.101686`).
-/// Note: `"channel-attach"` is the popup menu ID, not the button.
+/// The `+` button in the message box, as the bridge of the host knows it. That
+/// was also its name in Discord up to `2.0.101686`.
 pub const ANCHOR_COMPOSER_ATTACH: &str = "composer-attach";
+/// Its name in Discord now, short enough to be used elsewhere too.
+pub const ATTACH: &str = "attach";
+/// What the button stands in.
+pub const MESSAGE_BOX: &str = "composer-scroller";
 /// Mouse action ID for left-click upload trigger (matched by host bridge).
 pub const ACTION_UPLOAD_LEFT: &str = "better-upload-button-upload";
 /// Mouse action ID for right-click attach menu trigger.
@@ -49,7 +52,7 @@ pub enum AttachTrigger {
 #[phencord_sdk::plugin_v2(
     id = "betterUploadButton",
     name = "BetterUploadButton",
-    description = "Upload with a single click (hold Shift/Ctrl/Alt/Meta for attach menu)",
+    description = "Opens the file picker when you click the plus button. Shift-click opens the menu.",
     authors = ["aerosstube"],
     tags = ["Utility", "Shortcuts"],
     default_enabled = false,
@@ -79,10 +82,9 @@ impl BetterUploadButton {
       self.trigger_count
    }
 
-   fn attach_target() -> UiTarget {
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-         ANCHOR_COMPOSER_ATTACH.to_owned(),
-      ))
+   fn attach_targets() -> [UiTarget; 2] {
+      [ANCHOR_COMPOSER_ATTACH, ATTACH]
+         .map(|name| UiTarget::Leaf(UiLeafTarget::IdOrAutomation(name.to_owned())))
    }
 
    fn mouse_binding(action_id: &str, button: MouseButton) -> UiMouseBinding {
@@ -114,7 +116,7 @@ impl PluginV2 for BetterUploadButton {
    }
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-      cx.ui_tap().set_ui_targets(&[Self::attach_target()])?;
+      cx.ui_tap().set_ui_targets(&Self::attach_targets())?;
       self.enabled = true;
       self.last_trigger = None;
       self.trigger_count = 0;
@@ -129,7 +131,11 @@ impl PluginV2 for BetterUploadButton {
    }
 
    fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.enabled || node.matched_target_idx != 0 {
+      let in_message_box = || {
+         let mut around = node.ancestors.iter().filter_map(|a| a.id_name.as_deref());
+         around.any(|name| name == MESSAGE_BOX)
+      };
+      if !self.enabled || !(node.matched_target_idx == 0 || in_message_box()) {
          return Vec::new();
       }
       vec![

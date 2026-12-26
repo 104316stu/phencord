@@ -10,11 +10,12 @@ pub mod youtube;
 use std::collections::{
    BTreeMap,
    HashMap,
+   VecDeque,
 };
 
 use json_rewrite::{
    rewrite_youtube_embeds,
-   scan_youtube_embeds,
+   scan_message,
 };
 use phencord_sdk::{
    BoundedCache,
@@ -32,8 +33,8 @@ use phencord_sdk::{
    SettingValue,
    Settings,
    UiActionEvent,
-   UiButtonSpec,
    UiElement,
+   UiIconButtonSpec,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
@@ -47,23 +48,31 @@ use youtube::{
    DearrowEntry,
    MAX_CACHE_ENTRIES,
    branding_url,
-   clamp_tooltip,
    is_valid_video_id,
    parse_branding_response,
+   videos_in,
 };
 
 const MAX_IN_FLIGHT_HTTP: usize = 2;
+const MAX_WAITING: usize = 64;
+/// After the website asked for a pause.
 const RATE_LIMIT_BACKOFF_MS: u64 = 15_000;
+/// Phencord lets four requests through at once and then one in this time.
+const NEXT_REQUEST_MS: u64 = 6_000;
 const TOGGLE_ACTION: &str = "dearrow.toggle";
+/// The name of a title, behind it stand the message and the place of the embed.
+/// Discord draws every word by itself, the words after the first one have
+/// `.p1`, `.p2` and so on at the end.
 const EMBED_TITLE_PREFIX: &str = "embed-title-";
+/// The card around it is named the same way.
+const EMBED_PREFIX: &str = "embed-article-";
 
-/// Exact 3 catalog settings from `plugins/catalog/entries_a.rs`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings)]
 pub struct DearrowSettings {
    #[setting(
       key = "hideButton",
       label = "Hide Button",
-      description = "Hides the Dearrow button from YouTube embeds",
+      description = "Leave out the button on YouTube cards that switches between the old and the new title",
       default = false,
       requires_restart = false
    )]
@@ -71,10 +80,10 @@ pub struct DearrowSettings {
    #[setting(
         key = "replaceElements",
         label = "Replace Elements",
-        description = "Choose which elements of the embed will be replaced. Applies to messages loaded from now on.",
+        description = "What to replace on YouTube cards. Pictures change only in messages loaded from now on.",
         default = "0",
         options = [
-            ("Everything (Titles & Thumbnails)", "0"),
+            ("Titles and thumbnails", "0"),
             ("Titles", "1"),
             ("Thumbnails", "2"),
         ],
@@ -84,7 +93,7 @@ pub struct DearrowSettings {
    #[setting(
       key = "dearrowByDefault",
       label = "Dearrow By Default",
-      description = "Dearrow videos automatically",
+      description = "Replace titles and thumbnails right away. When this is off, the button of a card changes only its title.",
       default = true,
       requires_restart = false
    )]
@@ -99,6 +108,24 @@ fn replace_flags(settings: &DearrowSettings) -> (bool, bool) {
    }
 }
 
+/// A title that Discord draws.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Title {
+   video_id: String,
+   original: String,
+   /// What Discord knows, which is the new title when it was there in time.
+   drawn:    String,
+}
+
+/// Which title a word belongs to and whether it is the first one of it.
+fn title_word(name: &str) -> Option<(&str, bool)> {
+   let title = name.strip_prefix(EMBED_TITLE_PREFIX)?;
+   Some(match title.split_once(".p") {
+      Some((title, _)) => (title, false),
+      None => (title, true),
+   })
+}
+
 /// Verified `embed-title-*` text scope.
 pub fn dearrow_text_scopes() -> Vec<UiTarget> {
    vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
@@ -109,23 +136,27 @@ pub fn dearrow_text_scopes() -> Vec<UiTarget> {
 #[phencord_sdk::plugin_v2(
     id = "dearrow",
     name = "Dearrow",
-    description = "Makes YouTube embed titles and thumbnails less sensationalist, powered by Dearrow",
+    description = "Swaps clickbait YouTube titles and pictures for ones suggested by DeArrow users, and a button on the card brings the title back",
     authors = ["aerosstube"],
     tags = ["Media", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [IncomingMessage, UiSurface, DynamicTheme, Time],
-    needs_v2 = [HttpFetch, UiTapLayout, UiTapText],
-    hooks = [IncomingMessage, UiLayout, UiText, UiAction, HttpResponse],
+    needs = [IncomingMessage, UiSurface, Time],
+    needs_v2 = [HttpFetch, UiTapLayout, UiTapText, Timers],
+    hooks = [IncomingMessage, UiLayout, UiText, UiAction, HttpResponse, TimerCallback],
 )]
 #[derive(Debug)]
 pub struct Dearrow {
    enabled:          bool,
    entries:          BoundedCache<DearrowEntry>,
-   title_to_video:   BoundedCache<String>,
+   /// YouTube embed titles per message, keyed by message id.
+   titles:           BoundedCache<Vec<(usize, Title)>>,
    toggled_original: BoundedCache<bool>,
    pending_http:     BTreeMap<u64, String>,
+   waiting:          VecDeque<String>,
    backoff_until_ms: Option<u64>,
+   /// Goes on with the videos that wait once the pause is over.
+   retry_timer:      Option<u64>,
 }
 
 impl Default for Dearrow {
@@ -133,10 +164,12 @@ impl Default for Dearrow {
       Self {
          enabled:          false,
          entries:          BoundedCache::new(MAX_CACHE_ENTRIES),
-         title_to_video:   BoundedCache::new(MAX_CACHE_ENTRIES),
+         titles:           BoundedCache::new(MAX_CACHE_ENTRIES),
          toggled_original: BoundedCache::new(MAX_CACHE_ENTRIES),
          pending_http:     BTreeMap::new(),
+         waiting:          VecDeque::new(),
          backoff_until_ms: None,
+         retry_timer:      None,
       }
    }
 }
@@ -154,57 +187,99 @@ impl Dearrow {
       }
    }
 
-   fn resolve_video_from_anchor(&self, raw: &str) -> Option<String> {
-      let suffix = raw.strip_prefix(EMBED_TITLE_PREFIX)?;
-      let candidate = suffix.split(['-', '.']).next().unwrap_or(suffix);
-      if is_valid_video_id(candidate) {
-         return Some(candidate.to_owned());
-      }
-      None
+   fn title_for(&self, key: &str) -> Option<&Title> {
+      let (msg_id, idx) = key.rsplit_once('-')?;
+      let idx: usize = idx.parse().ok()?;
+      self
+         .titles
+         .get(msg_id)?
+         .iter()
+         .find(|(at, _)| *at == idx)
+         .map(|(_, title)| title)
    }
 
-   fn maybe_fetch_video(&mut self, cx: &mut CxV2<'_, DearrowSettings>, video_id: &str) {
-      if self.entries.contains_key(video_id)
-         || self.pending_http.values().any(|v| v == video_id)
-         || self.pending_http.len() >= MAX_IN_FLIGHT_HTTP
+   fn is_backed_off(&self, cx: &mut CxV2<'_, DearrowSettings>) -> bool {
+      let now_ms = cx.time().now_ms().unwrap_or(0);
+      self.backoff_until_ms.is_some_and(|u| now_ms < u)
+   }
+
+   /// Asks about a video now or as soon as there is room.
+   fn fetch_or_wait(&mut self, cx: &mut CxV2<'_, DearrowSettings>, video_id: &str) {
+      if !self.is_known(video_id)
+         && self.waiting.len() < MAX_WAITING
+         && !self.waiting.iter().any(|v| v == video_id)
       {
-         return;
+         self.waiting.push_back(video_id.to_owned());
+      }
+      self.drain_waiting(cx);
+   }
+
+   /// Whether the answer about a video is there or on its way.
+   fn is_known(&self, video_id: &str) -> bool {
+      self.entries.contains_key(video_id) || self.pending_http.values().any(|v| v == video_id)
+   }
+
+   fn drain_waiting(&mut self, cx: &mut CxV2<'_, DearrowSettings>) {
+      while self.pending_http.len() < MAX_IN_FLIGHT_HTTP && !self.is_backed_off(cx) {
+         let Some(next) = self.waiting.pop_front() else {
+            break;
+         };
+         if self.is_known(&next) {
+            continue;
+         }
+         match Self::fetch_video(cx, &next) {
+            Some(Ok(req_id)) => {
+               self.pending_http.insert(req_id, next);
+            },
+            Some(Err(HostError::LimitExceeded)) => self.pause(cx, next, NEXT_REQUEST_MS),
+            Some(Err(_)) | None => {},
+         }
+      }
+   }
+
+   /// Nobody is asked for a while. `video_id` is the first one after it.
+   fn pause(&mut self, cx: &mut CxV2<'_, DearrowSettings>, video_id: String, delay_ms: u64) {
+      if !self.waiting.contains(&video_id) {
+         self.waiting.push_front(video_id);
       }
       let now_ms = cx.time().now_ms().unwrap_or(0);
-      if self.backoff_until_ms.is_some_and(|u| now_ms < u) {
-         return;
+      self.backoff_until_ms = Some(now_ms.saturating_add(delay_ms));
+      self.stop_timer(cx);
+      self.retry_timer = cx.system().set_timer(delay_ms, false).ok();
+   }
+
+   fn stop_timer(&mut self, cx: &mut CxV2<'_, DearrowSettings>) {
+      if let Some(timer) = self.retry_timer.take() {
+         let _ = cx.system().cancel_timer(timer);
       }
-      let Some(url) = branding_url(video_id) else {
-         return;
-      };
+   }
+
+   fn fetch_video(
+      cx: &mut CxV2<'_, DearrowSettings>,
+      video_id: &str,
+   ) -> Option<Result<u64, HostError>> {
+      let url = branding_url(video_id)?;
       if !cx.http().is_allowed_http_url(&url) {
-         return;
+         return None;
       }
-      let req = HttpRequest {
+      Some(cx.http().http_fetch(&HttpRequest {
          method: HttpMethod::Get,
          url,
          headers: Vec::new(),
          body: None,
          timeout_ms: Some(6_000),
-      };
-      match cx.http().http_fetch(&req) {
-         Ok(req_id) => {
-            self.pending_http.insert(req_id, video_id.to_owned());
-         },
-         Err(HostError::LimitExceeded) => {
-            self.backoff_until_ms = Some(now_ms.saturating_add(RATE_LIMIT_BACKOFF_MS));
-         },
-         Err(_) => {},
-      }
+      }))
    }
 
    fn apply_ui_targets(&self, cx: &mut CxV2<'_, DearrowSettings>) -> Result<(), PluginError> {
-      let scopes = dearrow_text_scopes();
-      cx.ui_tap().set_ui_text_scopes(&scopes)?;
+      cx.ui_tap().set_ui_text_scopes(&dearrow_text_scopes())?;
       if cx.settings().hide_button {
          cx.ui_tap().set_ui_targets(&[])?;
       } else {
-         cx.ui_tap().set_ui_targets(&scopes)?;
+         cx.ui_tap()
+            .set_ui_targets(&[UiTarget::Within(UiLeafTarget::IdOrAutomationPrefix(
+               EMBED_PREFIX.to_owned(),
+            ))])?;
       }
       Ok(())
    }
@@ -234,11 +309,7 @@ impl PluginV2 for Dearrow {
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       self.enabled = true;
       self.backoff_until_ms = None;
-      self.apply_ui_targets(cx)?;
-      let _ = cx
-         .ui()
-         .set_css(".vc-dearrow-btn { font-size: 11px; opacity: 0.85; }");
-      Ok(())
+      self.apply_ui_targets(cx)
    }
 
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
@@ -249,12 +320,13 @@ impl PluginV2 for Dearrow {
       }
       self.pending_http.clear();
       self.entries.clear();
-      self.title_to_video.clear();
+      self.titles.clear();
+      self.waiting.clear();
       self.toggled_original.clear();
       self.backoff_until_ms = None;
+      self.stop_timer(cx);
       let _ = cx.ui_tap().set_ui_text_scopes(&[]);
       let _ = cx.ui_tap().set_ui_targets(&[]);
-      let _ = cx.ui().clear_css();
    }
 
    fn on_setting_changed_v2(
@@ -277,33 +349,60 @@ impl PluginV2 for Dearrow {
       cx: &mut CxV2<'_, Self::Settings>,
       payload_json: &str,
    ) -> Verdict {
-      if !self.enabled || !payload_json.contains("youtu") {
+      if !self.enabled {
          return Verdict::Pass;
       }
-      let embeds = scan_youtube_embeds(payload_json);
-      if embeds.is_empty() {
-         return Verdict::Pass;
-      }
-      let settings = cx.settings().clone();
-      let (rep_titles, rep_thumbs) = replace_flags(&settings);
-      let mut active: HashMap<&str, &DearrowEntry> = HashMap::new();
-      for emb in &embeds {
-         if let Some(ref orig) = emb.original_title {
-            let key = orig.trim();
-            if !key.is_empty() {
-               self
-                  .title_to_video
-                  .insert(key.to_owned(), emb.video_id.clone());
+      if !payload_json.contains("youtu") {
+         if !self.titles.is_empty() && payload_json.contains("\"embeds\"") {
+            let message = scan_message(payload_json);
+            if message.embeds.is_some() {
+               if let Some(id) = message.id.as_deref() {
+                  self.titles.remove(id);
+               }
             }
          }
-         if settings.dearrow_by_default && !self.entries.contains_key(&emb.video_id) {
-            self.maybe_fetch_video(cx, &emb.video_id);
+         return Verdict::Pass;
+      }
+      let message = scan_message(payload_json);
+      let embeds = message.embeds.as_deref().unwrap_or(&[]);
+      let settings = cx.settings().clone();
+      if settings.dearrow_by_default {
+         // Discord sends the card a moment after the link. Asking for the link
+         // already often has the new title and picture ready by then.
+         let linked = videos_in(message.content.as_deref().unwrap_or_default());
+         let shown = embeds.iter().map(|embed| embed.video_id.clone());
+         for video_id in linked.chain(shown).collect::<Vec<_>>() {
+            self.fetch_or_wait(cx, &video_id);
          }
       }
-      for emb in &embeds {
-         if self.is_showing_dearrow(&emb.video_id, &settings) {
-            if let Some(entry) = self.entries.get(&emb.video_id) {
-               active.insert(emb.video_id.as_str(), entry);
+      let (rep_titles, rep_thumbs) = replace_flags(&settings);
+      let mut active: HashMap<&str, &DearrowEntry> = HashMap::new();
+      let mut next_titles = Vec::new();
+      for embed in embeds {
+         let entry = self
+            .entries
+            .get(&embed.video_id)
+            .filter(|_| self.is_showing_dearrow(&embed.video_id, &settings));
+         if let Some(entry) = entry {
+            active.insert(embed.video_id.as_str(), entry);
+         }
+         if let Some(original) = &embed.original_title {
+            let new = entry
+               .and_then(|entry| entry.title.as_ref())
+               .filter(|_| rep_titles);
+            next_titles.push((embed.index, Title {
+               video_id: embed.video_id.clone(),
+               original: original.clone(),
+               drawn:    new.unwrap_or(original).clone(),
+            }));
+         }
+      }
+      if message.embeds.is_some() {
+         if let Some(id) = message.id {
+            if next_titles.is_empty() {
+               self.titles.remove(&id);
+            } else {
+               self.titles.insert(id, next_titles);
             }
          }
       }
@@ -321,58 +420,71 @@ impl PluginV2 for Dearrow {
       if !self.enabled {
          return Vec::new();
       }
-      let settings = cx.settings().clone();
-      let (rep_titles, _) = replace_flags(&settings);
-      if !rep_titles {
-         return Vec::new();
-      }
-      let vid = snap
-         .id_path
-         .iter()
-         .find_map(|id| self.resolve_video_from_anchor(id))
-         .or_else(|| self.title_to_video.get(snap.text.trim()).cloned());
-      let Some(video_id) = vid else {
+      let word = snap.id_path.iter().find_map(|name| title_word(name));
+      let Some((title, is_first)) =
+         word.and_then(|(key, is_first)| Some((self.title_for(key)?, is_first)))
+      else {
          return Vec::new();
       };
-      if !self.is_showing_dearrow(&video_id, &settings) {
+      let settings = cx.settings();
+      let new = self
+         .entries
+         .get(&title.video_id)
+         .and_then(|entry| entry.title.as_ref())
+         .filter(|_| {
+            replace_flags(settings).0 && self.is_showing_dearrow(&title.video_id, settings)
+         });
+      let wanted = new.unwrap_or(&title.original);
+      if *wanted == title.drawn {
          return Vec::new();
       }
-      let Some(entry) = self.entries.get(&video_id) else {
-         return Vec::new();
-      };
-      match entry.title.as_deref() {
-         Some(title) if !title.is_empty() && title != snap.text => {
-            vec![UiTextOp::SetText(title.to_owned())]
-         },
-         _ => Vec::new(),
-      }
+      // The first word becomes the whole title, the others go.
+      vec![UiTextOp::SetText(if is_first {
+         wanted.clone()
+      } else {
+         String::new()
+      })]
    }
 
    fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
       if !self.enabled || cx.settings().hide_button {
          return Vec::new();
       }
-      let anchor = node.id_name.as_deref().or(node.automation_id.as_deref());
-      let Some(video_id) = anchor.and_then(|a| self.resolve_video_from_anchor(a)) else {
+      // The card itself is the only element right in the named one.
+      let title = node
+         .ancestors
+         .first()
+         .and_then(|a| a.id_name.as_deref()?.strip_prefix(EMBED_PREFIX))
+         .and_then(|key| self.title_for(key));
+      let Some(title) = title else {
          return Vec::new();
       };
-      let settings = cx.settings().clone();
-      let showing = self.is_showing_dearrow(&video_id, &settings);
-      let label = if showing { "Original" } else { "Dearrow" };
-      let tip = if showing {
-         clamp_tooltip("Show original YouTube title and thumbnail")
-      } else {
-         clamp_tooltip("Show Dearrow replacement title and thumbnail")
+      let settings = cx.settings();
+      let showing = self.is_showing_dearrow(&title.video_id, settings);
+      let has_new = match self.entries.get(&title.video_id) {
+         Some(entry) => entry.title.is_some() && replace_flags(settings).0,
+         // Nobody has asked yet, a click does.
+         None => !settings.dearrow_by_default,
       };
-      vec![UiOp::PushElement(UiElement::Leaf(UiLeafElement::Button(
-         UiButtonSpec {
+      if !has_new {
+         return Vec::new();
+      }
+      let tooltip = if showing {
+         "Show the original title"
+      } else {
+         "Show the title from DeArrow"
+      };
+      vec![UiOp::PushElement(UiElement::Leaf(
+         UiLeafElement::IconButton(UiIconButtonSpec {
             action_id:    TOGGLE_ACTION.to_owned(),
-            label:        label.to_owned(),
-            tooltip:      Some(tip),
-            target_id:    Some(video_id),
+            icon_name:    "PencilSparkle".to_owned(),
+            tooltip:      Some(tooltip.to_owned()),
+            target_id:    Some(title.video_id.clone()),
             payload_json: None,
-         },
-      )))]
+            color:        None,
+            active:       showing,
+         }),
+      ))]
    }
 
    fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
@@ -385,7 +497,7 @@ impl PluginV2 for Dearrow {
             .toggled_original
             .insert(vid.to_owned(), currently_dearrow);
          if !currently_dearrow && !self.entries.contains_key(vid) {
-            self.maybe_fetch_video(cx, vid);
+            self.fetch_or_wait(cx, vid);
          }
          let _ = cx.ui().request_refresh();
       }
@@ -399,16 +511,21 @@ impl PluginV2 for Dearrow {
          return;
       }
       if ev.status == 429 || matches!(ev.error, Some(HostError::LimitExceeded)) {
-         let now_ms = cx.time().now_ms().unwrap_or(0);
-         self.backoff_until_ms = Some(now_ms.saturating_add(RATE_LIMIT_BACKOFF_MS));
-         return;
+         self.pause(cx, video_id, RATE_LIMIT_BACKOFF_MS);
+      } else if ev.error.is_none() && (200..300).contains(&ev.status) {
+         if let Some(entry) = parse_branding_response(&video_id, &ev.body) {
+            self.entries.insert(video_id, entry);
+            let _ = cx.ui().request_refresh();
+         }
       }
-      if ev.error.is_some() || !(200..300).contains(&ev.status) {
-         return;
-      }
-      if let Some(entry) = parse_branding_response(&video_id, &ev.body) {
-         self.entries.insert(video_id, entry);
-         let _ = cx.ui().request_refresh();
+      self.drain_waiting(cx);
+   }
+
+   fn on_timer(&mut self, cx: &mut CxV2<'_, Self::Settings>, timer_id: u64, _now_ms: u64) {
+      if self.retry_timer == Some(timer_id) {
+         self.retry_timer = None;
+         self.backoff_until_ms = None;
+         self.drain_waiting(cx);
       }
    }
 }

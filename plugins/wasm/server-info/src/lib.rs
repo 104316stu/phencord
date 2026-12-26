@@ -10,12 +10,14 @@ mod store;
 use std::collections::{
    BTreeMap,
    HashMap,
+   HashSet,
    VecDeque,
 };
 
 use model::{
    GatewayGuildPayload,
    GuildDeletePayload,
+   MAX_GUILDS,
    MAX_NAME_BYTES,
    ReadyGuildsPayload,
    StoreGuildJson,
@@ -50,12 +52,16 @@ use phencord_sdk::{
    StoreQuery,
    StoreSnapshotEntry,
    ToastKind,
+   UiActionEvent,
 };
 use serde::Deserialize;
 use store::ServerInfoStore;
 
 const ITEM_SERVER_INFO: &str = "phencord-server-info";
 const PANEL_ID: &str = "server-info";
+/// The buttons of the card on the Phencord page.
+const ACTION_SELECT_SERVER: &str = "select_server";
+const ACTION_REFRESH: &str = "refresh";
 const MAX_GUILDS_PER_BATCH: usize = 8;
 const MAX_PENDING_REQUESTS: usize = 8;
 
@@ -81,32 +87,34 @@ enum PendingRead {
    },
    OwnerName {
       guild_id: String,
+      owner_id: String,
    },
 }
 
 #[phencord_sdk::plugin_v2(
     id = "serverInfo",
     name = "ServerInfo",
-    description = "Allows you to view info about a server",
+    description = "Shows the owner, the member, channel and role counts, the boost level and the dates of your servers on the Phencord page",
     authors = ["aerosstube"],
     tags = ["Servers", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, DynamicTheme, Notifications],
+    needs = [Gateway, DynamicTheme, Notifications, UiSurface],
     needs_v2 = [ContextMenus, DiscordStoreRead, SettingsPanelSnapshot],
     gateway_events = ["READY", "GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"],
-    hooks = [GatewayEvent, MenuContributor, AsyncCallbacks],
+    hooks = [GatewayEvent, MenuContributor, AsyncCallbacks, UiAction],
 )]
 #[derive(Debug, Default)]
 pub struct ServerInfo {
-   active:          bool,
-   store:           ServerInfoStore,
-   pending:         HashMap<u64, PendingRead>,
-   pending_order:   VecDeque<u64>,
-   refresh_queue:   VecDeque<String>,
-   active_batch:    Option<(u64, PendingRead)>,
-   batch_in_flight: bool,
-   snapshot_dirty:  bool,
+   active:             bool,
+   store:              ServerInfoStore,
+   pending:            HashMap<u64, PendingRead>,
+   pending_order:      VecDeque<u64>,
+   refresh_queue:      VecDeque<String>,
+   active_batch:       Option<(u64, PendingRead)>,
+   batch_in_flight:    bool,
+   snapshot_dirty:     bool,
+   owner_lookup_tried: HashSet<(String, String)>,
 }
 
 impl ServerInfo {
@@ -197,6 +205,50 @@ impl ServerInfo {
       }
    }
 
+   fn has_pending_owner_lookup(&self, guild_id: &str) -> bool {
+      self.pending.values().any(|read| {
+         matches!(read, PendingRead::OwnerName { guild_id: pending, .. } if pending == guild_id)
+      })
+   }
+
+   fn maybe_read_owner_name(
+      &mut self,
+      cx: &mut CxV2<'_, NoSettings>,
+      guild_id: String,
+      owner_id: String,
+   ) {
+      if self.has_pending_owner_lookup(&guild_id)
+         || self
+            .owner_lookup_tried
+            .contains(&(guild_id.clone(), owner_id.clone()))
+      {
+         return;
+      }
+      if let Ok(owner_req) = cx.rest().store_read(&[StoreQuery::User(owner_id.clone())]) {
+         self.track_pending(cx, owner_req, PendingRead::OwnerName { guild_id, owner_id });
+      }
+   }
+
+   /// Makes a server the chosen one and asks Discord about it. Returns whether
+   /// there will be an answer.
+   fn read_selected(&mut self, cx: &mut CxV2<'_, NoSettings>, gid: &str, toast: bool) -> bool {
+      self.select_guild(gid);
+      self.owner_lookup_tried.retain(|(g, _)| g != gid);
+      let queries = [
+         StoreQuery::Guild(gid.to_owned()),
+         StoreQuery::GuildRoles(gid.to_owned()),
+      ];
+      let Ok(req_id) = cx.rest().store_read(&queries) else {
+         self.publish_snapshot(cx);
+         return false;
+      };
+      self.track_pending(cx, req_id, PendingRead::GuildBatch {
+         guild_ids:      vec![gid.to_owned()],
+         toast_guild_id: toast.then(|| gid.to_owned()),
+      });
+      true
+   }
+
    fn toast_cached_or_unavailable(&self, cx: &mut CxV2<'_, NoSettings>, gid: &str) {
       match self.store.guilds.get(gid) {
          Some(summary) => {
@@ -232,6 +284,7 @@ impl ServerInfo {
       }
       self.pending.clear();
       self.refresh_queue.clear();
+      self.owner_lookup_tried.clear();
       self.batch_in_flight = false;
       self.snapshot_dirty = false;
       let _ = cx.ui_tap().unregister_menu_contributors();
@@ -282,6 +335,7 @@ impl ServerInfo {
                if let Some(id) = del.id {
                   self.store.remove(&id);
                   self.refresh_queue.retain(|gid| gid != &id);
+                  self.owner_lookup_tried.retain(|(g, _)| g != &id);
                   self.publish_snapshot(cx);
                }
             }
@@ -355,23 +409,27 @@ impl PluginV2 for ServerInfo {
       let Some(gid) = target.guild_id.as_deref().and_then(validate_snowflake) else {
          return;
       };
-      let gid_owned = gid.to_owned();
-      self.select_guild(&gid_owned);
-      let queries = [
-         StoreQuery::Guild(gid_owned.clone()),
-         StoreQuery::GuildRoles(gid_owned.clone()),
-      ];
-      match cx.rest().store_read(&queries) {
-         Ok(req_id) => {
-            self.track_pending(cx, req_id, PendingRead::GuildBatch {
-               guild_ids:      vec![gid_owned.clone()],
-               toast_guild_id: Some(gid_owned),
-            });
+      if !self.read_selected(cx, gid, true) {
+         self.toast_cached_or_unavailable(cx, gid);
+      }
+   }
+
+   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
+      if !self.active {
+         return;
+      }
+      match (action.action_id.as_str(), action.target_id.as_deref()) {
+         (ACTION_SELECT_SERVER, Some(gid)) => {
+            if let Some(gid) = validate_snowflake(gid) {
+               self.read_selected(cx, gid, false);
+               self.publish_snapshot(cx);
+            }
          },
-         Err(_) => {
-            self.publish_snapshot(cx);
-            self.toast_cached_or_unavailable(cx, &gid_owned);
+         (ACTION_REFRESH, _) => {
+            self.owner_lookup_tried.clear();
+            self.request_guild_list(cx);
          },
+         _ => {},
       }
    }
 
@@ -405,9 +463,8 @@ impl PluginV2 for ServerInfo {
             toast_guild_id,
          } => {
             let mut changed = false;
-            let mut owner_lookup = None;
             if let Ok(entries) = res {
-               for (idx, gid) in guild_ids.iter().enumerate() {
+               for idx in 0..guild_ids.len() {
                   let Some(guild_raw) = entries
                      .get(idx * 2)
                      .filter(|e| e.found)
@@ -425,50 +482,53 @@ impl PluginV2 for ServerInfo {
                      .map_or(0, json_seq_len);
                   if let Some((summary, extra)) = summary_from_store_guild(&store_guild, role_count)
                   {
-                     if owner_lookup.is_none() && toast_guild_id.as_deref() == Some(gid.as_str()) {
-                        owner_lookup = summary.owner_id.clone().map(|oid| (gid.clone(), oid));
-                     }
                      changed |= self.store.merge_store_summary(summary, extra);
                   }
                }
             }
             if changed || toast_guild_id.is_some() || self.snapshot_dirty {
                self.publish_snapshot(cx);
+               if changed {
+                  let _ = cx.ui().request_refresh();
+               }
+            }
+            if let Some((guild_id, owner_id)) = self.store.selected_without_owner_name() {
+               self.maybe_read_owner_name(cx, guild_id, owner_id);
             }
             if let Some(gid) = toast_guild_id {
-               if let Some((owner_gid, owner_id)) = owner_lookup {
-                  if let Ok(owner_req) = cx.rest().store_read(&[StoreQuery::User(owner_id)]) {
-                     self.track_pending(cx, owner_req, PendingRead::OwnerName {
-                        guild_id: owner_gid,
-                     });
-                  }
-               }
                self.toast_cached_or_unavailable(cx, &gid);
             } else {
                self.pump_refresh_queue(cx);
             }
          },
-         PendingRead::OwnerName { guild_id } => {
-            if let Some(raw) = res
-               .ok()
-               .and_then(|e| e.first())
+         PendingRead::OwnerName { guild_id, owner_id } => {
+            let Ok(entries) = res else {
+               return;
+            };
+            let name = entries
+               .first()
                .filter(|e| e.found)
                .and_then(|e| e.snapshot_json.as_deref())
-            {
-               if let Ok(user) = serde_json::from_str::<StoreUserJson>(raw) {
-                  let name = user
+               .and_then(|raw| serde_json::from_str::<StoreUserJson>(raw).ok())
+               .and_then(|user| {
+                  user
                      .global_name
                      .filter(|s| !s.trim().is_empty())
                      .or(user.username)
                      .filter(|s| !s.trim().is_empty())
-                     .map(|s| truncate_utf8(&s, MAX_NAME_BYTES).to_owned());
-                  if let Some(extra) = self.store.extras.get_mut(&guild_id) {
-                     if extra.owner_name != name {
-                        extra.owner_name = name;
-                        self.publish_snapshot(cx);
-                     }
+                     .map(|s| truncate_utf8(&s, MAX_NAME_BYTES).to_owned())
+               });
+            if let Some(name) = name {
+               if let Some(extra) = self.store.extras.get_mut(&guild_id) {
+                  if extra.owner_name.as_deref() != Some(name.as_str()) {
+                     extra.owner_name = Some(name);
+                     self.publish_snapshot(cx);
+                     // The card may be on the screen already.
+                     let _ = cx.ui().request_refresh();
                   }
                }
+            } else if self.owner_lookup_tried.len() < MAX_GUILDS {
+               self.owner_lookup_tried.insert((guild_id, owner_id));
             }
          },
       }

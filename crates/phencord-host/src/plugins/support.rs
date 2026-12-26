@@ -1,22 +1,14 @@
-//! Native Discord Phoenix runtime support status classification for built-in
-//! plugins.
-//!
-//! Tracks which visible Vencord-ported plugins do not yet have a native GPUI
-//! hook or target Electron/React/paywall features unavailable on Discord
-//! Phoenix so the Plugins UI marks them clearly instead of silently showing
-//! empty toggles.
+//! Whether a plugin can work on this platform and Discord build, and how the
+//! Plugins page says so.
 
 use std::sync::Arc;
 
-use super::{
-   availability::{
-      TargetPlatform,
-      UnavailabilityKind,
-      cached_modal_notice,
-      cached_partial_notice,
-      cached_support,
-   },
-   registry::canonical_plugin_id,
+use super::availability::{
+   TargetPlatform,
+   UnavailabilityKind,
+   cached_modal_notice,
+   cached_partial_notice,
+   cached_support,
 };
 
 /// Runtime support tier for a built-in Phencord plugin on Discord Phoenix.
@@ -24,13 +16,6 @@ use super::{
 pub enum PluginSupport {
    /// Works natively on Discord Phoenix (binary/bus/OS/UI/ManaTheme hook).
    Native,
-   /// No native Discord Phoenix GPUI hook yet (CSS/config placeholder only).
-   NotYetWorking,
-   /// Depends on browser/Electron/React internals absent from Phoenix, or is
-   /// intentionally unsupported.
-   UnsupportedOnPhoenix,
-   /// Discord Phoenix already has the feature itself, the plugin adds nothing.
-   BuiltIntoDiscord,
    /// Works on other platforms/builds, but this platform or Discord scan lacks
    /// what it needs.
    UnavailableOnPlatform {
@@ -58,9 +43,6 @@ impl PluginSupport {
    pub fn card_badge(&self) -> Option<&'static str> {
       match self {
          Self::Native => None,
-         Self::NotYetWorking => Some("Not working yet"),
-         Self::UnsupportedOnPhoenix => Some("Unsupported on Phoenix"),
-         Self::BuiltIntoDiscord => Some("Built into Discord"),
          Self::UnavailableOnPlatform { platform, kind, .. } => {
             Some(platform.unavailable_badge(*kind))
          },
@@ -81,30 +63,6 @@ impl PluginSupport {
    pub fn modal_notice(&self) -> Option<(Arc<str>, Arc<str>)> {
       match self {
          Self::Native => None,
-         Self::NotYetWorking => {
-            Some((
-               Arc::from("Not working yet"),
-               Arc::from(
-                  "This plugin does not have a native Discord Phoenix GPUI hook yet, so enabling it will not change the Discord interface.",
-               ),
-            ))
-         },
-         Self::UnsupportedOnPhoenix => {
-            Some((
-               Arc::from("Unsupported on Discord Phoenix"),
-               Arc::from(
-                  "This plugin depends on browser, Electron, or React internals that do not exist in Discord Phoenix, or is intentionally unsupported here, so enabling it has no effect.",
-               ),
-            ))
-         },
-         Self::BuiltIntoDiscord => {
-            Some((
-               Arc::from("Built into Discord"),
-               Arc::from(
-                  "Discord Phoenix already has this feature, so enabling the plugin changes nothing. Its description says where to find it.",
-               ),
-            ))
-         },
          Self::UnavailableOnPlatform {
             platform,
             kind,
@@ -136,54 +94,10 @@ impl PluginSupport {
    }
 }
 
-/// Plugins that depend on browser/Electron/React internals or are intentionally
-/// unsupported here.
-pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
-   "addAttachments",
-   "consoleJanitor",
-   "consoleShortcuts",
-   "crashHandler",
-   "f8break",
-   "fixCodeblockGap",
-   "gifProviderSwitcher",
-   "noDevtoolsWarning",
-   "permissionFreeWill",
-   "reactErrorDecoder",
-   "spotifyCrack",
-   "themeAttributes",
-];
-
-/// UI plugins that currently only emit CSS/config without a native Discord
-/// Phoenix GPUI hook.
-pub const NOT_YET_WORKING_IDS: &[&str] = &[];
-
-/// Plugins whose feature Discord Phoenix already has on its own.
-pub const BUILT_INTO_DISCORD_IDS: &[&str] = &[
-   "copyUserURLs",
-   "noOnboardingDelay",
-   "pinDms",
-   "voiceDownload",
-];
-
-/// Static Phoenix support classification (before platform and scan checks).
-pub fn static_plugin_support(plugin_id: &str) -> PluginSupport {
-   let cid = canonical_plugin_id(plugin_id);
-   if UNSUPPORTED_ON_PHOENIX_IDS.contains(&cid) {
-      return PluginSupport::UnsupportedOnPhoenix;
-   }
-   if NOT_YET_WORKING_IDS.contains(&cid) {
-      return PluginSupport::NotYetWorking;
-   }
-   if BUILT_INTO_DISCORD_IDS.contains(&cid) {
-      return PluginSupport::BuiltIntoDiscord;
-   }
-   PluginSupport::Native
-}
-
 /// Returns the cached Discord Phoenix runtime support status for `plugin_id`
 /// without allocating.
 pub fn plugin_support(plugin_id: &str) -> PluginSupport {
-   cached_support(plugin_id).unwrap_or_else(|| static_plugin_support(plugin_id))
+   cached_support(plugin_id).unwrap_or(PluginSupport::Native)
 }
 
 /// Returns the cached modal notice `(title, body)` for a `Native` plugin
@@ -197,5 +111,5 @@ pub fn plugin_partial_notice(plugin_id: &str) -> Option<(Arc<str>, Arc<str>)> {
 /// plugin modal and the FakeNitro modal (status notice when non-Native, else
 /// partial-availability notice).
 pub fn plugin_modal_notice(plugin_id: &str) -> Option<(Arc<str>, Arc<str>)> {
-   cached_modal_notice(plugin_id).or_else(|| static_plugin_support(plugin_id).modal_notice())
+   cached_modal_notice(plugin_id)
 }

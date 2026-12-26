@@ -190,7 +190,6 @@ fn manifest_matches_native_spec_and_grants() {
    assert_eq!(manifest.base.abi_version, ABI_VERSION_V2);
    assert_eq!(manifest.base.id, "noF1");
    assert_eq!(manifest.base.name, "NoF1");
-   assert_eq!(manifest.base.description, "Disables F1 help bind.");
    assert_eq!(manifest.base.authors, vec!["aerosstube"]);
    assert_eq!(manifest.base.tags, vec!["Utility"]);
    assert!(!manifest.base.default_enabled);

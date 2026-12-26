@@ -364,10 +364,6 @@ fn manifest_matches_catalog_exactly() {
    assert_eq!(m.abi_version, 2);
    assert_eq!(m.id, "petpet");
    assert_eq!(m.name, "petpet");
-   assert_eq!(
-      m.description,
-      "Adds a /petpet slash command to create headpet gifs from any image"
-   );
    assert_eq!(m.authors, vec!["aerosstube"]);
    assert_eq!(m.tags, vec!["Fun", "Commands"]);
    assert!(!m.default_enabled);

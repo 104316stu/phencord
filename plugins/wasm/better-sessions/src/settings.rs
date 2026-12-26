@@ -19,14 +19,14 @@ pub struct BetterSessionsSettings {
    #[setting(
       key = "backgroundCheck",
       label = "Background Check",
-      description = "Check for new sessions in the background, and display notifications when they are detected",
+      description = "Look for new logins while Discord is open, and tell you about them",
       default = true
    )]
    pub background_check: bool,
    #[setting(
       key = "checkInterval",
       label = "Check Interval",
-      description = "How often to check for new sessions in the background (minimum 5 minutes)",
+      description = "Minutes between two checks for new logins, at least 5",
       default = 20.0,
       min = 5.0,
       max = 1440.0,

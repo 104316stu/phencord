@@ -44,6 +44,7 @@ use phencord_wasm_host::{
       validate_ui_targets,
    },
 };
+use serde_json::json;
 
 use super::{
    attachment_fetch,
@@ -53,6 +54,10 @@ use super::{
       RequestKind,
    },
    ui_bridge,
+};
+use crate::plugins::api::actions::{
+   RestError,
+   RestResponse as ApiResponse,
 };
 
 const MAX_REST_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -357,6 +362,41 @@ pub(crate) fn set_upload_filename_callback(
    Ok(())
 }
 
+/// What a plugin gets to know about the answer to its request. An answer that
+/// refuses is an answer too, with the status and the words of Discord. Only
+/// without one, and with one that is too long, there is an error.
+pub(super) fn rest_answer(res: Result<ApiResponse, RestError>) -> Result<RestResponse, HostError> {
+   let refused = |status_code: u16, body: serde_json::Value| {
+      RestResponse {
+         status_code,
+         body_json: body.to_string(),
+      }
+   };
+   match res {
+      Ok(resp) if resp.body.len() > MAX_REST_RESPONSE_BYTES => Err(HostError::LimitExceeded),
+      Ok(resp) => {
+         String::from_utf8(resp.body)
+            .map(|body_json| {
+               RestResponse {
+                  status_code: resp.status,
+                  body_json,
+               }
+            })
+            .map_err(|_| HostError::Internal)
+      },
+      Err(RestError::Api {
+         code,
+         message,
+         status,
+      }) => Ok(refused(status, json!({ "code": code, "message": message }))),
+      Err(RestError::Status(status, text)) => Ok(refused(status, json!({ "message": text }))),
+      Err(RestError::RateLimited { retry_after }) => {
+         Ok(refused(429, json!({ "retry_after": retry_after })))
+      },
+      Err(RestError::Transport) => Err(HostError::Internal),
+   }
+}
+
 /// Executes a typed allowlisted Discord REST request via `actions::rest` (which
 /// runs with `SUPPRESS_REST_OBSERVE`), returning `Unavailable` when the native
 /// REST client is unavailable (e.g. Linux).
@@ -365,26 +405,22 @@ pub(crate) fn rest_send(plugin_id: &str, route: &RestRoute) -> Result<u64, HostE
    let (method, path, body) = rest_store_bridge::build_rest_request(&normalized)?;
    let (req_id, cancelled) = state::alloc_request(plugin_id, RequestKind::Rest)?;
    let pid = plugin_id.to_owned();
+   let wanted = match normalized {
+      RestRoute::GetMessage(m) => Some(m.message_id),
+      _ => None,
+   };
 
    let queued = crate::actions::rest(method, &path, body, move |res| {
       if cancelled.load(Ordering::Acquire) || !state::finish_request(req_id, &pid) {
          return;
       }
-      let mapped = match res {
-         Ok(resp) if resp.body.len() > MAX_REST_RESPONSE_BYTES => Err(HostError::LimitExceeded),
-         Ok(resp) => {
-            String::from_utf8(resp.body)
-               .map(|body_json| {
-                  RestResponse {
-                     status_code: resp.status,
-                     body_json,
-                  }
-               })
-               .map_err(|_| HostError::Internal)
-         },
-         Err(_) => Err(HostError::Internal),
-      };
-      state::dispatch_rest_response(&pid, req_id, mapped);
+      let answer = rest_answer(res).map(|resp| {
+         match &wanted {
+            Some(id) => rest_store_bridge::pick_message(id, resp),
+            None => resp,
+         }
+      });
+      state::dispatch_rest_response(&pid, req_id, answer);
    });
    if !queued {
       state::abort_request(req_id);

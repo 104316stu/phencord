@@ -117,11 +117,15 @@ fn frame(plugins: &LivePlugins) -> Vec<UiOp> {
    frame_of(plugins, V2, "msg")
 }
 
-fn frame_of(plugins: &LivePlugins, id: &str, element: &str) -> Vec<UiOp> {
-   let node = UiNodeSnapshot {
+fn frame_of(plugins: &LivePlugins, id: &str, name: &str) -> Vec<UiOp> {
+   plugins.dispatch_ui(id, &element(name), &mut 0)
+}
+
+fn element(name: &str) -> UiNodeSnapshot {
+   UiNodeSnapshot {
       node_handle:        1,
       matched_target_idx: 0,
-      id_name:            Some(element.to_owned()),
+      id_name:            Some(name.to_owned()),
       id_number:          None,
       automation_id:      None,
       label:              None,
@@ -130,8 +134,7 @@ fn frame_of(plugins: &LivePlugins, id: &str, element: &str) -> Vec<UiOp> {
       view_id:            None,
       nearest_id:         None,
       ancestors:          Vec::new(),
-   };
-   plugins.dispatch_ui(id, &node, &mut 0)
+   }
 }
 
 fn open_url(plugins: &LivePlugins) -> UrlVerdict {
@@ -347,14 +350,11 @@ fn hook_call_that_takes_long_events_asks_for_a_frame() {
 
 #[test]
 fn long_event_of_a_plugin_with_a_panel_asks_for_a_frame() {
-   const ID: &str = "mentionAvatars";
+   const ID: &str = "serverInfo";
    let (mut host, backend) = host_with(&[fixtures().pilot_bytes(ID)]);
    host.sync_enabled(&ids(&[ID]));
-   let message = json!({
-      "author": { "id": "3001", "avatar": "abc" },
-      "content": "x".repeat(20 * 1024),
-   });
-   host.dispatch_gateway_event(&event("MESSAGE_CREATE", message.to_string()));
+   let server = json!({ "id": "9001", "name": "Owls", "description": "x".repeat(20 * 1024) });
+   host.dispatch_gateway_event(&event("GUILD_UPDATE", server.to_string()));
    assert!(host.is_active(ID));
    assert_eq!(backend.snapshot().refreshes, [ID]);
 }
@@ -519,8 +519,11 @@ fn page_that_loads_during_the_start_is_not_lost() {
    host.run_waiting_events(1);
    assert_eq!(host.plugin_health(ID), PluginHealth::Active);
    let drawn = |n: u64| {
-      let row = format!("message-row-{}", 1_100_000_000_000_000_000 + n);
-      frame_of(&host, ID, &row)
+      let message = UiNodeSnapshot {
+         id_number: Some(1_100_000_000_000_000_000 + n),
+         ..element("msg")
+      };
+      host.dispatch_ui(ID, &message, &mut 0)
    };
    assert_eq!(drawn(98), [UiOp::Hide]);
    assert_eq!(drawn(99), Vec::new());

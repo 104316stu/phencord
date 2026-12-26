@@ -22,7 +22,7 @@ pub const POLICY_PICTURE_IN_PICTURE: u32 = 1 << 2;
 #[phencord_sdk::plugin_v2(
     id = "pictureInPicture",
     name = "PictureInPicture",
-    description = "Adds picture in picture to videos (next to the Download button)",
+    description = "Keeps a playing video or sound in a small floating player when you scroll away or change the channel",
     authors = ["aerosstube"],
     tags = ["Media", "Utility"],
     default_enabled = false,

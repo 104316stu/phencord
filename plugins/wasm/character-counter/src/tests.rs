@@ -1,5 +1,4 @@
-//! Unit tests for `CharacterCounter` tiers, polling throttle, pane switching,
-//! and errors.
+//! Unit tests for `CharacterCounter`: tiers, questions for the text, errors.
 
 #![forbid(unsafe_code)]
 
@@ -11,11 +10,12 @@ use phencord_sdk::{
    HostApiV2,
    HostError,
    ImplementedHooks,
+   ParentTarget,
    PluginV2,
    SettingReader,
-   UiAncestorInfo,
    UiColor,
    UiElement,
+   UiInsert,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
@@ -206,13 +206,16 @@ fn renders_badge_tiers_and_tracks_live_composer_text() {
       m.hooks,
       ImplementedHooks::UI_LAYOUT | ImplementedHooks::ASYNC_CALLBACKS
    );
-   assert_eq!(character_counter_targets(), vec![UiTarget::Leaf(
-      UiLeafTarget::IdOrAutomation("composer-area".to_owned())
+   assert_eq!(character_counter_targets(), vec![UiTarget::ParentOf(
+      ParentTarget {
+         child: UiLeafTarget::Id("emoji-tooltip".to_owned()),
+         depth: 1,
+      }
    )]);
 
-   assert_eq!(character_counter_badge(0, true), None);
+   assert_eq!(character_counter_badge(0, true, false), None);
    assert_eq!(
-      character_counter_badge(42, true),
+      character_counter_badge(42, true, false),
       Some(text_badge(
          "42 / 2000",
          UiColor::SemanticToken("muted".to_owned()),
@@ -220,15 +223,15 @@ fn renders_badge_tiers_and_tracks_live_composer_text() {
       ))
    );
    assert_eq!(
-      character_counter_badge(1550, true),
+      character_counter_badge(1550, true, false),
       Some(text_badge("1550 / 2000", UiColor::Rgba(0xFAA6_1AFF), false))
    );
    assert_eq!(
-      character_counter_badge(1900, true),
+      character_counter_badge(1900, true, false),
       Some(text_badge("1900 / 2000", UiColor::Rgba(0xF047_47FF), true))
    );
    assert_eq!(
-      character_counter_badge(2050, false),
+      character_counter_badge(2050, false, false),
       Some(text_badge(
          "2050 / 2000",
          UiColor::SemanticToken("muted".to_owned()),
@@ -236,74 +239,169 @@ fn renders_badge_tiers_and_tracks_live_composer_text() {
       ))
    );
    assert_eq!(evaluate_char_count("abc", true).remaining, 1997);
+}
 
+/// The row of buttons in the message box.
+fn buttons() -> UiNodeSnapshot {
+   UiNodeSnapshot {
+      node_handle:        1,
+      matched_target_idx: 0,
+      id_name:            None,
+      id_number:          None,
+      automation_id:      None,
+      label:              None,
+      child_count:        5,
+      background_rgba:    None,
+      view_id:            None,
+      nearest_id:         None,
+      ancestors:          Vec::new(),
+   }
+}
+
+fn shown(plugin: &mut CharacterCounter, host: &mut TestHostV2) -> Option<String> {
+   match plugin.on_ui(&mut CxV2::new(host), &buttons()).as_slice() {
+      [] => None,
+      [
+         UiOp::InsertElement(UiInsert {
+            index: 0,
+            element: UiElement::Leaf(UiLeafElement::Text(text)),
+         }),
+      ] => Some(text.text.clone()),
+      other => panic!("{other:?}"),
+   }
+}
+
+#[test]
+fn the_last_letter_counts_when_typing_is_faster_than_the_answer() {
    let mut host = TestHostV2::new();
    let mut plugin = CharacterCounter::default();
    plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
    assert_eq!(host.ui_targets.len(), 1);
 
-   assert!(plugin.poll_live_composer_count_at(&mut CxV2::new(&mut host), 100, false));
-   // Duplicate poll while in-flight suppressed even when force = true.
-   assert!(!plugin.poll_live_composer_count_at(&mut CxV2::new(&mut host), 500, true));
-   let r1 = host.composer_reqs.remove(0);
-   plugin.on_composer_text(&mut CxV2::new(&mut host), r1, Some("helloworldx"));
-   assert_eq!(plugin.last_observed_char_count(), 11);
+   assert_eq!(shown(&mut plugin, &mut host), None);
+   assert_eq!(host.composer_reqs, [1]);
+   // Two more letters come before the answer, and nothing after them.
+   assert_eq!(shown(&mut plugin, &mut host), None);
+   assert_eq!(shown(&mut plugin, &mut host), None);
+   assert_eq!(host.composer_reqs, [1]);
+   plugin.on_composer_text(&mut CxV2::new(&mut host), 1, Some("h"));
    assert_eq!(host.inner.refresh_requests, 1);
+   assert_eq!(host.composer_reqs, [1, 2]);
+   // The answer to an old question changes nothing.
+   plugin.on_composer_text(&mut CxV2::new(&mut host), 1, Some("stale"));
+   plugin.on_composer_text(&mut CxV2::new(&mut host), 2, Some("héy"));
+   assert_eq!(plugin.last_observed_char_count(), 3);
 
-   // Inside 150 ms throttle window -> skipped.
-   assert!(!plugin.poll_live_composer_count_at(&mut CxV2::new(&mut host), 240, false));
-   // After 150 ms -> polls again.
-   assert!(plugin.poll_live_composer_count_at(&mut CxV2::new(&mut host), 250, false));
-   let r2 = host.composer_reqs.remove(0);
-   // Stale req_id must not overwrite count or clear in_flight_req.
-   plugin.on_composer_text(&mut CxV2::new(&mut host), r1, Some("stale"));
-   assert_eq!(plugin.last_observed_char_count(), 11);
-   assert!(!plugin.poll_live_composer_count_at(&mut CxV2::new(&mut host), 500, true));
-   plugin.on_composer_text(
-      &mut CxV2::new(&mut host),
-      r2,
-      Some("phencord_mac_arm64_replace+inserted @Ally"),
-   );
-   assert_eq!(plugin.last_observed_char_count(), 41);
+   // The new number is drawn, which asks once more and then no longer.
+   assert_eq!(shown(&mut plugin, &mut host).as_deref(), Some("3 / 2000"));
+   assert_eq!(host.composer_reqs, [1, 2, 3]);
+   plugin.on_composer_text(&mut CxV2::new(&mut host), 3, Some("héy"));
+   assert_eq!(host.inner.refresh_requests, 2);
+   assert_eq!(host.composer_reqs, [1, 2, 3]);
 
-   // Switching pane via `on_ui` forces an immediate poll and emits the badge.
-   host.inner.now_ms = 260;
-   let node = UiNodeSnapshot {
-      node_handle:        1,
-      matched_target_idx: 0,
-      id_name:            None,
-      id_number:          None,
-      automation_id:      Some("composer-area".to_owned()),
-      label:              None,
-      child_count:        1,
-      background_rgba:    None,
-      view_id:            None,
-      nearest_id:         None,
-      ancestors:          vec![UiAncestorInfo {
-         id_name:       Some("chat-pane".to_owned()),
-         id_number:     None,
-         automation_id: None,
-         label:         Some("general".to_owned()),
-      }],
-   };
-   let ops = plugin.on_ui(&mut CxV2::new(&mut host), &node);
-   assert!(matches!(ops.as_slice(), [UiOp::PushElement(_)]));
-   let r3 = host.composer_reqs.remove(0);
-   plugin.on_composer_text(&mut CxV2::new(&mut host), r3, None);
-   assert_eq!(plugin.last_observed_char_count(), 0);
+   // Sent. The box is empty again.
+   shown(&mut plugin, &mut host);
+   plugin.on_composer_text(&mut CxV2::new(&mut host), 4, None);
+   assert_eq!(shown(&mut plugin, &mut host), None);
+}
 
-   // Unavailable composer records last_poll_ms so errors do not spam every
-   // frame.
+#[test]
+fn a_missing_box_and_a_late_answer_do_no_harm() {
+   let mut host = TestHostV2::new();
+   let mut plugin = CharacterCounter::default();
+   plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
    host.composer_available = false;
-   assert!(!plugin.poll_live_composer_count_at(&mut CxV2::new(&mut host), 500, false));
+   assert_eq!(shown(&mut plugin, &mut host), None);
    host.composer_available = true;
-   assert!(!plugin.poll_live_composer_count_at(&mut CxV2::new(&mut host), 550, false));
-   assert!(plugin.poll_live_composer_count_at(&mut CxV2::new(&mut host), 650, false));
-   let r4 = host.composer_reqs.remove(0);
+   assert_eq!(shown(&mut plugin, &mut host), None);
+   assert_eq!(host.composer_reqs.len(), 1);
 
    plugin.apply_disable(&mut CxV2::new(&mut host));
-   // Late response after disable must be ignored.
-   plugin.on_composer_text(&mut CxV2::new(&mut host), r4, Some("late"));
+   let late = host.composer_reqs[0];
+   plugin.on_composer_text(&mut CxV2::new(&mut host), late, Some("late"));
    assert_eq!(plugin.last_observed_char_count(), 0);
    assert!(host.ui_targets.is_empty());
+}
+
+#[test]
+fn a_narrow_message_box_gets_the_number_alone() {
+   let mut host = TestHostV2::new();
+   let mut plugin = CharacterCounter::default();
+   plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+   shown(&mut plugin, &mut host);
+   plugin.on_composer_text(&mut CxV2::new(&mut host), 1, Some("hey"));
+   // Discord takes the GIF and sticker buttons out.
+   let mut narrow = buttons();
+   narrow.child_count = 3;
+   let ops = plugin.on_ui(&mut CxV2::new(&mut host), &narrow);
+   assert_eq!(ops, vec![UiOp::InsertElement(UiInsert {
+      index:   0,
+      element: text_badge("3", UiColor::SemanticToken("muted".to_owned()), false),
+   })]);
+}
+
+#[test]
+fn idle_repaints_slow_down_without_delaying_typing() {
+   let mut host = TestHostV2::new();
+   let mut plugin = CharacterCounter::default();
+   plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+
+   // 60 fps idle frames over 1 second (GIF or scrolling while not typing) must
+   // not trigger 60 composer reads.
+   for frame in 0..60u64 {
+      host.inner.now_ms = 1_000 + frame * 16;
+      let before = host.composer_reqs.len();
+      assert_eq!(shown(&mut plugin, &mut host), None);
+      if let Some(&req_id) = host.composer_reqs.get(before) {
+         plugin.on_composer_text(&mut CxV2::new(&mut host), req_id, Some(""));
+      }
+   }
+   assert!(
+      host.composer_reqs.len() <= 10,
+      "expected throttled idle reads, got {}",
+      host.composer_reqs.len()
+   );
+
+   // Once text changes on the next probe while repaints are still ongoing,
+   // typing resumes with zero lag on back-to-back keystrokes.
+   host.inner.now_ms = 1_980;
+   let req_start = host.composer_reqs.len();
+   shown(&mut plugin, &mut host);
+   assert_eq!(host.composer_reqs.len(), req_start + 1);
+   let r1 = *host.composer_reqs.last().unwrap();
+   plugin.on_composer_text(&mut CxV2::new(&mut host), r1, Some("a"));
+   assert_eq!(shown(&mut plugin, &mut host).as_deref(), Some("1 / 2000"));
+   let r_echo = *host.composer_reqs.last().unwrap();
+   host.inner.now_ms = 1_982;
+   plugin.on_composer_text(&mut CxV2::new(&mut host), r_echo, Some("a"));
+
+   // Next letter 20 ms later is read immediately.
+   host.inner.now_ms = 2_002;
+   let before_b = host.composer_reqs.len();
+   shown(&mut plugin, &mut host);
+   assert_eq!(host.composer_reqs.len(), before_b + 1);
+   let r2 = *host.composer_reqs.last().unwrap();
+   plugin.on_composer_text(&mut CxV2::new(&mut host), r2, Some("ab"));
+   assert_eq!(plugin.last_observed_char_count(), 2);
+
+   // Sparse idle repaints (cursor blinks 500 ms apart) never throttle the first
+   // keystroke right after a blink.
+   host.inner.now_ms = 3_000;
+   let before_blink1 = host.composer_reqs.len();
+   shown(&mut plugin, &mut host);
+   assert_eq!(host.composer_reqs.len(), before_blink1 + 1);
+   let rb1 = *host.composer_reqs.last().unwrap();
+   plugin.on_composer_text(&mut CxV2::new(&mut host), rb1, Some("ab"));
+
+   host.inner.now_ms = 3_500;
+   let before_blink2 = host.composer_reqs.len();
+   shown(&mut plugin, &mut host);
+   assert_eq!(host.composer_reqs.len(), before_blink2 + 1);
+   let rb2 = *host.composer_reqs.last().unwrap();
+   plugin.on_composer_text(&mut CxV2::new(&mut host), rb2, Some("ab"));
+
+   host.inner.now_ms = 3_510;
+   let before_key = host.composer_reqs.len();
+   shown(&mut plugin, &mut host);
+   assert_eq!(host.composer_reqs.len(), before_key + 1);
 }

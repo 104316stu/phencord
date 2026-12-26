@@ -1,5 +1,5 @@
-//! Unit tests for OS/architecture availability rules, partial availability
-//! notes, and static mark precedence over missing scan-backed hooks.
+//! Unit tests for OS/architecture availability rules and partial availability
+//! notes.
 
 use super::{
    availability::{
@@ -136,28 +136,6 @@ fn os_and_arch_rules_use_precise_platform_names_and_keep_notification_volume_nat
       let rt_entry = support_entry(ringtone, target, Some(&full));
       assert_eq!(rt_entry.support, PluginSupport::Native);
       assert!(rt_entry.partial.is_none());
-   }
-
-   // `noMiddleClickPaste` has no backend on any OS yet (stays hidden and
-   // unavailable on every OS).
-   let nmp = find_spec("noMiddleClickPaste").unwrap();
-   for target in [
-      TargetPlatform::WINDOWS_X64,
-      TargetPlatform::WINDOWS_ARM64,
-      TargetPlatform::MACOS_ARM64,
-      TargetPlatform::MACOS_X64,
-      TargetPlatform::LINUX_X64,
-      TargetPlatform::LINUX_ARM64,
-   ] {
-      let entry = support_entry(nmp, target, Some(&full));
-      assert!(entry.support.is_unavailable_on_platform());
-      assert!(
-         entry
-            .support
-            .unavailable_reason()
-            .unwrap()
-            .contains("Linux middle-click paste hook")
-      );
    }
 }
 
@@ -351,50 +329,6 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
 }
 
 #[test]
-fn static_marks_stay_primary_even_for_plugins_with_missing_scan_backed_hooks() {
-   let empty = ScanAvailability::default();
-   // This plugin declares real scan-backed hooks (EDIT_MESSAGE); static marks
-   // must still win.
-   let id = "addAttachments";
-   let spec = find_spec(id).unwrap();
-   assert!(
-      !spec.capabilities.is_empty(),
-      "{id} must carry scan-backed caps so this test can fail"
-   );
-   assert_eq!(
-      support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&empty)).support,
-      PluginSupport::UnsupportedOnPhoenix
-   );
-   let gps = find_spec("gifProviderSwitcher").unwrap();
-   assert!(
-      !gps.capabilities.is_empty(),
-      "gifProviderSwitcher must carry scan-backed caps so this test can fail"
-   );
-   assert_eq!(
-      support_entry(gps, TargetPlatform::WINDOWS_X64, Some(&empty)).support,
-      PluginSupport::UnsupportedOnPhoenix
-   );
-   assert_eq!(
-      support_entry(
-         find_spec("crashHandler").unwrap(),
-         TargetPlatform::WINDOWS_X64,
-         Some(&empty)
-      )
-      .support,
-      PluginSupport::UnsupportedOnPhoenix
-   );
-   assert_eq!(
-      support_entry(
-         find_spec("pinDms").unwrap(),
-         TargetPlatform::WINDOWS_X64,
-         Some(&empty)
-      )
-      .support,
-      PluginSupport::BuiltIntoDiscord
-   );
-}
-
-#[test]
 fn discord_actions_pilots_gate_by_os_arch_and_scan() {
    let full = ScanAvailability::all_present();
 
@@ -406,7 +340,6 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
       "autoDndWhilePlaying.discordDesktop",
       "characterCounter",
       "gifPaste",
-      "stickerPaste",
       "quickMention",
       "unsuppressEmbeds",
       "whoReacted",

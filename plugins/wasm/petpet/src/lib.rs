@@ -126,7 +126,7 @@ struct OutgoingCommandPayload {
 #[phencord_sdk::plugin_v2(
     id = "petpet",
     name = "petpet",
-    description = "Adds a /petpet slash command to create headpet gifs from any image",
+    description = "Saves a petting GIF of an avatar or image to Downloads with /petpet",
     authors = ["aerosstube"],
     tags = ["Fun", "Commands"],
     default_enabled = false,
@@ -487,21 +487,9 @@ impl PluginV2 for Petpet {
          Ok(true)
       );
       let msg = if saved {
-         format!(
-            "Saved {filename} to Downloads ({}x{}, {} frames, {} bytes)",
-            gif.width,
-            gif.height,
-            gif.frame_count,
-            gif.bytes.len()
-         )
+         format!("Saved {filename} to Downloads")
       } else {
-         format!(
-            "Generated {filename} ({}x{}, {} frames, {} bytes) — could not save to Downloads",
-            gif.width,
-            gif.height,
-            gif.frame_count,
-            gif.bytes.len()
-         )
+         format!("Made {filename}, but could not save it to Downloads")
       };
       self.last_gif = Some(gif);
       Self::notify(

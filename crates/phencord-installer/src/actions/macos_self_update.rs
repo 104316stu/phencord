@@ -28,10 +28,7 @@ use anyhow::{
 };
 use phencord_common::PhencordPaths;
 
-use super::update::{
-   SelfUpdateOutcome,
-   write_exclusive_temp,
-};
+use super::update::write_exclusive_temp;
 
 const INSTALLER_BUNDLE_NAME: &str = "Phencord Installer.app";
 const INSTALLER_EXE_NAME: &str = "phencord-installer";
@@ -387,11 +384,7 @@ fn install_bundle_with_candidates(
 /// Silently mounts the SHA-256-verified `.dmg`, atomically replaces the
 /// installed `Phencord Installer.app` bundle, detaches and cleans up the DMG,
 /// and launches the new instance.
-pub(super) fn install_and_relaunch_from_dmg(
-   paths: &PhencordPaths,
-   dmg_bytes: &[u8],
-   version: &str,
-) -> Result<SelfUpdateOutcome> {
+pub(super) fn install_and_relaunch_from_dmg(paths: &PhencordPaths, dmg_bytes: &[u8]) -> Result<()> {
    let canon_cache = paths
       .resolve_contained("cache")
       .context("Refusing to use cache directory outside Phencord home")?;
@@ -458,11 +451,7 @@ pub(super) fn install_and_relaunch_from_dmg(
       );
    }
 
-   Ok(SelfUpdateOutcome {
-      relaunched: true,
-      message:    format!("Updated Phencord Installer to v{version}."),
-      detail:     installed.display().to_string(),
-   })
+   Ok(())
 }
 
 #[cfg(test)] mod tests;

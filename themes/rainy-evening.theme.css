@@ -1,0 +1,59 @@
+/**
+ * @name Rainy Evening
+ * @author aerosstube
+ * @description City lights behind a wet window
+ * @version 1.0.0
+ */
+:root {
+  --phencord-bg-image: "backgrounds/rainy-evening.webp";
+  --phencord-bg-fit: "cover";
+  --phencord-bg-blur: 0;
+}
+
+.theme-dark {
+  --background-tertiary: #080c12;
+  --background-secondary: #0d131b;
+  --background-primary: #151d28;
+  --background-floating: #1a2431;
+  --background-modifier-hover: rgba(168, 196, 226, 0.09);
+  --background-modifier-selected: rgba(168, 196, 226, 0.17);
+  --ui-border-color: rgba(168, 196, 226, 0.13);
+
+  --text-1: #f2f5f9;
+  --text-2: #cfd7e1;
+  --text-3: #8f9bab;
+  --text-4: #576475;
+  --interactive-normal: #b7c1ce;
+  --interactive-hover: #f2f5f9;
+
+  --accent: #5fc6cc;
+  --text-link: #8fd6ff;
+  --text-brand: #5fc6cc;
+
+  --phencord-bg-opacity: 0.74;
+  --phencord-bg-dim: 0.2;
+}
+
+.theme-light {
+  --background-tertiary: #d8dde4;
+  --background-secondary: #eceff3;
+  --background-primary: #f8f9fb;
+  --background-floating: #ffffff;
+  --background-modifier-hover: rgba(24, 44, 70, 0.1);
+  --background-modifier-selected: rgba(24, 44, 70, 0.16);
+  --ui-border-color: rgba(24, 44, 70, 0.14);
+
+  --text-1: #10161f;
+  --text-2: #2d3846;
+  --text-3: #556272;
+  --text-4: #9ca7b5;
+  --interactive-normal: #485567;
+  --interactive-hover: #10161f;
+
+  --accent: #137d85;
+  --text-link: #1b6499;
+  --text-brand: #137d85;
+
+  --phencord-bg-opacity: 0.84;
+  --phencord-bg-dim: 0;
+}

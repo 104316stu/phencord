@@ -13,13 +13,18 @@ use super::app;
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
+   test,
+))]
+use super::workspace::decode_weak_workspace;
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
 ))]
 use super::{
    abi::OutBuf,
    app::ResolvedActions,
    jobs,
    workspace::{
-      decode_weak_workspace,
       release_weak_entity_ref,
       resolve_active_entry,
    },
@@ -395,7 +400,7 @@ fn open(user_id: u64, guild_id: Option<u64>, card_at: Option<[f32; 2]>) -> bool 
                      drop_fn(sret.as_mut_ptr());
                   }
                }
-               release_weak_entity_ref(weak_ptr);
+               release_weak_entity_ref(weak.weak_ptr);
             }
          });
       }))
@@ -431,6 +436,7 @@ mod tests {
       assert_eq!(std::mem::offset_of!(RawWeakEntity, id_lo), 0);
       assert_eq!(std::mem::offset_of!(RawWeakEntity, id_hi), 4);
       assert_eq!(std::mem::offset_of!(RawWeakEntity, weak_ptr), 8);
+      assert_eq!(std::mem::offset_of!(RawWeakEntity, type_id), 16);
       assert_eq!(std::mem::size_of::<RawWeakEntity>(), 32);
    }
 

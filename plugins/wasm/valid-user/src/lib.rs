@@ -4,8 +4,8 @@
 #![deny(unsafe_code)]
 
 mod cache;
-mod mentions;
 mod parse;
+mod unknown;
 
 use cache::PendingUserRead;
 pub use cache::{
@@ -20,17 +20,6 @@ pub use cache::{
    UserState,
    is_valid_snowflake,
 };
-pub use mentions::{
-   MentionKind,
-   MentionSpan,
-   extract_id_from_path,
-   extract_mention_target_id,
-   find_mentions,
-};
-use mentions::{
-   build_resolved_annotation,
-   replace_mention_spans,
-};
 use parse::{
    GuildCreatePayload,
    GuildMemberListUpdatePayload,
@@ -39,7 +28,6 @@ use parse::{
    UserProfilePayload,
    WireMember,
    WireUser,
-   parse_bounded_channel_messages,
 };
 use phencord_sdk::{
    Cx,
@@ -58,54 +46,48 @@ use phencord_sdk::{
    RestRoute,
    StoreQuery,
    StoreSnapshotEntry,
-   TextRunColor,
-   UiColor,
    UiLeafTarget,
-   UiNodeSnapshot,
-   UiOp,
    UiTarget,
    UiTextOp,
    UiTextSnapshot,
    Verdict,
+   mentions::{
+      Mention,
+      Mentions,
+      Place,
+      word_around,
+   },
 };
+use unknown::is_unknown_user;
 
-const MAX_UI_TEXT_OPS: usize = 16;
-
-/// Targets `message-content-*` and `mention-*` nodes via `element_id` or
-/// `automation_id`.
-pub fn valid_user_targets() -> Vec<UiTarget> {
-   vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         "message-content-".to_owned(),
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix("mention-".to_owned())),
-   ]
+/// The texts of a message.
+pub fn valid_user_scopes() -> Vec<UiTarget> {
+   vec![UiTarget::Leaf(UiLeafTarget::Id("msg".to_owned()))]
 }
 
 #[phencord_sdk::plugin_v2(
     id = "validUser",
     name = "ValidUser",
-    description = "Fix mentions for unknown users showing up as '@unknown-user' (hover over a mention to fix it)",
+    description = "Replaces unknown-user mentions in messages with the person's name",
     authors = ["aerosstube"],
     tags = ["Chat", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, Time, UiSurface],
-    needs_v2 = [UiTapLayout, UiTapText, DiscordRestIntercept, DiscordStoreRead, DiscordRestRead],
+    needs = [Gateway, IncomingMessage, Time, UiSurface],
+    needs_v2 = [UiTapText, DiscordRestIntercept, DiscordStoreRead, DiscordRestRead],
     gateway_events = [
         "READY",
         "GUILD_CREATE",
         "GUILD_MEMBER_UPDATE",
         "GUILD_MEMBER_LIST_UPDATE",
-        "MESSAGE_CREATE",
-        "MESSAGE_UPDATE",
     ],
-    hooks = [GatewayEvent, UiLayout, UiText, AsyncCallbacks],
+    hooks = [GatewayEvent, IncomingMessage, UiText, AsyncCallbacks],
 )]
 #[derive(Debug, Default)]
 pub struct ValidUser {
-   enabled: bool,
-   state:   UserState,
+   enabled:  bool,
+   state:    UserState,
+   mentions: Mentions,
 }
 
 impl ValidUser {
@@ -180,41 +162,31 @@ impl ValidUser {
       cx: &mut CxV2<'_, NoSettings>,
       user_id: &str,
       now_ms: u64,
-   ) -> Option<(String, String, String)> {
-      if let Some(entry) = self.state.users.get_touch(user_id) {
-         return Some((
-            user_id.to_owned(),
-            entry.display_name().to_owned(),
-            entry.username.clone(),
-         ));
+   ) -> Option<String> {
+      if let Some(name) = self.lookup_display_name(user_id) {
+         return Some(name.to_owned());
       }
       self.maybe_request_user(cx, user_id, now_ms);
       None
    }
 
-   fn push_text_ops_for_span(
-      snap: &UiTextSnapshot,
-      span: &MentionSpan,
-      color: &UiColor,
-      ops: &mut Vec<UiTextOp>,
-   ) {
-      let mut matched_run = false;
-      for run in &snap.runs {
-         if ops.len() >= MAX_UI_TEXT_OPS {
-            return;
-         }
-         let r_start = run.start_byte as usize;
-         let r_end = run.end_byte as usize;
-         if r_start < span.end_byte && r_end > span.start_byte {
-            ops.push(UiTextOp::SetRunColor(TextRunColor {
-               run_index: run.run_index,
-               color:     color.clone(),
-            }));
-            matched_run = true;
-         }
-      }
-      if !matched_run && ops.len() < MAX_UI_TEXT_OPS && snap.runs.is_empty() {
-         ops.push(UiTextOp::SetColor(color.clone()));
+   /// Whom an unknown mention at `place` stands for.
+   fn whose(&self, place: &Place, mention: Option<Mention>) -> Option<String> {
+      match mention {
+         Some(Mention::User(id)) => Some(id),
+         Some(_) => None,
+         // Something here only looks like a mention, or not all of them have
+         // been drawn yet. One person needs no order.
+         None => {
+            let mut users = self.mentions.around(place).iter().filter_map(|m| {
+               match m {
+                  Mention::User(id) => Some(id),
+                  _ => None,
+               }
+            });
+            let first = users.next()?;
+            users.all(|id| id == first).then(|| first.clone())
+         },
       }
    }
 }
@@ -239,20 +211,17 @@ impl PluginV2 for ValidUser {
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       self.enabled = true;
       self.state.clear();
-      let targets = valid_user_targets();
-      cx.ui_tap().set_ui_targets(&targets)?;
-      cx.ui_tap().set_ui_text_scopes(&targets)?;
-      cx.rest().subscribe_rest_responses(&[
-         RestInterceptClass::UserProfile,
-         RestInterceptClass::ChannelMessages,
-      ])?;
+      self.mentions.clear();
+      cx.ui_tap().set_ui_text_scopes(&valid_user_scopes())?;
+      cx.rest()
+         .subscribe_rest_responses(&[RestInterceptClass::UserProfile])?;
       Ok(())
    }
 
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.enabled = false;
       self.state.clear();
-      let _ = cx.ui_tap().set_ui_targets(&[]);
+      self.mentions.clear();
       let _ = cx.ui_tap().set_ui_text_scopes(&[]);
       let _ = cx.rest().subscribe_rest_responses(&[]);
    }
@@ -318,13 +287,24 @@ impl PluginV2 for ValidUser {
                }
             }
          },
-         "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
-            if let Ok(msg) = serde_json::from_str::<MessageUsersPayload>(&event.payload_json) {
-               msg.apply(&mut self.state);
-            }
-         },
          _ => {},
       }
+   }
+
+   fn on_incoming_message_v2(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      payload_json: &str,
+   ) -> Verdict {
+      if self.enabled {
+         if let Ok(msg) = serde_json::from_str::<MessageUsersPayload>(payload_json) {
+            msg.apply(&mut self.state);
+         }
+         if self.mentions.read(payload_json) {
+            let _ = cx.ui().request_refresh();
+         }
+      }
+      Verdict::Pass
    }
 
    fn on_rest_intercept(
@@ -332,69 +312,15 @@ impl PluginV2 for ValidUser {
       _cx: &mut CxV2<'_, Self::Settings>,
       ev: &RestInterceptEvent,
    ) -> Verdict {
-      if !self.enabled || !(200..300).contains(&ev.status_code) {
-         return Verdict::Pass;
-      }
-      match ev.class {
-         RestInterceptClass::UserProfile => {
-            if let Ok(profile) = serde_json::from_str::<UserProfilePayload>(&ev.body_json) {
-               profile.apply(&mut self.state);
-            }
-         },
-         RestInterceptClass::ChannelMessages => {
-            for msg in parse_bounded_channel_messages(&ev.body_json) {
-               msg.apply(&mut self.state);
-            }
-         },
-         _ => {},
+      if self.enabled
+         && ev.class == RestInterceptClass::UserProfile
+         && (200..300).contains(&ev.status_code)
+      {
+         if let Ok(profile) = serde_json::from_str::<UserProfilePayload>(&ev.body_json) {
+            profile.apply(&mut self.state);
+         }
       }
       Verdict::Pass
-   }
-
-   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.enabled || node.matched_target_idx > 1 {
-         return Vec::new();
-      }
-      let now_ms = cx.time().now_ms().unwrap_or(0);
-      let mut resolved: Vec<(String, String, String)> = Vec::new();
-
-      if let Some(label) = node.label.as_deref() {
-         for span in find_mentions(label) {
-            match span.kind {
-               MentionKind::UserId(uid) => {
-                  if let Some(item) = self.resolve_or_fetch(cx, &uid, now_ms) {
-                     if !resolved.iter().any(|(id, ..)| id == &item.0) {
-                        resolved.push(item);
-                     }
-                  }
-               },
-               MentionKind::UnknownPlaceholder => {
-                  if let Some(uid) = extract_mention_target_id(node) {
-                     if let Some(item) = self.resolve_or_fetch(cx, &uid, now_ms) {
-                        if !resolved.iter().any(|(id, ..)| id == &item.0) {
-                           resolved.push(item);
-                        }
-                     }
-                  }
-               },
-            }
-            if resolved.len() >= 4 {
-               break;
-            }
-         }
-      }
-
-      if resolved.is_empty() && node.matched_target_idx == 1 {
-         if let Some(uid) = extract_mention_target_id(node) {
-            if let Some(item) = self.resolve_or_fetch(cx, &uid, now_ms) {
-               resolved.push(item);
-            }
-         }
-      }
-
-      build_resolved_annotation(&resolved)
-         .map(|el| vec![UiOp::PushElement(el)])
-         .unwrap_or_default()
    }
 
    fn on_ui_text(
@@ -402,39 +328,28 @@ impl PluginV2 for ValidUser {
       cx: &mut CxV2<'_, Self::Settings>,
       snap: &UiTextSnapshot,
    ) -> Vec<UiTextOp> {
-      if !self.enabled || snap.matched_scope_idx > 1 {
+      if !self.enabled || !snap.text.starts_with('@') {
          return Vec::new();
       }
-      let mentions = find_mentions(&snap.text);
-      if mentions.is_empty() {
+      let Some(place) = word_around(&snap.id_path).and_then(Place::of) else {
+         return Vec::new();
+      };
+      let unknown = is_unknown_user(&snap.text);
+      let (mention, others_wait) = self.mentions.look_up(&place, unknown);
+      if others_wait {
+         let _ = cx.ui().request_refresh();
+      }
+      if !unknown {
          return Vec::new();
       }
+      let Some(user_id) = self.whose(&place, mention) else {
+         return Vec::new();
+      };
       let now_ms = cx.time().now_ms().unwrap_or(0);
-      let link_color = UiColor::SemanticToken("link".to_owned());
-      let mut ops = Vec::new();
-      let mut replacements = Vec::new();
-
-      for span in &mentions {
-         let target_id = match &span.kind {
-            MentionKind::UserId(uid) => Some(uid.clone()),
-            MentionKind::UnknownPlaceholder => extract_id_from_path(&snap.id_path),
-         };
-         if let Some(uid) = target_id {
-            if let Some((_, display, _)) = self.resolve_or_fetch(cx, &uid, now_ms) {
-               replacements.push((span.start_byte, span.end_byte, display));
-               Self::push_text_ops_for_span(snap, span, &link_color, &mut ops);
-            }
-         }
-         if ops.len() >= MAX_UI_TEXT_OPS {
-            break;
-         }
-      }
-      if ops.len() < MAX_UI_TEXT_OPS {
-         if let Some(updated) = replace_mention_spans(&snap.text, &replacements) {
-            ops.push(UiTextOp::SetText(updated));
-         }
-      }
-      ops
+      self
+         .resolve_or_fetch(cx, &user_id, now_ms)
+         .map(|name| vec![UiTextOp::SetText(format!("@{name}"))])
+         .unwrap_or_default()
    }
 
    fn on_store_response(

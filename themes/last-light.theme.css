@@ -1,0 +1,59 @@
+/**
+ * @name Last Light
+ * @author aerosstube
+ * @description Dunes at the end of the day, with the moon already up
+ * @version 1.0.0
+ */
+:root {
+  --phencord-bg-image: "backgrounds/last-light.webp";
+  --phencord-bg-fit: "cover";
+  --phencord-bg-blur: 0;
+}
+
+.theme-dark {
+  --background-tertiary: #130b08;
+  --background-secondary: #1b110c;
+  --background-primary: #281912;
+  --background-floating: #301f17;
+  --background-modifier-hover: rgba(255, 196, 140, 0.09);
+  --background-modifier-selected: rgba(255, 196, 140, 0.17);
+  --ui-border-color: rgba(255, 196, 140, 0.13);
+
+  --text-1: #fdf4ec;
+  --text-2: #ead7c8;
+  --text-3: #b59a88;
+  --text-4: #7c6455;
+  --interactive-normal: #d3bba9;
+  --interactive-hover: #fdf4ec;
+
+  --accent: #f2a04a;
+  --text-link: #ffc488;
+  --text-brand: #f2a04a;
+
+  --phencord-bg-opacity: 0.7;
+  --phencord-bg-dim: 0.14;
+}
+
+.theme-light {
+  --background-tertiary: #ecdfd2;
+  --background-secondary: #f7efe6;
+  --background-primary: #fdf9f4;
+  --background-floating: #ffffff;
+  --background-modifier-hover: rgba(110, 58, 16, 0.1);
+  --background-modifier-selected: rgba(110, 58, 16, 0.16);
+  --ui-border-color: rgba(110, 58, 16, 0.14);
+
+  --text-1: #2a170c;
+  --text-2: #4d3525;
+  --text-3: #735f4b;
+  --text-4: #b7a190;
+  --interactive-normal: #694f3d;
+  --interactive-hover: #2a170c;
+
+  --accent: #b9641a;
+  --text-link: #9b4e1c;
+  --text-brand: #b9641a;
+
+  --phencord-bg-opacity: 0.84;
+  --phencord-bg-dim: 0;
+}

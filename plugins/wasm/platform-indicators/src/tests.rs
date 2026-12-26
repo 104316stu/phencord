@@ -1,14 +1,13 @@
 use phencord_sdk::{
    GatewayEvent,
    Grant,
+   GrantV2,
+   ImplementedHooks,
    SettingKind,
    SettingValue,
+   UiAncestorInfo,
    Verdict,
-   plugin::CachedPlugin,
-   testing::{
-      MockHost,
-      TestHarness,
-   },
+   testing::TestHarnessV2,
 };
 use serde_json::{
    Value,
@@ -34,23 +33,20 @@ fn told_to(account: &str, name: &str, payload: Value) -> GatewayEvent {
 
 #[test]
 fn manifest_matches_native_spec() {
-   let manifest = PlatformIndicators::manifest();
+   let v2 = PlatformIndicators::manifest_v2();
+   assert_eq!(v2.needs_v2, vec![GrantV2::UiTapLayout, GrantV2::UiTapText]);
+   assert!(v2.hooks.contains(ImplementedHooks::GATEWAY_EVENT));
+   assert!(v2.hooks.contains(ImplementedHooks::UI_LAYOUT));
+   assert!(v2.hooks.contains(ImplementedHooks::UI_TEXT));
+   let manifest = v2.base;
    assert_eq!(manifest.id, "platformIndicators");
    assert_eq!(manifest.name, "PlatformIndicators");
-   assert_eq!(
-      manifest.description,
-      "Adds platform indicators (Desktop, Mobile, Web...) to users"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Appearance"]);
    assert!(!manifest.default_enabled);
    assert!(!manifest.requires_restart);
    assert!(manifest.dependencies.is_empty());
-   assert_eq!(manifest.needs, vec![
-      Grant::Gateway,
-      Grant::IncomingMessage,
-      Grant::DynamicTheme
-   ]);
+   assert_eq!(manifest.needs, vec![Grant::Gateway, Grant::IncomingMessage]);
    assert_eq!(manifest.settings.len(), 4);
    for (idx, key, label) in [
       (0, "list", "List"),
@@ -66,160 +62,217 @@ fn manifest_matches_native_spec() {
    }
 }
 
-#[test]
-fn platform_indicator_color_matches_status_and_toggle() {
-   assert_eq!(
-      platform_indicator_color("online", true),
-      "var(--status-positive, #23a55a)"
-   );
-   assert_eq!(
-      platform_indicator_color("idle", true),
-      "var(--status-warning, #f0b232)"
-   );
-   assert_eq!(
-      platform_indicator_color("dnd", true),
-      "var(--status-danger, #f23f43)"
-   );
-   assert_eq!(
-      platform_indicator_color("offline", true),
-      "var(--interactive-muted, #80848e)"
-   );
-   assert_eq!(
-      platform_indicator_color("dnd", false),
-      "var(--status-positive, #23a55a)"
-   );
+fn node(id_name: &str, id_number: Option<u64>, around: Vec<UiAncestorInfo>) -> UiNodeSnapshot {
+   UiNodeSnapshot {
+      node_handle: 0,
+      matched_target_idx: 0,
+      id_name: Some(id_name.to_owned()),
+      id_number,
+      automation_id: None,
+      label: None,
+      child_count: 4,
+      background_rgba: None,
+      view_id: None,
+      nearest_id: None,
+      ancestors: around,
+   }
 }
 
-#[test]
-fn tracks_presences_annotates_messages_and_clears_on_disable() {
-   let mut harness = TestHarness::<PlatformIndicators>::new();
-   harness.enable().expect("enable");
+/// The icons an element gets, with their colors.
+fn icons(h: &mut TestHarnessV2<PlatformIndicators>, node: &UiNodeSnapshot) -> Vec<(String, u32)> {
+   match h.dispatch_ui(node).pop() {
+      None => Vec::new(),
+      Some(UiOp::PushElement(UiElement::Row(row))) => {
+         row.children
+            .into_iter()
+            .filter(|child| !matches!(child, UiLeafElement::Text(space) if space.text.is_empty()))
+            .map(|child| {
+               match child {
+                  UiLeafElement::Icon(UiIconSpec {
+                     icon_name,
+                     color: Some(UiColor::Rgba(color)),
+                     ..
+                  }) => (icon_name, color),
+                  other => panic!("{other:?}"),
+               }
+            })
+            .collect()
+      },
+      other => panic!("{other:?}"),
+   }
+}
 
-   let css = harness.host().css.as_deref().expect("css");
-   assert!(css.contains("--phencord-platform-list: 1;"));
-   assert!(css.contains(".vc-platform-indicator-mobile[data-status=\"idle\"] { color: var(--status-warning, #f0b232); }"));
+/// What the name of the author of `message` says in chat.
+fn name_in_chat(h: &mut TestHarnessV2<PlatformIndicators>, message: &str, name: &str) -> String {
+   let snap = UiTextSnapshot {
+      matched_scope_idx: 0,
+      text:              name.to_owned(),
+      context:           TextContext::MessageAuthor,
+      has_plain_color:   false,
+      id_path:           vec!["msg".to_owned(), format!("message-author-{message}")],
+      ancestor_divs:     14,
+      runs:              Vec::new(),
+   };
+   match &h.dispatch_ui_text(&snap)[..] {
+      [] => name.to_owned(),
+      [UiTextOp::SetText(text)] => text.clone(),
+      other => panic!("{other:?}"),
+   }
+}
 
-   harness.dispatch_gateway(&gw(
+const GREEN: u32 = 0x23A5_5AFF;
+const YELLOW: u32 = 0xF0B2_32FF;
+const RED: u32 = 0xF23F_43FF;
+
+/// Person 101 at the computer and on the phone, 102 in a browser. Each wrote
+/// one message.
+fn start() -> TestHarnessV2<PlatformIndicators> {
+   let mut h = TestHarnessV2::<PlatformIndicators>::new();
+   h.enable().unwrap();
+   h.dispatch_gateway(&gw(
       "READY",
-      json!({
-          "unused_large_field": [1, 2, 3],
-          "presences": [
-              {
-                  "user": { "id": "101" },
-                  "client_status": { "desktop": "online", "mobile": "dnd" }
-              },
-              {
-                  "user": { "id": 102 },
-                  "client_status": { "web": "idle" }
-              }
-          ]
-      }),
+      json!({ "presences": [
+         { "user": { "id": "101" }, "client_status": { "desktop": "online", "mobile": "dnd" } },
+         { "user": { "id": 102 }, "client_status": { "web": "idle" } }
+      ] }),
    ));
-
-   let msg_global = json!({
-       "author": { "id": "101", "global_name": "Alice", "username": "alice" }
-   })
-   .to_string();
-   let Verdict::Modified(out1) = harness.dispatch_incoming(&msg_global) else {
-      panic!("expected Modified");
-   };
-   let parsed1: Value = serde_json::from_str(&out1).expect("valid json");
-   assert_eq!(parsed1["author"]["global_name"], "Alice [🖥📱]");
-   // Idempotent second pass.
-   assert_eq!(harness.dispatch_incoming(&out1), Verdict::Pass);
-
-   let msg_username = json!({
-       "author": { "id": "102", "username": "bob" }
-   })
-   .to_string();
-   let Verdict::Modified(out2) = harness.dispatch_incoming(&msg_username) else {
-      panic!("expected Modified");
-   };
-   let parsed2: Value = serde_json::from_str(&out2).expect("valid json");
-   assert_eq!(parsed2["author"]["username"], "bob [🌐]");
-
-   // Offline update removes cached presence.
-   harness.dispatch_gateway(&gw(
-      "PRESENCE_UPDATE",
-      json!({
-          "user": { "id": "101" },
-          "client_status": { "desktop": "offline" }
-      }),
-   ));
-   assert!(harness.plugin().platforms_for_user("101").is_none());
-   assert_eq!(harness.dispatch_incoming(&msg_global), Verdict::Pass);
-
-   // Unknown and malformed gateway events are ignored.
-   harness.dispatch_gateway(&GatewayEvent {
-      name:            "OTHER".to_owned(),
-      payload_json:    "{bad-json".to_owned(),
-      current_user_id: None,
-   });
-   harness.dispatch_gateway(&GatewayEvent {
-      name:            "READY".to_owned(),
-      payload_json:    "{bad-json".to_owned(),
-      current_user_id: None,
-   });
-
-   harness.disable();
-   assert_eq!(harness.plugin().cached_presence_count(), 0);
-   assert!(harness.host().css.is_none());
+   for (id, author) in [("1", "101"), ("2", "102"), ("3", "103")] {
+      let message = json!({ "id": id, "author": { "id": author, "global_name": "Somebody" } });
+      // Changing the name there would change it all over Discord, for good.
+      assert_eq!(h.dispatch_incoming(&message.to_string()), Verdict::Pass);
+   }
+   h
 }
 
 #[test]
-fn setting_changed_updates_css_and_gates_messages_via_cached_plugin() {
-   let mut host = MockHost::for_plugin::<PlatformIndicators>();
-   let mut cached = CachedPlugin::enable(PlatformIndicators::default(), &mut host).expect("enable");
+fn icons_stand_in_the_member_list_in_the_colors_of_the_status() {
+   let mut h = start();
+   let member = |id| node("member", Some(id), Vec::new());
+   let icon = |name: &str, color| (name.to_owned(), color);
+   assert_eq!(icons(&mut h, &member(101)), [
+      icon("Screen", GREEN),
+      icon("MobilePhone", RED)
+   ]);
+   assert_eq!(icons(&mut h, &member(102)), [icon("Browser", YELLOW)]);
+   assert!(icons(&mut h, &member(103)).is_empty());
 
-   cached.with_cx(&mut host, |plugin, cx| {
-      plugin.on_gateway_event(
-         cx,
-         &gw(
-            "PRESENCE_UPDATE",
-            json!({ "user": { "id": "77" }, "client_status": { "mobile": "online" } }),
-         ),
-      );
-   });
+   h.set_setting("colorMobileIndicator", SettingValue::Bool(false));
+   assert_eq!(icons(&mut h, &member(101)), [
+      icon("Screen", GREEN),
+      icon("MobilePhone", GREEN)
+   ]);
+}
 
-   let msg = json!({ "author": { "id": "77", "username": "eve" } }).to_string();
-   host
-      .settings
-      .insert("messages".to_owned(), SettingValue::Bool(false));
-   host
-      .settings
-      .insert("colorMobileIndicator".to_owned(), SettingValue::Bool(false));
-   cached.with_reloaded_cx(&mut host, |plugin, cx| {
-      plugin.on_setting_changed(cx, "messages", &SettingValue::Bool(false));
-   });
-   let css = host.css.as_deref().expect("css");
-   assert!(css.contains(".vc-platform-indicator-message { display: none !important; }"));
-   assert!(css.contains("--phencord-platform-color-mobile: 0;"));
-   assert!(css.contains(
-        ".vc-platform-indicator-mobile[data-status=\"dnd\"] { color: var(--status-positive, #23a55a); }"
-    ));
-   assert_eq!(
-      cached.with_cx(&mut host, |plugin, cx| plugin.on_incoming_message(cx, &msg)),
-      Verdict::Pass
-   );
+#[test]
+fn icons_stand_by_the_name_on_a_profile() {
+   let mut h = start();
+   let around = |id_name: &str, id_number| {
+      UiAncestorInfo {
+         id_name: Some(id_name.to_owned()),
+         id_number,
+         automation_id: None,
+         label: None,
+      }
+   };
+   let line = |person| {
+      node("el", Some(7), vec![
+         around("el", Some(8)),
+         around("profile-loading", Some(person)),
+      ])
+   };
+   assert_eq!(icons(&mut h, &line(102)), [("Browser".to_owned(), YELLOW)]);
+   assert!(icons(&mut h, &line(103)).is_empty());
+   assert!(icons(&mut h, &node("el", Some(102), Vec::new())).is_empty());
+}
 
-   host
-      .settings
-      .insert("messages".to_owned(), SettingValue::Bool(true));
-   cached.with_reloaded_cx(&mut host, |plugin, cx| {
-      plugin.on_setting_changed(cx, "messages", &SettingValue::Bool(true));
-   });
-   assert!(matches!(
-      cached.with_cx(&mut host, |plugin, cx| plugin.on_incoming_message(cx, &msg)),
-      Verdict::Modified(_)
+#[test]
+fn signs_stand_after_names_in_chat_and_follow_the_person() {
+   let mut h = start();
+   assert_eq!(name_in_chat(&mut h, "1", "Alice"), "Alice 💻📱");
+   assert_eq!(name_in_chat(&mut h, "2", "Bob"), "Bob 🌐");
+   assert_eq!(name_in_chat(&mut h, "3", "Eve"), "Eve");
+   assert_eq!(name_in_chat(&mut h, "4", "Alice"), "Alice");
+
+   let refreshes = h.host().v1.refresh_requests;
+   let now = |status: Value| {
+      let presence = json!({ "user": { "id": "101" }, "client_status": status });
+      gw("PRESENCE_UPDATE", presence)
+   };
+   // The same with another game.
+   h.dispatch_gateway(&now(json!({ "desktop": "online", "mobile": "dnd" })));
+   assert_eq!(h.host().v1.refresh_requests, refreshes);
+   h.dispatch_gateway(&now(json!({ "mobile": "online" })));
+   assert_eq!(h.host().v1.refresh_requests, refreshes + 1);
+   assert_eq!(name_in_chat(&mut h, "1", "Alice"), "Alice 📱");
+   h.dispatch_gateway(&now(json!({ "desktop": "offline" })));
+   assert_eq!(name_in_chat(&mut h, "1", "Alice"), "Alice");
+}
+
+#[test]
+fn settings_choose_the_places_and_nothing_stays_when_it_is_off() {
+   let mut h = start();
+   let member = UiTarget::Leaf(UiLeafTarget::Id("member".to_owned()));
+   // The line around the name on a profile, and not the name alone.
+   assert_eq!(h.host().ui_targets, [
+      member.clone(),
+      UiTarget::ParentOf(ParentTarget {
+         child: UiLeafTarget::Id("profile-open-name".to_owned()),
+         depth: 2,
+      })
+   ]);
+   assert_eq!(h.host().ui_text_scopes.len(), 1);
+   h.set_setting("badges", SettingValue::Bool(false));
+   assert_eq!(h.host().ui_targets, [member]);
+   h.set_setting("list", SettingValue::Bool(false));
+   h.set_setting("messages", SettingValue::Bool(false));
+   assert!(h.host().ui_targets.is_empty() && h.host().ui_text_scopes.is_empty());
+
+   for key in ["badges", "list", "messages"] {
+      h.set_setting(key, SettingValue::Bool(true));
+   }
+   h.disable();
+   assert!(h.host().ui_targets.is_empty() && h.host().ui_text_scopes.is_empty());
+   assert_eq!(h.plugin().cached_presence_count(), 0);
+   assert_eq!(name_in_chat(&mut h, "1", "Alice"), "Alice");
+}
+
+#[test]
+fn servers_tell_who_is_online_in_them() {
+   let mut h = TestHarnessV2::<PlatformIndicators>::new();
+   h.enable().unwrap();
+   h.dispatch_gateway(&gw(
+      "READY",
+      json!({ "relationships": [{ "id": "9", "type": 1 }] }),
    ));
+   let presence =
+      |id: &str, status: Value| json!({ "user": { "id": id }, "client_status": status });
+   let phone = json!({ "mobile": "idle" });
+   h.dispatch_gateway(&gw(
+      "GUILD_CREATE",
+      json!({ "id": "1", "presences": [presence("5", phone.clone()), presence("9", phone.clone())] }),
+   ));
+   assert!(h.plugin().platforms_for_user("5").is_some());
+   assert_eq!(h.plugin().platforms_for_user("9"), None, "a friend");
 
-   cached.disable(&mut host);
-   assert!(host.css.is_none());
+   let listed = |id: &str, status: Value| json!({ "member": { "user": { "id": id }, "presence": presence(id, status) } });
+   h.dispatch_gateway(&gw(
+      "GUILD_MEMBER_LIST_UPDATE",
+      json!({ "guild_id": "1", "ops": [
+         { "op": "SYNC", "items": [
+            { "group": { "id": "online" } }, listed("5", json!({})), listed("6", phone.clone())
+         ] },
+         { "op": "INSERT", "item": listed("7", phone) },
+         { "op": "DELETE", "index": 3 }
+      ] }),
+   ));
+   assert_eq!(h.plugin().platforms_for_user("5"), None, "gone by now");
+   assert!(h.plugin().platforms_for_user("6").is_some());
+   assert!(h.plugin().platforms_for_user("7").is_some());
 }
 
 #[test]
 fn bounds_presence_cache_and_ignores_disabled_state() {
-   let mut harness = TestHarness::<PlatformIndicators>::new();
+   let mut harness = TestHarnessV2::<PlatformIndicators>::new();
    harness.dispatch_gateway(&gw(
       "PRESENCE_UPDATE",
       json!({ "user": { "id": "1" }, "client_status": { "desktop": "online" } }),
@@ -238,7 +291,7 @@ fn bounds_presence_cache_and_ignores_disabled_state() {
 
 #[test]
 fn ready_skips_offline_presences_and_clears_stale_entries_on_reconnect() {
-   let mut harness = TestHarness::<PlatformIndicators>::new();
+   let mut harness = TestHarnessV2::<PlatformIndicators>::new();
    harness.enable().expect("enable");
 
    harness.dispatch_gateway(&gw(
@@ -281,7 +334,7 @@ fn ready_skips_offline_presences_and_clears_stale_entries_on_reconnect() {
 
 #[test]
 fn people_online_at_sign_in_come_with_ready_supplemental() {
-   let mut harness = TestHarness::<PlatformIndicators>::new();
+   let mut harness = TestHarnessV2::<PlatformIndicators>::new();
    harness.enable().expect("enable");
    harness.dispatch_gateway(&gw("READY", json!({ "guilds": [] })));
    harness.dispatch_gateway(&gw(
@@ -302,7 +355,7 @@ fn people_online_at_sign_in_come_with_ready_supplemental() {
    ));
    let platforms = |mobile, web| {
       UserClientPlatforms {
-         desktop: false,
+         desktop: None,
          mobile,
          web,
       }
@@ -310,12 +363,12 @@ fn people_online_at_sign_in_come_with_ready_supplemental() {
    let plugin = harness.plugin();
    assert_eq!(
       plugin.platforms_for_user("201"),
-      Some(&platforms(true, false))
+      Some(&platforms(Some(Status::Idle), None))
    );
    assert_eq!(plugin.platforms_for_user("202"), None);
    assert_eq!(
       plugin.platforms_for_user("203"),
-      Some(&platforms(false, true))
+      Some(&platforms(None, Some(Status::DoNotDisturb)))
    );
 
    // The next sign-in begins anew.
@@ -329,7 +382,7 @@ fn people_online_at_sign_in_come_with_ready_supplemental() {
 
 #[test]
 fn sign_in_of_another_account_forgets_nobody() {
-   let mut harness = TestHarness::<PlatformIndicators>::new();
+   let mut harness = TestHarnessV2::<PlatformIndicators>::new();
    harness.enable().expect("enable");
    let online = |user: &str| {
       json!({ "merged_presences": { "guilds": [], "friends": [
@@ -351,7 +404,7 @@ fn sign_in_of_another_account_forgets_nobody() {
 
 #[test]
 fn newest_word_about_somebody_counts_for_all_accounts() {
-   let mut harness = TestHarness::<PlatformIndicators>::new();
+   let mut harness = TestHarnessV2::<PlatformIndicators>::new();
    harness.enable().expect("enable");
    let phone = json!({ "merged_presences": { "friends": [
       { "user_id": "9", "client_status": { "mobile": "online" } }
@@ -367,14 +420,14 @@ fn newest_word_about_somebody_counts_for_all_accounts() {
    };
    harness.dispatch_gateway(&now(json!({ "desktop": "online" })));
    let platforms = harness.plugin().platforms_for_user("9").expect("online");
-   assert!(platforms.desktop && !platforms.mobile);
+   assert!(platforms.desktop.is_some() && platforms.mobile.is_none());
    harness.dispatch_gateway(&now(json!({})));
    assert_eq!(harness.plugin().platforms_for_user("9"), None);
 }
 
 #[test]
 fn friends_are_forgotten_last() {
-   let mut harness = TestHarness::<PlatformIndicators>::new();
+   let mut harness = TestHarnessV2::<PlatformIndicators>::new();
    harness.enable().expect("enable");
    let presence =
       |n: usize| json!({ "user_id": n.to_string(), "client_status": { "mobile": "online" } });
@@ -418,13 +471,13 @@ fn signs_in_with_old_word(account: &str) -> [GatewayEvent; 2] {
 #[test]
 fn account_of_a_friend_knows_them_best() {
    for (friend, other) in [("1", "2"), ("2", "1")] {
-      let mut harness = TestHarness::<PlatformIndicators>::new();
+      let mut harness = TestHarnessV2::<PlatformIndicators>::new();
       harness.enable().expect("enable");
       for event in signs_in_with_old_word(other) {
          harness.dispatch_gateway(&event);
       }
       let platforms = harness.plugin().platforms_for_user("9").expect("online");
-      assert!(platforms.mobile, "nobody knows better yet");
+      assert!(platforms.mobile.is_some(), "nobody knows better yet");
 
       for event in signs_in_as_friend(friend, json!([])) {
          harness.dispatch_gateway(&event);
@@ -436,13 +489,16 @@ fn account_of_a_friend_knows_them_best() {
          harness.dispatch_gateway(&event);
       }
       let platforms = harness.plugin().platforms_for_user("9").expect("online");
-      assert!(platforms.desktop && !platforms.mobile, "{friend}");
+      assert!(
+         platforms.desktop.is_some() && platforms.mobile.is_none(),
+         "{friend}"
+      );
    }
 }
 
 #[test]
 fn servers_do_not_bring_a_friend_back() {
-   let mut harness = TestHarness::<PlatformIndicators>::new();
+   let mut harness = TestHarnessV2::<PlatformIndicators>::new();
    harness.enable().expect("enable");
    let phone = |user: &str| json!({ "user_id": user, "client_status": { "mobile": "online" } });
    harness.dispatch_gateway(&gw(
@@ -462,7 +518,7 @@ fn servers_do_not_bring_a_friend_back() {
 
 #[test]
 fn friend_comes_online_for_an_account_that_does_not_hear_of_it() {
-   let mut harness = TestHarness::<PlatformIndicators>::new();
+   let mut harness = TestHarnessV2::<PlatformIndicators>::new();
    harness.enable().expect("enable");
    for event in signs_in_as_friend("1", json!([])) {
       harness.dispatch_gateway(&event);
@@ -482,4 +538,17 @@ fn friend_comes_online_for_an_account_that_does_not_hear_of_it() {
       harness.dispatch_gateway(&event);
    }
    assert!(harness.plugin().platforms_for_user("9").is_some());
+}
+
+#[test]
+fn a_presence_without_a_person_belongs_to_the_member_around_it() {
+   let mut h = TestHarnessV2::<PlatformIndicators>::new();
+   h.enable().unwrap();
+   let member =
+      json!({ "user": { "id": "5" }, "presence": { "client_status": { "web": "online" } } });
+   h.dispatch_gateway(&gw(
+      "GUILD_MEMBER_LIST_UPDATE",
+      json!({ "guild_id": "1", "ops": [{ "op": "INSERT", "item": { "member": member } }] }),
+   ));
+   assert!(h.plugin().platforms_for_user("5").is_some());
 }

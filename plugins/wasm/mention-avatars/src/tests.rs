@@ -1,29 +1,12 @@
-//! Unit tests for `mentionAvatars` URL builders, chunking bounds, Gateway/Store
-//! ingestion, settings sync, and clean disable teardown.
+//! Tests of `mentionAvatars`: whose picture goes into which mention.
 
 #![forbid(unsafe_code)]
 
 use phencord_sdk::{
-   CxV2,
-   GatewayEvent,
-   HostApi,
-   HostApiV2,
-   HostError,
-   PluginV2,
-   SettingReader,
-   SettingValue,
-   types::{
-      LogLevel,
-      NarratorUtterance,
-      ThemeToken,
-      UiBadge,
-      UiMenuItem,
-      UiPanelItem,
-   },
-   types_v2_rest::{
-      StoreQuery,
-      StoreSnapshotEntry,
-   },
+   GrantV2,
+   ImplementedHooks,
+   TextContext,
+   testing::TestHarnessV2,
 };
 use serde_json::{
    Value,
@@ -32,497 +15,470 @@ use serde_json::{
 
 use super::*;
 
-struct MockHost {
-   show_at:        bool,
-   show_roles:     bool,
-   published:      Vec<(String, String)>,
-   cleared:        Vec<String>,
-   queries:        Vec<Vec<StoreQuery>>,
-   next_req:       u64,
-   fail_remaining: usize,
+const M: &str = "200000000000000001";
+const MIA: &str = "100000000000000001";
+const LEO: &str = "100000000000000002";
+const NORA: &str = "100000000000000003";
+const OWLS: &str = "140000000000000001";
+const GUILD: &str = "120000000000000001";
+
+type Harness = TestHarnessV2<MentionAvatars>;
+
+fn word(run: u32) -> String {
+   format!("chat-row-{M}.2.0.0.0.r{run}")
 }
 
-impl Default for MockHost {
-   fn default() -> Self {
-      Self {
-         show_at:        true,
-         show_roles:     true,
-         published:      Vec::new(),
-         cleared:        Vec::new(),
-         queries:        Vec::new(),
-         next_req:       0,
-         fail_remaining: 0,
-      }
-   }
+fn started() -> Harness {
+   let mut harness = Harness::new();
+   harness.host_mut().v1.active_guild_id = Some(GUILD.to_owned());
+   harness.enable().expect("enable");
+   harness
 }
 
-impl SettingReader for MockHost {
-   fn get_bool(&self, key: &str) -> Option<bool> {
-      match key {
-         "showAtSymbol" => Some(self.show_at),
-         "showRoleIcons" => Some(self.show_roles),
-         _ => None,
-      }
-   }
-   fn get_string(&self, _: &str) -> Option<String> {
-      None
-   }
-   fn get_number(&self, _: &str) -> Option<f64> {
-      None
-   }
+fn hear(harness: &mut Harness, content: &str) {
+   let message = json!({
+      "id": M,
+      "content": content,
+      "author": { "id": NORA, "username": "nora", "global_name": "Nora", "avatar": "a_n0" },
+      "mentions": [
+         { "id": MIA, "username": "mia", "global_name": "Mia", "avatar": "aa11" },
+         { "id": LEO, "username": "leo", "global_name": null, "avatar": null },
+      ],
+   });
+   let verdict = harness.dispatch_incoming(&message.to_string());
+   assert!(matches!(verdict, Verdict::Pass));
 }
 
-impl HostApi for MockHost {
-   fn log(&mut self, _: LogLevel, _: &str) {}
-   fn now_ms(&mut self) -> Result<u64, HostError> {
-      Ok(0)
-   }
-   fn unix_ms(&mut self) -> Result<u64, HostError> {
-      Ok(0)
-   }
-   fn store_get(&mut self, _: &str) -> Result<Option<String>, HostError> {
-      Ok(None)
-   }
-   fn store_set(&mut self, _: &str, _: &str) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn store_remove(&mut self, _: &str) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn store_clear(&mut self) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn current_user_id(&mut self) -> Result<Option<String>, HostError> {
-      Ok(None)
-   }
-   fn is_own_account(&mut self, _: &str) -> Result<bool, HostError> {
-      Ok(false)
-   }
-   fn is_foreign_user(&mut self, _: &str) -> Result<bool, HostError> {
-      Ok(false)
-   }
-   fn active_channel_id(&mut self) -> Result<Option<String>, HostError> {
-      Ok(None)
-   }
-   fn active_guild_id(&mut self) -> Result<Option<String>, HostError> {
-      Ok(None)
-   }
-   fn emit_local_notice(&mut self, _: &str, _: &str) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn set_call_idle_policy(&mut self, _: bool, _: bool) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn set_notification_volume_scale(&mut self, _: Option<f32>) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn set_volume_boost(&mut self, _: Option<f64>) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn os_double_click_ms(&mut self) -> Result<Option<u64>, HostError> {
-      Ok(None)
-   }
-   fn request_streamer_mode(&mut self, _: bool) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn narrator_speak(&mut self, _: &NarratorUtterance) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn narrator_stop(&mut self) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn show_toast(&mut self, _: &str, _: &str) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn upsert_badge(&mut self, _: &UiBadge) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn remove_badge(&mut self, _: &str) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn upsert_panel_item(&mut self, _: &UiPanelItem) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn remove_panel_item(&mut self, _: &str) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn register_menu_item(&mut self, _: &UiMenuItem) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn unregister_menu_item(&mut self, _: &str) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn set_css(&mut self, _: &str) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn clear_css(&mut self) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn set_semantic_tokens(&mut self, _: &[ThemeToken]) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn clear_semantic_tokens(&mut self) -> Result<(), HostError> {
-      Ok(())
-   }
-   fn request_refresh(&mut self) -> Result<(), HostError> {
-      Ok(())
-   }
+/// Discord writes `text` into the clickable `run` of the message.
+fn write(harness: &mut Harness, text: &str, run: u32) -> Vec<UiTextOp> {
+   harness.dispatch_ui_text(&UiTextSnapshot {
+      matched_scope_idx: 0,
+      text:              text.to_owned(),
+      context:           TextContext::Unknown,
+      has_plain_color:   false,
+      id_path:           vec!["msg".to_owned(), word(run), "{}/word/{}/{}".to_owned()],
+      ancestor_divs:     13,
+      runs:              Vec::new(),
+   })
 }
 
-impl HostApiV2 for MockHost {
-   fn publish_panel_snapshot(&mut self, panel_id: &str, json: &str) -> Result<(), HostError> {
-      if self.fail_remaining > 0 {
-         self.fail_remaining -= 1;
-         return Err(HostError::LimitExceeded);
-      }
-      self.published.push((panel_id.to_owned(), json.to_owned()));
-      Ok(())
-   }
-   fn clear_panel_snapshot(&mut self, panel_id: &str) -> Result<(), HostError> {
-      self.cleared.push(panel_id.to_owned());
-      Ok(())
-   }
-   fn store_read(&mut self, queries: &[StoreQuery]) -> Result<u64, HostError> {
-      assert!(
-         queries.len() <= 16,
-         "store_read exceeded MAX_STORE_READ_BATCH (16): {}",
-         queries.len()
-      );
-      self.next_req += 1;
-      self.queries.push(queries.to_vec());
-      Ok(self.next_req)
-   }
-}
-
-#[test]
-fn url_builders_validate_snowflakes_and_hashes() {
-   assert_eq!(
-      user_avatar_url("123456789012345678", Some("abc_123"), None).as_deref(),
-      Some("https://cdn.discordapp.com/avatars/123456789012345678/abc_123.png?size=32")
-   );
-   assert_eq!(
-      user_avatar_url("123456789012345678", Some("a_deadbeef"), Some("0001")).as_deref(),
-      Some("https://cdn.discordapp.com/avatars/123456789012345678/a_deadbeef.gif?size=32")
-   );
-   // Migrated accounts ("0" or absent) use `(uid >> 22) % 6`.
-   let default_url = user_avatar_url("4194304", None, None).expect("default avatar");
-   assert_eq!(
-      default_url,
-      "https://cdn.discordapp.com/embed/avatars/1.png"
-   );
-   assert_eq!(
-      user_avatar_url("4194304", None, Some("0")).as_deref(),
-      Some("https://cdn.discordapp.com/embed/avatars/1.png")
-   );
-   // Legacy accounts / bots with non-zero discriminators use `disc % 5`.
-   assert_eq!(
-      user_avatar_url("4194304", None, Some("0003")).as_deref(),
-      Some("https://cdn.discordapp.com/embed/avatars/3.png")
-   );
-   assert_eq!(
-      user_avatar_url("4194304", None, Some("1235")).as_deref(),
-      Some("https://cdn.discordapp.com/embed/avatars/0.png")
-   );
-   assert_eq!(user_avatar_url("0", Some("abc"), None), None);
-   assert_eq!(user_avatar_url("abc", Some("abc"), None), None);
-   assert_eq!(user_avatar_url("42", Some("../evil"), None), None);
-   assert_eq!(
-      role_icon_url("999", Some("rolehash_1")).as_deref(),
-      Some("https://cdn.discordapp.com/role-icons/999/rolehash_1.png?size=32")
-   );
-   assert_eq!(role_icon_url("999", None), None);
-   assert_eq!(role_icon_url("999", Some("a/b")), None);
-   assert_eq!(role_icon_url("0", Some("hash")), None);
-}
-
-#[test]
-fn chunk_snapshots_respects_size_limit_and_replace_semantics() {
-   let users: Vec<(String, String)> = (1..=450)
-      .map(|i| {
-         (
-            i.to_string(),
-            format!("https://cdn.discordapp.com/avatars/{i}/deadbeefdeadbeef.png?size=32"),
-         )
-      })
-      .collect();
-   let chunks = chunk_snapshots(true, false, true, true, false, &users, &[]);
-   assert!(chunks.len() >= 2, "expected multiple bounded chunks");
-   for (idx, c) in chunks.iter().enumerate() {
-      assert!(c.len() <= MAX_SNAPSHOT_BYTES, "chunk {idx} exceeded cap");
-      let parsed: Value = serde_json::from_str(c).expect("valid json");
-      assert_eq!(parsed["replace"], idx == 0);
-      assert_eq!(parsed["show_at_symbol"], false);
-      assert_eq!(parsed["show_role_icons"], true);
-   }
-}
-
-#[test]
-fn lifecycle_gateway_store_settings_and_disable_sync_cleanly() {
-   let m = MentionAvatars::manifest_v2();
-   assert_eq!(m.base.id, "mentionAvatars");
-   let keys: Vec<&str> = m.base.settings.iter().map(|s| s.key.as_str()).collect();
-   assert_eq!(keys, vec!["showAtSymbol", "showRoleIcons"]);
-
-   let mut host = MockHost {
-      show_at: false,
-      show_roles: true,
-      ..MockHost::default()
+/// What stands in front of the text of `run`.
+fn picture(harness: &mut Harness, run: u32) -> Option<String> {
+   let ops = harness.dispatch_ui(&UiNodeSnapshot {
+      node_handle:        0,
+      matched_target_idx: 0,
+      id_name:            Some(word(run)),
+      id_number:          None,
+      automation_id:      None,
+      label:              None,
+      child_count:        8,
+      background_rgba:    None,
+      view_id:            None,
+      nearest_id:         None,
+      ancestors:          Vec::new(),
+   });
+   let UiOp::InsertElement(UiInsert { index: 0, element }) = ops.into_iter().next()? else {
+      panic!("not in front");
    };
-   let mut plugin = MentionAvatars::default();
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.enable_v2(&mut cx).expect("enable");
+   match element {
+      UiElement::Leaf(UiLeafElement::Icon(icon)) => {
+         assert_eq!(icon.size_px, Some(PICTURE_PX));
+         Some(icon.icon_name)
+      },
+      UiElement::Leaf(UiLeafElement::Text(emoji)) => Some(emoji.text),
+      other => panic!("{other:?}"),
    }
-   assert!(plugin.is_enabled());
-   assert_eq!(host.published.len(), 1);
-   let init: Value = serde_json::from_str(&host.published[0].1).unwrap();
-   assert_eq!(init["enabled"], true);
-   assert_eq!(init["show_at_symbol"], false);
-   assert_eq!(init["show_role_icons"], true);
-   assert_eq!(init["replace"], true);
-   assert_eq!(host.queries, vec![vec![StoreQuery::GuildList]]);
+}
 
-   // Store GuildList triggers GuildRoles read, which populates role icons.
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.on_store_response(
-         &mut cx,
-         1,
-         Ok(&[StoreSnapshotEntry {
-            query_index:   0,
-            found:         true,
-            snapshot_json: Some(json!(["700"]).to_string()),
-         }]),
-      );
-   }
-   assert_eq!(host.queries.len(), 2);
-   assert_eq!(host.queries[1], vec![StoreQuery::GuildRoles(
-      "700".to_owned()
-   )]);
+fn repaints(harness: &Harness) -> usize {
+   harness.host().v1.refresh_requests
+}
 
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.on_store_response(
-         &mut cx,
-         2,
-         Ok(&[StoreSnapshotEntry {
-            query_index:   0,
-            found:         true,
-            snapshot_json: Some(
-               json!([
-                  { "id": "800", "icon": "rhash800" },
-                  { "id": "801", "icon": null }
-               ])
-               .to_string(),
-            ),
-         }]),
-      );
-   }
-   assert_eq!(plugin.cached_counts(), (0, 1));
-   let store_snap: Value = serde_json::from_str(&host.published.last().unwrap().1).unwrap();
-   assert_eq!(
-      store_snap["roles"]["800"],
-      "https://cdn.discordapp.com/role-icons/800/rhash800.png?size=32"
-   );
-
-   // Gateway MESSAGE_CREATE captures author + mentions, deduplicating unchanged
-   // entries on repeat delivery.
-   let msg_ev = GatewayEvent {
-      name:            "MESSAGE_CREATE".to_owned(),
-      payload_json:    json!({
-         "author": { "id": "101", "avatar": "a_anim" },
-         "mentions": [{ "id": "102", "avatar": null }]
-      })
-      .to_string(),
-      current_user_id: None,
+fn answer(harness: &mut Harness, request: u64, json: Option<Value>) {
+   let entry = StoreSnapshotEntry {
+      query_index:   0,
+      found:         json.is_some(),
+      snapshot_json: json.map(|json| json.to_string()),
    };
-   let count_before = host.published.len();
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.on_gateway_event_v2(&mut cx, &msg_ev);
-      assert_eq!(plugin.cached_counts(), (2, 1));
-      plugin.on_gateway_event_v2(&mut cx, &msg_ev);
-   }
-   assert_eq!(host.published.len(), count_before + 1);
-
-   // Setting change syncs flags immediately.
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.on_setting_changed_v2(&mut cx, "showRoleIcons", &SettingValue::Bool(false));
-   }
-   let after_set: Value = serde_json::from_str(&host.published.last().unwrap().1).unwrap();
-   assert_eq!(after_set["show_role_icons"], false);
-
-   // Disable clears internal cache, emits enabled=false, and clears panel.
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.disable_v2(&mut cx);
-   }
-   assert!(!plugin.is_enabled());
-   assert_eq!(plugin.cached_counts(), (0, 0));
-   let off: Value = serde_json::from_str(&host.published.last().unwrap().1).unwrap();
-   assert_eq!(off["enabled"], false);
-   assert_eq!(host.cleared, vec![PANEL_ID.to_owned()]);
+   harness.dispatch_store_response(request, Ok(&[entry]));
 }
 
 #[test]
-fn startup_guild_roles_chunks_to_16_and_rate_limited_deltas_retry() {
-   let mut host = MockHost::default();
-   let mut plugin = MentionAvatars::default();
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.enable_v2(&mut cx).expect("enable");
-   }
-   // 25 guilds -> chunked into [16, 9] batches (never exceeding 16).
-   let guild_ids: Vec<String> = (1000..1025).map(|i| i.to_string()).collect();
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.on_store_response(
-         &mut cx,
-         1,
-         Ok(&[StoreSnapshotEntry {
-            query_index:   0,
-            found:         true,
-            snapshot_json: Some(json!(guild_ids).to_string()),
-         }]),
-      );
-   }
-   assert_eq!(host.queries.len(), 3);
-   assert_eq!(host.queries[1].len(), 16);
-   assert_eq!(host.queries[2].len(), 9);
-
-   // Rate-limit first MESSAGE_CREATE publish: unsent avatar must remain queued
-   // and flush on the next callback (even with an already-seen user).
-   host.fail_remaining = 1;
-   let msg_new = GatewayEvent {
-      name:            "MESSAGE_CREATE".to_owned(),
-      payload_json:    json!({
-         "author": { "id": "555", "avatar": "freshhash", "discriminator": "0004" }
-      })
-      .to_string(),
-      current_user_id: None,
-   };
-   let count_before = host.published.len();
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.on_gateway_event_v2(&mut cx, &msg_new);
-   }
-   assert_eq!(host.published.len(), count_before);
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.on_gateway_event_v2(&mut cx, &msg_new);
-   }
-   assert_eq!(host.published.len(), count_before + 1);
-   let recovered: Value = serde_json::from_str(&host.published.last().unwrap().1).unwrap();
+fn a_picture_stands_in_front_of_the_name_from_the_next_frame_on() {
+   let mut harness = started();
+   hear(
+      &mut harness,
+      &format!("<@{MIA}> and <@!{LEO}>, see https://a.b"),
+   );
+   assert_eq!(picture(&mut harness, 0), None);
+   assert!(write(&mut harness, "@Mia", 0).is_empty());
+   assert_eq!(repaints(&harness), 1);
    assert_eq!(
-      recovered["users"]["555"],
-      "https://cdn.discordapp.com/avatars/555/freshhash.png?size=32"
+      picture(&mut harness, 0).as_deref(),
+      Some("avatar:100000000000000001/aa11")
    );
 
-   // Large mixed user+role delta test verifying every emitted chunk fits.
-   let big_users: Vec<(String, String)> = (1..=600u64)
-      .map(|i| {
-         let id = 100_000_000_000_000_000u64 + i;
-         (
-            id.to_string(),
-            format!("https://cdn.discordapp.com/avatars/{id}/deadbeefdeadbeef.png?size=32"),
-         )
-      })
-      .collect();
-   let big_roles: Vec<(String, String)> = (1..=300u64)
-      .map(|i| {
-         let id = 200_000_000_000_000_000u64 + i;
-         (
-            id.to_string(),
-            format!("https://cdn.discordapp.com/role-icons/{id}/cafebabecafebabe.png?size=32"),
-         )
-      })
-      .collect();
-   let chunks = chunk_snapshots(true, true, true, true, false, &big_users, &big_roles);
-   assert!(chunks.len() >= 4, "got {} chunks", chunks.len());
-   for c in &chunks {
-      assert!(c.len() <= MAX_SNAPSHOT_BYTES);
-   }
+   write(&mut harness, "@leo", 2);
+   // Somebody without a picture has the one Discord gives them.
+   assert_eq!(
+      picture(&mut harness, 2).as_deref(),
+      Some("avatar:100000000000000002")
+   );
+   write(&mut harness, "https://a.b", 4);
+   assert_eq!(picture(&mut harness, 4), None);
+
+   // Drawn again nothing changes.
+   assert_eq!(repaints(&harness), 2);
+   write(&mut harness, "@Mia", 0);
+   write(&mut harness, "@leo", 2);
+   assert_eq!(repaints(&harness), 2);
 }
 
 #[test]
-fn manifest_declares_gateway_event_hook() {
-   let m = MentionAvatars::manifest_v2();
-   assert!(
-      m.hooks
-         .contains(phencord_sdk::ImplementedHooks::GATEWAY_EVENT),
-      "mentionAvatars must declare ImplementedHooks::GATEWAY_EVENT"
+fn a_name_from_a_server_is_told_by_its_place() {
+   let mut harness = started();
+   hear(&mut harness, &format!("<@{MIA}> `<@{NORA}>` <@{LEO}>"));
+   write(&mut harness, "@Queen of the Owls", 0);
+   assert_eq!(picture(&mut harness, 0), None);
+   assert_eq!(repaints(&harness), 0);
+   // Now both are there and the first is told apart too.
+   write(&mut harness, "@Leo the Great", 4);
+   assert_eq!(
+      picture(&mut harness, 4).as_deref(),
+      Some("avatar:100000000000000002")
    );
-   assert!(
-      m.hooks
-         .contains(phencord_sdk::ImplementedHooks::ASYNC_CALLBACKS)
+   write(&mut harness, "@Queen of the Owls", 0);
+   assert_eq!(
+      picture(&mut harness, 0).as_deref(),
+      Some("avatar:100000000000000001/aa11")
    );
-   assert!(m.gateway_events.iter().any(|e| e == "READY"));
-   assert!(m.gateway_events.iter().any(|e| e == "MESSAGE_CREATE"));
 }
 
 #[test]
-fn unhandled_event_with_invalid_json_returns_cleanly_and_typed_events_parse() {
-   let mut host = MockHost::default();
-   let mut plugin = MentionAvatars::default();
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.enable_v2(&mut cx).expect("enable");
-   }
-   let published_before = host.published.len();
+fn a_known_name_needs_no_place() {
+   let mut harness = started();
+   // The first is behind a spoiler and not drawn, the last is only a link.
+   hear(
+      &mut harness,
+      &format!("||<@{NORA}>|| <@{LEO}> <@{MIA}> @here [@fake](https://a.b)"),
+   );
+   write(&mut harness, "@fake", 9);
+   write(&mut harness, "@Mia", 5);
+   assert_eq!(
+      picture(&mut harness, 5).as_deref(),
+      Some("avatar:100000000000000001/aa11")
+   );
+   write(&mut harness, "@here", 7);
+   assert_eq!(picture(&mut harness, 7), None);
+   assert_eq!(picture(&mut harness, 9), None);
+}
 
-   // Unhandled event name with broken JSON must return immediately without
-   // error, panic, or snapshot publication.
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.on_gateway_event_v2(&mut cx, &GatewayEvent {
-         name:            "TYPING_START".to_owned(),
-         payload_json:    "{not valid json".to_owned(),
+#[test]
+fn names_from_the_server_settle_it() {
+   let mut harness = started();
+   // As many texts as mentions, one of them hidden and one only a link.
+   hear(
+      &mut harness,
+      &format!("||<@{NORA}>|| <@{MIA}> <@{LEO}> [@fake](https://a.b)"),
+   );
+   write(&mut harness, "@Mia", 2);
+   write(&mut harness, "@Leo the Great", 4);
+   let of = |id: &str| StoreQuery::Member(GUILD.to_owned(), id.to_owned());
+   let asked = vec![(1, vec![of(NORA), of(MIA), of(LEO)])];
+   assert_eq!(harness.host().store_reads, asked);
+   assert_eq!(picture(&mut harness, 4), None);
+
+   let nick = |index: u16, nick: Value| {
+      StoreSnapshotEntry {
+         query_index:   index,
+         found:         true,
+         snapshot_json: Some(json!({ "nick": nick }).to_string()),
+      }
+   };
+   let nicks = [
+      nick(0, Value::Null),
+      nick(1, Value::Null),
+      nick(2, json!("Leo the Great")),
+   ];
+   harness.dispatch_store_response(1, Ok(&nicks));
+   write(&mut harness, "@Leo the Great", 4);
+   assert_eq!(
+      picture(&mut harness, 4).as_deref(),
+      Some("avatar:100000000000000002")
+   );
+   write(&mut harness, "@fake", 6);
+   assert_eq!(picture(&mut harness, 6), None);
+
+   let mut renamed = |id: &str, nick: &str, run: u32| {
+      let before = repaints(&harness);
+      harness.dispatch_gateway(&GatewayEvent {
+         name:            "GUILD_MEMBER_UPDATE".to_owned(),
+         payload_json:    json!({ "guild_id": GUILD, "nick": nick, "user": { "id": id } })
+            .to_string(),
          current_user_id: None,
       });
-   }
-   assert_eq!(host.published.len(), published_before);
-   assert_eq!(plugin.cached_counts(), (0, 0));
-
-   // READY with numeric/string snowflakes, extra fields, and nested guild
-   // roles + members populates both caches via typed structs.
-   let ready_ev = GatewayEvent {
-      name:            "READY".to_owned(),
-      payload_json:    json!({
-         "v": 10,
-         "session_id": "sess-ignored",
-         "user": { "id": "10", "avatar": "selfhash", "bio": "ignored" },
-         "users": [{ "id": 11, "avatar": "u11hash", "discriminator": "0" }],
-         "guilds": [{
-            "id": "900",
-            "properties": { "name": "Ignored" },
-            "roles": [{ "id": "20", "icon": "r20hash", "permissions": "0" }],
-            "members": [{ "user": { "id": "12", "avatar": null, "discriminator": "0002" } }]
-         }]
-      })
-      .to_string(),
-      current_user_id: None,
+      let drawn = repaints(&harness) > before;
+      write(&mut harness, &format!("@{nick}"), run);
+      (drawn, picture(&mut harness, run).is_some())
    };
-   {
-      let mut cx = CxV2::new(&mut host);
-      plugin.on_gateway_event_v2(&mut cx, &ready_ev);
+   assert_eq!(renamed(LEO, "Leo the Second", 4), (true, true));
+   assert_eq!(renamed(LEO, "Leo the Second", 4), (false, true));
+   // Nobody asked for this one.
+   assert_eq!(renamed("100000000000000008", "Zoe", 8), (false, false));
+   assert_eq!(harness.host().store_reads, asked);
+}
+
+#[test]
+fn people_with_the_same_name_are_told_apart_by_their_place() {
+   let mut harness = started();
+   let alex = |id: &str, avatar: &str| json!({ "id": id, "username": id, "global_name": "Alex", "avatar": avatar });
+   let message = json!({
+      "id": M,
+      "content": format!("<@{MIA}> meet <@{LEO}>"),
+      "author": alex(NORA, "cc33"),
+      "mentions": [alex(MIA, "aa11"), alex(LEO, "bb22")],
+   });
+   harness.dispatch_incoming(&message.to_string());
+   let both = |harness: &mut Harness| {
+      for run in [1, 3, 1] {
+         write(harness, "@Alex", run);
+      }
+      [1, 3].map(|run| picture(harness, run))
+   };
+   let theirs = [
+      "avatar:100000000000000001/aa11",
+      "avatar:100000000000000002/bb22",
+   ];
+   assert_eq!(both(&mut harness), theirs.map(|name| Some(name.to_owned())));
+
+   // Neither has another name on the server.
+   let none = [0, 1].map(|query_index| {
+      StoreSnapshotEntry {
+         query_index,
+         found: true,
+         snapshot_json: Some(r#"{ "nick": null }"#.to_owned()),
+      }
+   });
+   harness.dispatch_store_response(1, Ok(&none));
+   assert_eq!(both(&mut harness), theirs.map(|name| Some(name.to_owned())));
+}
+
+#[test]
+fn the_store_is_asked_for_no_more_than_it_takes_at_once() {
+   let mut harness = started();
+   let crowd = (0..20).map(|n| format!("<@{}>", 300_000_000_000_000_000_u64 + n));
+   hear(&mut harness, &crowd.collect::<String>());
+   for run in 1..4 {
+      write(&mut harness, "@Somebody", run);
    }
-   assert_eq!(plugin.cached_counts(), (3, 1));
-   let snap: Value = serde_json::from_str(&host.published.last().unwrap().1).unwrap();
-   assert_eq!(
-      snap["users"]["10"],
-      "https://cdn.discordapp.com/avatars/10/selfhash.png?size=32"
+   let reads = harness.host().store_reads.iter();
+   let asked = reads.map(|(_, queries)| queries.len()).collect::<Vec<_>>();
+   assert_eq!(asked, [16, 4]);
+}
+
+#[test]
+fn roles_show_their_icon_unless_it_is_switched_off() {
+   let mut harness = started();
+   hear(&mut harness, &format!("<@&{OWLS}>"));
+   write(&mut harness, "@Owls", 0);
+   write(&mut harness, "@Owls", 0);
+   assert_eq!(picture(&mut harness, 0), None);
+   // The server of the open chat is asked once.
+   assert_eq!(harness.host().store_reads, vec![(1, vec![
+      StoreQuery::GuildRoles(GUILD.to_owned())
+   ])]);
+   answer(
+      &mut harness,
+      1,
+      Some(json!([
+         { "id": "140000000000000009", "name": "Plain", "icon": null, "unicode_emoji": null },
+         { "id": OWLS, "name": "Owls", "icon": "0af9", "unicode_emoji": null },
+      ])),
    );
+   assert_eq!(repaints(&harness), 1);
+   write(&mut harness, "@Owls", 0);
    assert_eq!(
-      snap["users"]["11"],
-      "https://cdn.discordapp.com/avatars/11/u11hash.png?size=32"
+      picture(&mut harness, 0).as_deref(),
+      Some("role-icon:140000000000000001/0af9")
    );
+
+   harness.set_setting("showRoleIcons", SettingValue::Bool(false));
+   assert_eq!(repaints(&harness), 3);
+   write(&mut harness, "@Owls", 0);
+   assert_eq!(picture(&mut harness, 0), None);
+   harness.set_setting("showRoleIcons", SettingValue::Bool(true));
+
+   let mut change = |icon: Value, emoji: Value| {
+      harness.dispatch_gateway(&GatewayEvent {
+         name:            "GUILD_ROLE_UPDATE".to_owned(),
+         payload_json:    json!({
+            "guild_id": GUILD,
+            "role": { "id": OWLS, "name": "Owls", "icon": icon, "unicode_emoji": emoji },
+         })
+         .to_string(),
+         current_user_id: None,
+      });
+      write(&mut harness, "@Owls", 0);
+      picture(&mut harness, 0)
+   };
+   assert_eq!(change(Value::Null, json!("🦉")).as_deref(), Some("🦉"));
+   assert_eq!(change(Value::Null, Value::Null), None);
+}
+
+#[test]
+fn the_store_is_asked_once_for_somebody_nobody_has_seen() {
+   let stranger = "100000000000000009";
+   let mut harness = started();
+   hear(&mut harness, &format!("<@{stranger}> <@{MIA}>"));
+   write(&mut harness, "@Mia", 2);
+   write(&mut harness, "@Somebody", 0);
+   write(&mut harness, "@Somebody", 0);
+   let of = |id: &str| StoreQuery::Member(GUILD.to_owned(), id.to_owned());
+   assert_eq!(harness.host().store_reads, vec![
+      (1, vec![of(stranger), of(MIA)]),
+      (2, vec![StoreQuery::User(stranger.to_owned())]),
+   ]);
+   answer(
+      &mut harness,
+      2,
+      Some(json!({ "username": "somebody", "avatar": "bb22" })),
+   );
+   write(&mut harness, "@Somebody", 0);
    assert_eq!(
-      snap["users"]["12"],
-      "https://cdn.discordapp.com/embed/avatars/2.png"
+      picture(&mut harness, 0).as_deref(),
+      Some("avatar:100000000000000009/bb22")
    );
+
+   // Nobody knows this one either.
+   let unknown = "100000000000000010";
+   hear(&mut harness, &format!("<@{unknown}>"));
+   write(&mut harness, "@unknown-user", 0);
+   answer(&mut harness, 3, None);
+   answer(&mut harness, 4, None);
+   write(&mut harness, "@unknown-user", 0);
+   assert_eq!(picture(&mut harness, 0), None);
+   assert_eq!(harness.host().store_reads.len(), 4);
+}
+
+#[test]
+fn the_at_sign_goes_from_people_only() {
+   let mut harness = started();
+   hear(&mut harness, &format!("<@{MIA}> <@&{OWLS}> @everyone"));
+   assert!(write(&mut harness, "@Mia", 0).is_empty());
+   harness.set_setting("showAtSymbol", SettingValue::Bool(false));
+   let without = |name: &str| vec![UiTextOp::SetText(name.to_owned())];
+   assert_eq!(write(&mut harness, "@Mia", 0), without("Mia"));
+   assert!(write(&mut harness, "@everyone", 4).is_empty());
+   assert!(write(&mut harness, "@Owls", 2).is_empty());
+   assert!(picture(&mut harness, 0).is_some());
+}
+
+#[test]
+fn a_message_read_late_and_a_new_picture_are_drawn() {
+   let mut harness = started();
+   write(&mut harness, "@Mia", 0);
+   assert_eq!(repaints(&harness), 0);
+   hear(&mut harness, &format!("<@{MIA}>"));
+   assert_eq!(repaints(&harness), 1);
+   write(&mut harness, "@Mia", 0);
+
+   let changed = json!({
+      "id": "200000000000000002",
+      "content": "new hat",
+      "author": { "id": MIA, "username": "mia", "global_name": "Mia", "avatar": "cc33" },
+   });
+   harness.dispatch_incoming(&changed.to_string());
+   write(&mut harness, "@Mia", 0);
+   assert_eq!(repaints(&harness), 3);
    assert_eq!(
-      snap["roles"]["20"],
-      "https://cdn.discordapp.com/role-icons/20/r20hash.png?size=32"
+      picture(&mut harness, 0).as_deref(),
+      Some("avatar:100000000000000001/cc33")
    );
+}
+
+#[test]
+fn switched_off_it_forgets_everything() {
+   let mut harness = started();
+   assert_eq!(harness.host().ui_targets, vec![words()]);
+   assert_eq!(harness.host().ui_text_scopes, vec![words()]);
+   hear(&mut harness, &format!("<@{MIA}>"));
+   write(&mut harness, "@Mia", 0);
+   assert!(picture(&mut harness, 0).is_some());
+   harness.disable();
+   assert!(harness.host().ui_targets.is_empty());
+   assert!(harness.host().ui_text_scopes.is_empty());
+   write(&mut harness, "@Mia", 0);
+   assert_eq!(picture(&mut harness, 0), None);
+}
+
+#[test]
+fn it_asks_for_what_the_host_calls_it_with() {
+   let manifest = MentionAvatars::manifest_v2();
+   assert_eq!(
+      manifest.hooks,
+      ImplementedHooks::GATEWAY_EVENT
+         | ImplementedHooks::INCOMING_MESSAGE
+         | ImplementedHooks::UI_LAYOUT
+         | ImplementedHooks::UI_TEXT
+         | ImplementedHooks::ASYNC_CALLBACKS
+   );
+   assert_eq!(manifest.needs_v2, vec![
+      GrantV2::UiTapLayout,
+      GrantV2::UiTapText,
+      GrantV2::DiscordStoreRead,
+   ]);
+}
+
+#[test]
+fn a_member_answer_before_the_user_does_not_hide_their_picture() {
+   let stranger = "100000000000000009";
+   let mut harness = started();
+   hear(&mut harness, &format!("<@{stranger}> <@{MIA}>"));
+
+   // First draw the unknown mention before @Mia so look_up waits for all runs
+   // and only Member queries are sent so far.
+   write(&mut harness, "@Somebody", 0);
+   let of = |id: &str| StoreQuery::Member(GUILD.to_owned(), id.to_owned());
+   assert_eq!(harness.host().store_reads, vec![(1, vec![
+      of(stranger),
+      of(MIA),
+   ])]);
+
+   // The member answer arrives first with no server nickname, while User is
+   // still unknown.
+   let none = [0, 1].map(|query_index| {
+      StoreSnapshotEntry {
+         query_index,
+         found: true,
+         snapshot_json: Some(r#"{ "nick": null }"#.to_owned()),
+      }
+   });
+   harness.dispatch_store_response(1, Ok(&none));
+
+   // Once @Mia draws too, @Somebody must still resolve and ask for User.
+   write(&mut harness, "@Mia", 2);
+   write(&mut harness, "@Somebody", 0);
+   assert_eq!(harness.host().store_reads, vec![
+      (1, vec![of(stranger), of(MIA)]),
+      (2, vec![StoreQuery::User(stranger.to_owned())]),
+   ]);
+   answer(
+      &mut harness,
+      2,
+      Some(json!({ "username": "somebody", "global_name": "Somebody", "avatar": "bb22" })),
+   );
+   write(&mut harness, "@Somebody", 0);
+   assert_eq!(
+      picture(&mut harness, 0).as_deref(),
+      Some("avatar:100000000000000009/bb22")
+   );
+
+   // Once both user and member records are known, a mismatched link text is
+   // still rejected.
+   hear(
+      &mut harness,
+      &format!("||<@{stranger}>|| [@fake](https://a.b)"),
+   );
+   write(&mut harness, "@fake", 6);
+   assert_eq!(picture(&mut harness, 6), None);
 }

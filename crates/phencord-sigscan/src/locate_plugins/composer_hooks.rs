@@ -31,6 +31,7 @@ use super::{
       resolve_toggle_burst,
    },
    find_location_slots_by_suffix,
+   sticker_pick::locate_sticker_picked,
    telemetry::PollSite,
 };
 use crate::{
@@ -69,6 +70,9 @@ pub struct ComposerHookSigs {
    /// `chat_send_sticker_now` async `Future::poll(sret, fut, cx)`
    /// (`StickerPaste`).
    pub sticker_picker_send:       Option<PollSite>,
+   /// Takes a picked sticker: `(pane, sticker, flag, stage, a4, a5, cx)`, with
+   /// `stage` it goes above the message box instead of out (`StickerPaste`).
+   pub sticker_picked_rva:        Option<u64>,
    /// Masked URL paste formatter `(sret, sel_ptr, sel_len, paste_ptr,
    /// paste_len)` (`NoMaskedUrlPaste`).
    pub masked_url_paste_rva:      Option<u64>,
@@ -101,12 +105,13 @@ pub struct ComposerHookSigs {
 }
 
 impl ComposerHookSigs {
-   pub const TOTAL_HOOKS: usize = 8;
+   pub const TOTAL_HOOKS: usize = 9;
 
    pub fn resolved_count(&self) -> usize {
       [
          self.gif_picker_send.is_some(),
          self.sticker_picker_send.is_some(),
+         self.sticker_picked_rva.is_some(),
          self.masked_url_paste_rva.is_some(),
          self.burst_playing_count_rva.is_some(),
          self.open_emoji_picker_rva.is_some(),
@@ -196,9 +201,6 @@ impl ComposerHookAnchors {
    }
 
    pub(crate) fn locate(&self, img: &BinaryImage<'_>, refs: &[CodeRef]) -> ComposerHookSigs {
-      if img.format == BinaryFormat::Elf {
-         return ComposerHookSigs::default();
-      }
       let funcs = |anchors: &HashSet<u64>| -> Funcs {
          refs
             .iter()
@@ -208,6 +210,13 @@ impl ComposerHookAnchors {
             .collect()
       };
       let rva = |f: Option<Func>| f.map(|(start, _)| img.va_to_rva(start));
+      let sticker_picked_rva = rva(locate_sticker_picked(img, &funcs(&self.sticker_closure)));
+      if img.format == BinaryFormat::Elf {
+         return ComposerHookSigs {
+            sticker_picked_rva,
+            ..ComposerHookSigs::default()
+         };
+      }
 
       let gif_picker_send = locate_picker_poll(img, &funcs(&self.gif_closure));
       let gif_url_off = gif_picker_send
@@ -243,6 +252,7 @@ impl ComposerHookAnchors {
          gif_picker_send,
          gif_url_off,
          sticker_picker_send,
+         sticker_picked_rva,
          masked_url_paste_rva,
          burst_playing_count_rva: rva(burst_playing_count),
          open_emoji_picker_rva,

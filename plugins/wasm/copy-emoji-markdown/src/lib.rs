@@ -13,7 +13,6 @@ use cache::{
    MessagePayload,
    ReactionEventPayload,
    ReadyPayload,
-   parse_channel_messages_json,
 };
 pub use emoji::{
    CachedEmoji,
@@ -39,8 +38,6 @@ use phencord_sdk::{
    PluginManifest,
    PluginManifestV2,
    PluginV2,
-   RestInterceptClass,
-   RestInterceptEvent,
    ToastKind,
    Verdict,
 };
@@ -54,26 +51,24 @@ const MAX_LABEL_BYTES: usize = 120;
 #[phencord_sdk::plugin_v2(
     id = "copyEmojiMarkdown",
     name = "CopyEmojiMarkdown",
-    description = "Allows you to copy emojis as formatted string (<:blobcatcozy:1026533070955872337>)",
+    description = "Adds a right-click option that copies the emoji of a message as text with their names and IDs",
     authors = ["aerosstube"],
     tags = ["Emotes", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, Notifications],
-    needs_v2 = [ContextMenus, ClipboardWrite, DiscordRestIntercept],
+    needs = [Gateway, IncomingMessage, Notifications],
+    needs_v2 = [ContextMenus, ClipboardWrite],
     gateway_events = [
         "READY",
         "GUILD_CREATE",
         "GUILD_UPDATE",
-        "MESSAGE_CREATE",
-        "MESSAGE_UPDATE",
         "MESSAGE_DELETE",
         "MESSAGE_REACTION_ADD",
         "MESSAGE_REACTION_REMOVE",
         "MESSAGE_REACTION_REMOVE_EMOJI",
         "MESSAGE_REACTION_REMOVE_ALL",
     ],
-    hooks = [GatewayEvent, MenuContributor, AsyncCallbacks],
+    hooks = [GatewayEvent, IncomingMessage, MenuContributor],
 )]
 #[derive(Debug, Default)]
 pub struct CopyEmojiMarkdown {
@@ -103,8 +98,6 @@ impl CopyEmojiMarkdown {
       self.enabled = true;
       cx.ui_tap()
          .register_menu_contributor(&[MenuKind::Message, MenuKind::ExpressionPicker])?;
-      cx.rest()
-         .subscribe_rest_responses(&[RestInterceptClass::ChannelMessages])?;
       Ok(())
    }
 
@@ -112,7 +105,6 @@ impl CopyEmojiMarkdown {
       self.enabled = false;
       self.cache.clear();
       let _ = cx.ui_tap().unregister_menu_contributors();
-      let _ = cx.rest().subscribe_rest_responses(&[]);
    }
 
    fn copy_and_toast(cx: &mut CxV2<'_, CopyEmojiMarkdownSettings>, text: &str) {
@@ -180,16 +172,6 @@ impl PluginV2 for CopyEmojiMarkdown {
                self.cache.record_guild_emojis(&guild.emojis);
             }
          },
-         "MESSAGE_CREATE" => {
-            if let Ok(msg) = serde_json::from_str::<MessagePayload>(&event.payload_json) {
-               self.cache.record_message(&msg, false);
-            }
-         },
-         "MESSAGE_UPDATE" => {
-            if let Ok(msg) = serde_json::from_str::<MessagePayload>(&event.payload_json) {
-               self.cache.record_message(&msg, true);
-            }
-         },
          "MESSAGE_DELETE" => {
             if let Ok(del) = serde_json::from_str::<MessageDeletePayload>(&event.payload_json) {
                if let Some(id) = del.id.as_deref().and_then(validate_snowflake) {
@@ -221,19 +203,15 @@ impl PluginV2 for CopyEmojiMarkdown {
       }
    }
 
-   fn on_rest_intercept(
+   fn on_incoming_message_v2(
       &mut self,
       _cx: &mut CxV2<'_, Self::Settings>,
-      ev: &RestInterceptEvent,
+      payload_json: &str,
    ) -> Verdict {
-      if !self.enabled
-         || ev.class != RestInterceptClass::ChannelMessages
-         || !(200..=299).contains(&ev.status_code)
-      {
-         return Verdict::Pass;
-      }
-      for msg in parse_channel_messages_json(&ev.body_json) {
-         self.cache.record_message(&msg, false);
+      if self.enabled {
+         if let Ok(msg) = serde_json::from_str::<MessagePayload>(payload_json) {
+            self.cache.record_message(&msg);
+         }
       }
       Verdict::Pass
    }

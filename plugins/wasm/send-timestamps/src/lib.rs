@@ -48,7 +48,7 @@ pub struct SendTimestampsSettings {
    #[setting(
       key = "replaceMessageContents",
       label = "Replace Message Contents",
-      description = "Replace timestamps in message contents",
+      description = "Turn times in backticks or after /ts into timestamps. The plugin does nothing when this is off.",
       default = true
    )]
    pub replace_message_contents: bool,
@@ -57,7 +57,7 @@ pub struct SendTimestampsSettings {
 #[phencord_sdk::plugin_v2(
     id = "sendTimestamps",
     name = "SendTimestamps",
-    description = "Send timestamps easily via chat box button & text shortcuts. Read the extended description!",
+    description = "Turns a time you type into one that everyone sees in their own time zone. Type it in backticks or after /ts.",
     authors = ["aerosstube"],
     tags = ["Chat", "Commands"],
     default_enabled = false,

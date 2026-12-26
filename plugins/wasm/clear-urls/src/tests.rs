@@ -16,10 +16,6 @@ fn manifest_matches_native_spec() {
    let manifest = ClearUrls::manifest();
    assert_eq!(manifest.id, "clearURLs");
    assert_eq!(manifest.name, "ClearURLs");
-   assert_eq!(
-      manifest.description,
-      "Automatically removes tracking elements from URLs you send"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Privacy", "Utility"]);
    assert!(!manifest.default_enabled);

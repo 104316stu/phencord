@@ -52,6 +52,13 @@ static LEARNED_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// When the UI thread last asked for a re-layout for learned containers.
     static LAST_LEARNED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Deadline of the pending learned-container trailing refresh.
+    static LEARNED_DUE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Deadline of the pending lying-snow wakeup (60 Hz grains or 4 s growth).
+    static SNOW_DUE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Earliest deadline currently armed in the OS timer (`TRAILING_TIMER` on
+    /// Windows, `dispatch_after_f` on macOS).
+    static ARMED_DUE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// Asks for a full re-layout of Discord's main window, from any thread.
@@ -168,7 +175,7 @@ pub(super) fn on_ui_thread() {
          && super::ACTIVE.load(Ordering::Acquire)
          && !TRAILING.load(Ordering::Acquire)
       {
-         arm_trailing(LEARN_REFRESH_GAP);
+         arm_trailing(Instant::now(), LEARN_REFRESH_GAP);
       }
    }
 }
@@ -230,7 +237,7 @@ pub(super) fn learned(now: Instant) {
       .get()
       .map(|last| now.saturating_duration_since(last))
    {
-      Some(since) if since < LEARN_REFRESH_GAP => arm_trailing(LEARN_REFRESH_GAP - since),
+      Some(since) if since < LEARN_REFRESH_GAP => arm_trailing(now, LEARN_REFRESH_GAP - since),
       _ => {
          LAST_LEARNED.set(Some(now));
          LEARNED_IN_FLIGHT.store(true, Ordering::Release);
@@ -239,24 +246,101 @@ pub(super) fn learned(now: Instant) {
    }
 }
 
-/// Asks for [`on_trailing`] after `delay`. A timer that cannot be set is
-/// dropped, so the next learned container tries again.
-fn arm_trailing(delay: Duration) {
+/// Asks for [`on_trailing`] after `delay` for learned containers. A timer that
+/// cannot be set is dropped, so the next learned container tries again.
+fn arm_trailing(now: Instant, delay: Duration) {
+   let due = now + delay;
    TRAILING.store(true, Ordering::Release);
-   if !post_after(delay) {
+   LEARNED_DUE.set(Some(due));
+   if !arm_earliest_os_timer(now) {
       TRAILING.store(false, Ordering::Release);
+      LEARNED_DUE.set(None);
    }
 }
 
-/// Runs on the UI thread at the end of the gap: the re-layout learned
-/// containers wait for, plus any backed-off cold theme repaint.
+/// Schedules (or pulls earlier) the unified trailing timer for lying snow on
+/// Discord's UI thread.
+pub(crate) fn schedule_snow_after(delay: Duration) {
+   schedule_snow_after_at(Instant::now(), delay);
+}
+
+pub(super) fn schedule_snow_after_at(now: Instant, delay: Duration) {
+   let due = now + delay;
+   SNOW_DUE.set(Some(due));
+   if !arm_earliest_os_timer(now) {
+      SNOW_DUE.set(None);
+   }
+}
+
+/// Cancels any pending lying-snow deadline without disturbing learned-container
+/// timers.
+pub(crate) fn cancel_snow_timer() {
+   SNOW_DUE.set(None);
+   if LEARNED_DUE.get().is_none() {
+      ARMED_DUE.set(None);
+   }
+}
+
+/// Arms the OS timer for the earliest of `LEARNED_DUE` and `SNOW_DUE` when no
+/// timer is already armed for that deadline or earlier. Returns `true` if the
+/// target deadline is covered.
+fn arm_earliest_os_timer(now: Instant) -> bool {
+   let earliest = match (LEARNED_DUE.get(), SNOW_DUE.get()) {
+      (Some(a), Some(b)) => Some(a.min(b)),
+      (a, b) => a.or(b),
+   };
+   let Some(due) = earliest else {
+      ARMED_DUE.set(None);
+      return true;
+   };
+   if let Some(armed) = ARMED_DUE.get() {
+      if armed <= due && armed > now {
+         return true;
+      }
+   }
+   let delay = due.saturating_duration_since(now);
+   if post_after(delay) {
+      ARMED_DUE.set(Some(due));
+      true
+   } else {
+      false
+   }
+}
+
+/// Windows has one timer for all of this, and it was stopped before
+/// [`on_trailing`] runs. On macOS a later call is still on its way when an
+/// earlier one comes.
+const HAS_ONE_TIMER: bool = cfg!(target_os = "windows");
+
+/// Runs on the UI thread when the unified trailing timer fires: dispatches
+/// learned-container refreshes, lying-snow frames/growth, and backed-off cold
+/// repaints, then re-arms the OS timer for any remaining later deadline.
 pub(super) fn on_trailing(now: Instant) {
-   if TRAILING.swap(false, Ordering::AcqRel) {
+   on_trailing_with(now, HAS_ONE_TIMER);
+}
+
+fn on_trailing_with(now: Instant, has_one_timer: bool) {
+   // A timer of Windows can come a little too early, it is set again then.
+   if has_one_timer || ARMED_DUE.get().is_some_and(|armed| now >= armed) {
+      ARMED_DUE.set(None);
+   }
+   let snow_pending = SNOW_DUE.get().is_some();
+   let learned_due = TRAILING.load(Ordering::Acquire)
+      && LEARNED_DUE.get().is_none_or(|d| now >= d || !snow_pending);
+   if learned_due && TRAILING.swap(false, Ordering::AcqRel) {
+      LEARNED_DUE.set(None);
       LAST_LEARNED.set(Some(now));
       request_refresh();
    }
+   if SNOW_DUE.get().is_some_and(|d| now >= d) {
+      SNOW_DUE.set(None);
+      crate::lying_snow::on_timer(now);
+   }
    if COLD_REFRESH_PENDING.load(Ordering::Acquire) {
       on_ui_thread();
+   }
+   if LEARNED_DUE.get().is_some() || SNOW_DUE.get().is_some() {
+      let _ = arm_earliest_os_timer(now);
    }
 }
 
@@ -290,6 +374,9 @@ fn preserve_pending_as_wanted() {
    let had_work = REFRESH_PENDING.swap(false, Ordering::AcqRel)
       | TRAILING.swap(false, Ordering::AcqRel)
       | LEARNED_IN_FLIGHT.swap(false, Ordering::AcqRel);
+   LEARNED_DUE.set(None);
+   SNOW_DUE.set(None);
+   ARMED_DUE.set(None);
    if had_work {
       REFRESH_WANTED.store(true, Ordering::Release);
    }
@@ -303,6 +390,7 @@ pub(super) fn host_window_changed() {
    if crate::native_input::ui_tap_window_alive() {
       return;
    }
+   ARMED_DUE.set(None);
    if REFRESH_PENDING.load(Ordering::Acquire) {
       post_pending();
    }
@@ -313,7 +401,9 @@ pub(super) fn host_window_changed() {
       }
    }
    if TRAILING.load(Ordering::Acquire) {
-      arm_trailing(LEARN_REFRESH_GAP);
+      arm_trailing(Instant::now(), LEARN_REFRESH_GAP);
+   } else if SNOW_DUE.get().is_some() {
+      let _ = arm_earliest_os_timer(Instant::now());
    }
 }
 

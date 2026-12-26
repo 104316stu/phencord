@@ -332,7 +332,9 @@ pub fn schedule_after(delay: Duration) -> bool {
    if hwnd.is_null() {
       return false;
    }
-   let ms = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX).max(1);
+   let ms = u32::try_from(delay.as_nanos().div_ceil(1_000_000))
+      .unwrap_or(u32::MAX)
+      .max(1);
    // SAFETY: a timer without a procedure on a window of this process; a stale
    // handle or a window of another thread makes `SetTimer` fail.
    unsafe { SetTimer(hwnd, TRAILING_TIMER, ms, ptr::null()) != 0 }

@@ -6,10 +6,7 @@ pub use core::{
    locate_gateway,
    locate_mana_theme,
 };
-use std::collections::{
-   HashMap,
-   HashSet,
-};
+use std::collections::HashSet;
 
 pub use batch::locate_all;
 use serde::{
@@ -37,7 +34,7 @@ use crate::{
 
 /// Increment whenever `ScanReport` fields or located values change so stale
 /// disk caches auto-refresh.
-pub const SCAN_SCHEMA_VERSION: u32 = 64;
+pub const SCAN_SCHEMA_VERSION: u32 = 65;
 
 pub(super) const ACCESS_EXPERIMENTS: &[&str] = &[
    "2026-11-phoenix-app-access",
@@ -133,29 +130,7 @@ fn default_missing_menus() -> Result<MenuSigs, String> {
 }
 
 pub(crate) fn find_code_refs(img: &BinaryImage<'_>, targets: &HashSet<u64>) -> Vec<CodeRef> {
-   if !img.relocs.is_empty() && img.arch == Arch::X64 {
-      let mut got_to_target: HashMap<u64, u64> = HashMap::new();
-      for r in &img.relocs {
-         if targets.contains(&r.target_va) {
-            got_to_target.insert(r.va, r.target_va);
-         }
-      }
-      if !got_to_target.is_empty() {
-         let mut expanded = targets.clone();
-         expanded.extend(got_to_target.keys().copied());
-         let mut refs = arch_x64::find_references(&img.text, &expanded);
-         for r in &mut refs {
-            if let Some(&orig) = got_to_target.get(&r.target_va) {
-               r.target_va = orig;
-            }
-         }
-         return refs;
-      }
-   }
-   match img.arch {
-      Arch::Arm64 => arch_arm64::find_references(&img.text, targets),
-      Arch::X64 => arch_x64::find_references(&img.text, targets),
-   }
+   crate::index::code_refs(img, targets)
 }
 
 pub(super) fn fn_returns_loaded_u32(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
@@ -174,72 +149,35 @@ pub(crate) fn find_str_descriptor_slots(
    str_len: u64,
 ) -> HashSet<u64> {
    let mut slots = HashSet::new();
-   for sec in &img.data {
-      let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let bytes = sec.bytes;
-      if bytes.len() < align_pad + 16 {
-         continue;
-      }
-      let mut off = align_pad;
-      while off + 16 <= bytes.len() {
-         let len_val = u64::from_le_bytes(bytes[off + 8..off + 16].try_into().unwrap());
-         if len_val == str_len {
-            let raw_ptr = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-            if let Some(decoded) = img.decode_pointer(raw_ptr) {
-               if string_vas.contains(&decoded) {
-                  slots.insert(sec.va + off as u64);
-               }
-            }
-         }
-         off += 8;
-      }
-   }
-
-   // ELF64 RELA relative relocations store pointers as addends.
-   for rel in &img.relocs {
-      if string_vas.contains(&rel.target_va) && rel.va % 8 == 0 {
-         if let Some(len_bytes) = img.read_va(rel.va + 8, 8) {
-            let len_val = u64::from_le_bytes(len_bytes.try_into().unwrap());
-            if len_val == str_len {
-               slots.insert(rel.va);
-            }
+   for slot in crate::index::data_pointers(img, string_vas) {
+      if let Some(len_bytes) = img.data[slot.sec_idx].slice_at(slot.va + 8, 8) {
+         if u64::from_le_bytes(len_bytes.try_into().unwrap()) == str_len {
+            slots.insert(slot.va);
          }
       }
    }
-
-   // One level of pointer indirection (e.g. GOT or static pointer table).
+   for rel_va in crate::index::relocated_pointers(img, string_vas) {
+      if let Some(len_bytes) = img.read_va(rel_va + 8, 8) {
+         if u64::from_le_bytes(len_bytes.try_into().unwrap()) == str_len {
+            slots.insert(rel_va);
+         }
+      }
+   }
    if !slots.is_empty() {
       add_indirect_slots(img, &slots.clone(), &mut slots);
    }
-
    slots
 }
 
 /// Appends one level of data/reloc pointer indirection targeting any VA in
 /// `seeds`.
 fn add_indirect_slots(img: &BinaryImage<'_>, seeds: &HashSet<u64>, out: &mut HashSet<u64>) {
-   if seeds.is_empty() {
-      return;
-   }
-   for sec in &img.data {
-      let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let bytes = sec.bytes;
-      let mut off = align_pad;
-      while off + 8 <= bytes.len() {
-         let raw = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-         if let Some(decoded) = img.decode_pointer(raw) {
-            if seeds.contains(&decoded) {
-               out.insert(sec.va + off as u64);
-            }
-         }
-         off += 8;
-      }
-   }
-   for rel in &img.relocs {
-      if seeds.contains(&rel.target_va) && rel.va % 8 == 0 {
-         out.insert(rel.va);
-      }
-   }
+   out.extend(
+      crate::index::data_pointers(img, seeds)
+         .into_iter()
+         .map(|s| s.va),
+   );
+   out.extend(crate::index::relocated_pointers(img, seeds));
 }
 
 /// Collects both direct `(&str)` descriptor slots and `slot - 0x10` experiment

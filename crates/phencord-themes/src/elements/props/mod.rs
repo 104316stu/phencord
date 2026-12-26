@@ -1,6 +1,7 @@
 //! Property values and GPUI-compatible length/layout enums for Sunbird element
 //! rules.
 
+mod content;
 mod parse;
 mod values;
 
@@ -151,44 +152,77 @@ pub enum OverflowVal {
    Hidden  = 2,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum ObjectFitVal {
+   Fill    = 0,
+   Contain = 1,
+   Cover   = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum PseudoEffect {
+   Snow = 0,
+}
+
 /// Resolved style patch produced by one element rule (or merged across matched
 /// rules in file order).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ElementStyle {
-   pub background:      Option<Color>,
-   pub background_tint: Option<Color>,
-   pub color:           Option<Color>,
-   pub border_color:    Option<Color>,
-   pub border_widths:   EdgeLengths,
-   pub corner_radii:    CornerRadii,
-   pub padding:         EdgeLengths,
-   pub margin:          EdgeLengths,
-   pub inset:           EdgeLengths,
-   pub width:           Option<LengthVal>,
-   pub height:          Option<LengthVal>,
-   pub min_width:       Option<LengthVal>,
-   pub min_height:      Option<LengthVal>,
-   pub max_width:       Option<LengthVal>,
-   pub max_height:      Option<LengthVal>,
-   pub row_gap:         Option<LengthVal>,
-   pub column_gap:      Option<LengthVal>,
-   pub position:        Option<PositionVal>,
-   pub display_none:    bool,
-   pub flex_direction:  Option<FlexDir>,
-   pub align_items:     Option<AlignVal>,
-   pub align_self:      Option<AlignVal>,
-   pub justify_content: Option<JustifyVal>,
-   pub flex_wrap:       Option<FlexWrapVal>,
-   pub flex_grow:       Option<f32>,
-   pub flex_shrink:     Option<f32>,
-   pub opacity:         Option<f32>,
-   pub overflow_x:      Option<OverflowVal>,
-   pub overflow_y:      Option<OverflowVal>,
-   pub content:         Option<String>,
-   pub font_family:     Option<String>,
-   pub font_size:       Option<LengthVal>,
-   pub font_weight:     Option<f32>,
-   pub line_height:     Option<LengthVal>,
+   pub background:         Option<Color>,
+   pub background_tint:    Option<Color>,
+   pub color:              Option<Color>,
+   pub border_color:       Option<Color>,
+   pub border_widths:      EdgeLengths,
+   pub corner_radii:       CornerRadii,
+   pub padding:            EdgeLengths,
+   pub margin:             EdgeLengths,
+   pub inset:              EdgeLengths,
+   pub width:              Option<LengthVal>,
+   pub height:             Option<LengthVal>,
+   pub min_width:          Option<LengthVal>,
+   pub min_height:         Option<LengthVal>,
+   pub max_width:          Option<LengthVal>,
+   pub max_height:         Option<LengthVal>,
+   pub row_gap:            Option<LengthVal>,
+   pub column_gap:         Option<LengthVal>,
+   pub position:           Option<PositionVal>,
+   pub display_none:       bool,
+   pub flex_direction:     Option<FlexDir>,
+   pub align_items:        Option<AlignVal>,
+   pub align_self:         Option<AlignVal>,
+   pub justify_content:    Option<JustifyVal>,
+   pub flex_wrap:          Option<FlexWrapVal>,
+   pub flex_grow:          Option<f32>,
+   pub flex_shrink:        Option<f32>,
+   pub opacity:            Option<f32>,
+   pub overflow_x:         Option<OverflowVal>,
+   pub overflow_y:         Option<OverflowVal>,
+   pub content:            Option<String>,
+   /// Relative image path from `content: url(...)` on `::before` / `::after`.
+   #[serde(default)]
+   pub content_image:      Option<String>,
+   /// Validated absolute path resolved once on theme load (never during
+   /// layout).
+   #[serde(default)]
+   pub content_image_path: Option<String>,
+   /// Relative image paths from `-phencord-pick: url(...), ...` on
+   /// `::before` / `::after`.
+   #[serde(default)]
+   pub content_picks:      Vec<String>,
+   /// Validated absolute paths resolved once on theme load for
+   /// `content_picks`.
+   #[serde(default)]
+   pub content_pick_paths: Vec<String>,
+   #[serde(default)]
+   pub object_fit:         Option<ObjectFitVal>,
+   #[serde(default)]
+   pub effect:             Option<PseudoEffect>,
+   pub font_family:        Option<String>,
+   pub font_size:          Option<LengthVal>,
+   pub font_weight:        Option<f32>,
+   pub line_height:        Option<LengthVal>,
 }
 
 impl ElementStyle {
@@ -223,10 +257,41 @@ impl ElementStyle {
          && self.overflow_x.is_none()
          && self.overflow_y.is_none()
          && self.content.is_none()
+         && self.content_image.is_none()
+         && self.content_image_path.is_none()
+         && self.content_picks.is_empty()
+         && self.content_pick_paths.is_empty()
+         && self.object_fit.is_none()
+         && self.effect.is_none()
          && self.font_family.is_none()
          && self.font_size.is_none()
          && self.font_weight.is_none()
          && self.line_height.is_none()
+   }
+
+   /// Returns `true` when this pseudo-element style has either text content or
+   /// at least one load-time-validated absolute image path ready for layout.
+   pub fn has_renderable_content(&self) -> bool {
+      self.content.is_some()
+         || self.content_image_path.is_some()
+         || !self.content_pick_paths.is_empty()
+   }
+
+   /// Selects the resolved image path for a pseudo-element, picking from
+   /// `content_pick_paths` by `instance_key` when both are present, or falling
+   /// back to `content_image_path`.
+   pub fn pick_image_path(&self, instance_key: Option<u64>) -> Option<&str> {
+      if let Some(key) = instance_key {
+         if !self.content_pick_paths.is_empty() {
+            let mut z = key.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let idx = (z as usize) % self.content_pick_paths.len();
+            return Some(self.content_pick_paths[idx].as_str());
+         }
+      }
+      self.content_image_path.as_deref()
    }
 
    /// Merges `other` over `self` in file order (later rules win).
@@ -310,6 +375,32 @@ impl ElementStyle {
       }
       if other.content.is_some() {
          self.content.clone_from(&other.content);
+         self.content_image = None;
+         self.content_image_path = None;
+         self.content_picks.clear();
+         self.content_pick_paths.clear();
+         self.effect = None;
+      } else if other.content_image.is_some() {
+         self.content = None;
+         self.content_image.clone_from(&other.content_image);
+         self
+            .content_image_path
+            .clone_from(&other.content_image_path);
+         self.content_picks.clone_from(&other.content_picks);
+         self
+            .content_pick_paths
+            .clone_from(&other.content_pick_paths);
+      } else if !other.content_picks.is_empty() {
+         self.content_picks.clone_from(&other.content_picks);
+         self
+            .content_pick_paths
+            .clone_from(&other.content_pick_paths);
+      }
+      if other.object_fit.is_some() {
+         self.object_fit = other.object_fit;
+      }
+      if other.effect.is_some() {
+         self.effect = other.effect;
       }
       if other.font_family.is_some() {
          self.font_family.clone_from(&other.font_family);

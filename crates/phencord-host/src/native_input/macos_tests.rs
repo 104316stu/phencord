@@ -267,3 +267,84 @@ fn edit_shortcut_reads_real_nsevent_characters_ignoring_modifiers() {
       );
    }
 }
+
+unsafe fn make_mouse_event(evt_type: u64) -> *mut c_void {
+   // SAFETY: Constructs a headless AppKit `NSEvent` mouse-down inside the
+   // caller's autorelease pool.
+   unsafe {
+      let cls = objc_getClass(c"NSEvent".as_ptr());
+      assert!(!cls.is_null());
+      let f: unsafe extern "C" fn(
+         *mut c_void,
+         *mut c_void,
+         u64,
+         NSPoint,
+         u64,
+         f64,
+         isize,
+         *mut c_void,
+         isize,
+         isize,
+         f32,
+      ) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+      let ev = f(
+         cls,
+         sel(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"),
+         evt_type,
+         NSPoint { x: 0.0, y: 0.0 },
+         0,
+         0.0,
+         0,
+         ptr::null_mut(),
+         1,
+         1,
+         1.0,
+      );
+      assert!(!ev.is_null());
+      ev
+   }
+}
+
+#[test]
+fn mouse_down_monitor_arms_deferred_blur_without_swallowing_clicks() {
+   use crate::native_input::{
+      InputField,
+      blur,
+      focus,
+      is_focused,
+   };
+
+   let _env = NoF1TestEnv::acquire();
+   blur();
+   PENDING_BLUR_GEN.store(0, Ordering::Release);
+
+   // SAFETY: Pool lives in this stack frame and drops in LIFO order.
+   let _pool = unsafe { TestAutoreleasePool::new() };
+   // SAFETY: Headless `NSEvent` mouse events created inside `_pool`.
+   unsafe {
+      // Unfocused: monitor passes mouse click through and does not arm blur.
+      let ev_left = make_mouse_event(NSEVENT_TYPE_LEFT_MOUSE_DOWN);
+      assert_eq!(key_down_monitor_invoke(ptr::null(), ev_left), ev_left);
+      assert_eq!(PENDING_BLUR_GEN.load(Ordering::Acquire), 0);
+
+      // Focused + click outside: monitor passes click through, arms blur,
+      // and main-queue callback blurs when no refocus occurred.
+      focus(InputField::PluginSearch, "");
+      let gen = focus_gen();
+      assert_eq!(key_down_monitor_invoke(ptr::null(), ev_left), ev_left);
+      assert_eq!(PENDING_BLUR_GEN.load(Ordering::Acquire), gen);
+      blur_if_unchanged_main(ptr::null_mut());
+      assert!(!is_focused(InputField::PluginSearch));
+      assert_eq!(PENDING_BLUR_GEN.load(Ordering::Acquire), 0);
+
+      // Focused + click inside (refocus bumps focus_gen): main-queue callback
+      // leaves focus active.
+      focus(InputField::PluginSearch, "");
+      let ev_right = make_mouse_event(NSEVENT_TYPE_RIGHT_MOUSE_DOWN);
+      assert_eq!(key_down_monitor_invoke(ptr::null(), ev_right), ev_right);
+      focus(InputField::PluginSearch, "");
+      blur_if_unchanged_main(ptr::null_mut());
+      assert!(is_focused(InputField::PluginSearch));
+   }
+   blur();
+}

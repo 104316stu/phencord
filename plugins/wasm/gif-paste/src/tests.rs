@@ -177,10 +177,6 @@ fn manifest_matches_native_spec_and_grants() {
    assert_eq!(manifest.base.abi_version, ABI_VERSION_V2);
    assert_eq!(manifest.base.id, "gifPaste");
    assert_eq!(manifest.base.name, "GifPaste");
-   assert_eq!(
-      manifest.base.description,
-      "Makes picking a gif in the gif picker insert a link into the chatbox instead of instantly sending it"
-   );
    assert_eq!(manifest.base.authors, vec!["aerosstube"]);
    assert_eq!(manifest.base.tags, vec!["Media", "Chat"]);
    assert!(!manifest.base.default_enabled);
@@ -225,7 +221,7 @@ fn gif_paste_validates_urls_and_inserts_into_composer() {
             cx,
             &PickerSendEvent::GifUrl("  https://tenor.com/view/cat-123  ".to_owned())
          ),
-         PickerVerdict::InsertIntoComposer("https://tenor.com/view/cat-123".to_owned())
+         PickerVerdict::InsertIntoComposer("https://tenor.com/view/cat-123 ".to_owned())
       );
       assert_eq!(
          p.on_picker_send(

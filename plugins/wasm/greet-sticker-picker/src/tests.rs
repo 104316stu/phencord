@@ -9,13 +9,18 @@ use phencord_sdk::{
    HostError,
    ImplementedHooks,
    MouseButton,
+   ParentTarget,
    RestResponse,
    RestRoute,
    SelectChoice,
    SettingKind,
    SettingValue,
    ToastKind,
+   UiActionEvent,
    UiAncestorInfo,
+   UiButtonSpec,
+   UiElement,
+   UiLeafElement,
    UiLeafTarget,
    UiMouseBinding,
    UiMouseEvent,
@@ -28,30 +33,82 @@ use phencord_sdk::{
 
 use crate::{
    ACTION_GREET_RIGHT_CLICK,
-   ANCHOR_DM_WAVE_GREET,
+   ACTION_GREET_WITH,
+   ANCHOR_DM_WELCOME,
+   ANCHOR_WELCOME_GREET,
    DEFAULT_WAVE_STICKER_ID,
-   GreetCommand,
+   GREET_STICKERS,
    GreetStickerPicker,
-   parse_greet_command,
+   command::{
+      GreetCommand,
+      parse_greet_command,
+   },
 };
 
 const CH_ID: &str = "111111111111111111";
 const STICKER_ID: &str = "781291131828682752";
 const REPLY_ID: &str = "222222222222222222";
 
-fn wave_node(ancestors: Vec<UiAncestorInfo>, target_idx: u16) -> UiNodeSnapshot {
+fn node(target: u16, child_count: usize, ancestors: Vec<UiAncestorInfo>) -> UiNodeSnapshot {
    UiNodeSnapshot {
       node_handle: 11,
-      matched_target_idx: target_idx,
-      id_name: Some(ANCHOR_DM_WAVE_GREET.to_owned()),
+      matched_target_idx: target,
+      id_name: Some("el".to_owned()),
       id_number: None,
-      automation_id: Some(ANCHOR_DM_WAVE_GREET.to_owned()),
-      label: Some("Wave to say hi!".to_owned()),
-      child_count: 1,
+      automation_id: None,
+      label: None,
+      child_count: child_count.try_into().unwrap(),
       background_rgba: None,
       view_id: Some(3),
       nearest_id: None,
       ancestors,
+   }
+}
+
+/// What is around the button under the message about a new member.
+fn in_message() -> Vec<UiAncestorInfo> {
+   vec![UiAncestorInfo {
+      id_name:       Some("msg".to_owned()),
+      id_number:     Some(REPLY_ID.parse().unwrap()),
+      automation_id: Some(format!("chat-messages-{CH_ID}-{REPLY_ID}")),
+      label:         None,
+   }]
+}
+
+fn right_click(place: &str) -> UiOp {
+   UiOp::AttachMouseDown(UiMouseBinding {
+      action_id:    ACTION_GREET_RIGHT_CLICK.to_owned(),
+      button:       MouseButton::Right,
+      phase:        DispatchPhase::Capture,
+      target_id:    Some(place.to_owned()),
+      payload_json: None,
+   })
+}
+
+/// The buttons of the picker among `ops`.
+fn stickers(ops: &[UiOp]) -> Vec<UiButtonSpec> {
+   ops.iter()
+      .filter_map(|op| {
+         match op {
+            UiOp::PushElement(UiElement::Row(row)) => Some(&row.children),
+            _ => None,
+         }
+      })
+      .flatten()
+      .map(|child| {
+         match child {
+            UiLeafElement::Button(button) => button.clone(),
+            other => panic!("expected a button, got {other:?}"),
+         }
+      })
+      .collect()
+}
+
+fn click(button: &UiButtonSpec) -> UiActionEvent {
+   UiActionEvent {
+      action_id:    button.action_id.clone(),
+      target_id:    button.target_id.clone(),
+      payload_json: button.payload_json.clone(),
    }
 }
 
@@ -76,17 +133,14 @@ fn manifest_matches_catalog_metadata_and_greet_mode_setting() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "greetStickerPicker");
    assert_eq!(m.base.name, "GreetStickerPicker");
-   assert_eq!(
-      m.base.description,
-      "Allows you to use any greet sticker instead of only the random one by right-clicking the 'Wave to say hi!' button"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Emotes", "Customisation"]);
    assert!(!m.base.default_enabled);
    assert!(!m.base.requires_restart);
    assert_eq!(m.base.needs, vec![
       Grant::OutgoingMessage,
-      Grant::Notifications
+      Grant::Notifications,
+      Grant::UiSurface
    ]);
    assert_eq!(m.needs_v2, vec![
       GrantV2::UiTapLayout,
@@ -100,24 +154,28 @@ fn manifest_matches_catalog_metadata_and_greet_mode_setting() {
       ImplementedHooks::OUTGOING_MESSAGE
          .union(ImplementedHooks::UI_LAYOUT)
          .union(ImplementedHooks::UI_MOUSE)
+         .union(ImplementedHooks::UI_ACTION)
          .union(ImplementedHooks::ASYNC_CALLBACKS)
    );
    assert_eq!(m.base.settings.len(), 1);
    let s = &m.base.settings[0];
    assert_eq!(s.key, "greetMode");
    assert_eq!(s.label, "Greet Mode");
-   assert_eq!(s.description, "Choose the greet mode");
+   assert_eq!(
+      s.description,
+      "Send a real greeting, or a normal message with the picture of the sticker"
+   );
    assert!(!s.requires_restart);
    match &s.kind {
       SettingKind::Select(spec) => {
          assert_eq!(spec.default_val, "Greet");
          assert_eq!(spec.options, vec![
             SelectChoice {
-               label: "Greet (you can only greet 3 times)".to_owned(),
+               label: "Real greeting, Discord allows only a few".to_owned(),
                value: "Greet".to_owned(),
             },
             SelectChoice {
-               label: "Normal Message (you can greet spam)".to_owned(),
+               label: "Normal Message, as often as you like".to_owned(),
                value: "Message".to_owned(),
             },
          ]);
@@ -127,43 +185,53 @@ fn manifest_matches_catalog_metadata_and_greet_mode_setting() {
 }
 
 #[test]
-fn attaches_right_click_on_dm_wave_greet_and_dispatches_rest_greet() {
+fn right_click_on_the_button_about_a_new_member_shows_the_stickers() {
    let mut h = TestHarnessV2::<GreetStickerPicker>::new();
    h.enable().expect("enable should succeed");
+   let button = UiLeafTarget::IdPrefix(ANCHOR_WELCOME_GREET.to_owned());
+   assert_eq!(h.host().ui_targets, vec![
+      UiTarget::Leaf(button.clone()),
+      UiTarget::ParentOf(ParentTarget {
+         child: button,
+         depth: 1,
+      }),
+      UiTarget::Leaf(UiLeafTarget::Id(ANCHOR_DM_WELCOME.to_owned())),
+   ]);
 
-   assert_eq!(h.host().ui_targets, vec![UiTarget::Leaf(
-      UiLeafTarget::IdOrAutomation(ANCHOR_DM_WAVE_GREET.to_owned())
+   assert_eq!(h.dispatch_ui(&node(0, 2, in_message())), vec![right_click(
+      REPLY_ID
    )]);
-   assert!(h.dispatch_ui(&wave_node(Vec::new(), 1)).is_empty());
-
-   let anc = vec![UiAncestorInfo {
-      id_name:       Some(format!("dm-channel-{CH_ID}")),
-      id_number:     None,
-      automation_id: None,
-      label:         None,
-   }];
-   let ops = h.dispatch_ui(&wave_node(anc, 0));
-   assert_eq!(ops, vec![UiOp::AttachRightClick(UiMouseBinding {
-      action_id:    ACTION_GREET_RIGHT_CLICK.to_owned(),
-      button:       MouseButton::Right,
-      phase:        DispatchPhase::Capture,
-      target_id:    Some(CH_ID.to_owned()),
-      payload_json: None,
-   })]);
-
-   let verdict = h.dispatch_ui_mouse_action(&right_click_ev(Some(CH_ID)));
-   assert!(verdict.stop_propagation);
-   assert_eq!(h.host().rest_requests.len(), 1);
-   let (req_id, route) = &h.host().rest_requests[0];
-   assert_eq!(
-      route,
-      &RestRoute::GreetChannel(CH_ID.to_owned(), DEFAULT_WAVE_STICKER_ID.to_owned(), None)
+   assert!(h.dispatch_ui(&node(1, 5, in_message())).is_empty());
+   let verdict = h.dispatch_ui_mouse_action(&right_click_ev(Some(REPLY_ID)));
+   assert!(
+      verdict.stop_propagation,
+      "Discord's own menu must stay shut"
    );
+   assert!(h.host().rest_requests.is_empty());
+
+   let shown = stickers(&h.dispatch_ui(&node(1, 5, in_message())));
+   let names: Vec<_> = shown.iter().map(|b| b.label.as_str()).collect();
+   assert_eq!(names, GREET_STICKERS.map(|(name, _)| name));
+   // Another new member keeps the plain button.
+   let mut other = in_message();
+   other[0].id_number = Some(5);
+   assert!(h.dispatch_ui(&node(1, 5, other)).is_empty());
+
+   h.dispatch_ui_action(&click(&shown[2]));
+   assert_eq!(
+      h.host().rest_requests[0].1,
+      RestRoute::GreetChannel(
+         CH_ID.to_owned(),
+         GREET_STICKERS[2].1.to_owned(),
+         Some(REPLY_ID.to_owned())
+      )
+   );
+   assert!(h.dispatch_ui(&node(1, 5, in_message())).is_empty());
+   let req_id = h.host().rest_requests[0].0;
    let ok_resp = RestResponse {
       status_code: 200,
       body_json:   "{}".to_owned(),
    };
-   let req_id = *req_id;
    h.dispatch_rest_response(req_id, Ok(&ok_resp));
    assert_eq!(
       h.host().typed_toasts.last().map(|t| t.1),
@@ -172,6 +240,17 @@ fn attaches_right_click_on_dm_wave_greet_and_dispatches_rest_greet() {
 
    h.disable();
    assert!(h.host().ui_targets.is_empty());
+}
+
+#[test]
+fn a_second_right_click_hides_the_stickers() {
+   let mut h = TestHarnessV2::<GreetStickerPicker>::new();
+   h.enable().expect("enable should succeed");
+   for clicks in 1..=2 {
+      h.dispatch_ui_mouse_action(&right_click_ev(Some(REPLY_ID)));
+      assert_eq!(h.host().v1.refresh_requests, clicks, "seen at once");
+   }
+   assert!(h.dispatch_ui(&node(1, 5, in_message())).is_empty());
 }
 
 #[test]
@@ -339,25 +418,32 @@ fn slash_greet_resolves_visible_channel_when_payload_and_active_channel_are_none
 }
 
 #[test]
-fn right_click_resolves_visible_channel_when_target_and_active_channel_are_none() {
+fn a_direct_message_is_greeted_through_the_open_channel() {
    let mut h = TestHarnessV2::<GreetStickerPicker>::new();
-   assert!(h.host().v1.active_channel_id.is_none());
    h.enable().expect("enable should succeed");
 
-   let verdict = h.dispatch_ui_mouse_action(&right_click_ev(None));
-   assert!(verdict.stop_propagation);
+   // The same component holds the words above the messages, with more in it.
+   assert!(h.dispatch_ui(&node(2, 5, Vec::new())).is_empty());
+   assert_eq!(h.dispatch_ui(&node(2, 1, Vec::new())), vec![right_click(
+      "view-3"
+   )]);
+   h.dispatch_ui_mouse_action(&right_click_ev(Some("view-3")));
+   let shown = stickers(&h.dispatch_ui(&node(2, 1, Vec::new())));
+   assert_eq!(shown.len(), GREET_STICKERS.len());
+   let mut other = node(2, 1, Vec::new());
+   other.view_id = Some(4);
+   assert!(stickers(&h.dispatch_ui(&other)).is_empty());
+
+   h.dispatch_ui_action(&click(&shown[1]));
    assert!(h.host().rest_requests.is_empty());
    let req_id = h.host().next_req_id;
-   assert!(req_id > 0);
    h.dispatch_visible_channel(req_id, Some(CH_ID));
-   assert_eq!(h.host().rest_requests.len(), 1);
    assert_eq!(
       h.host().rest_requests[0].1,
-      RestRoute::GreetChannel(CH_ID.to_owned(), DEFAULT_WAVE_STICKER_ID.to_owned(), None)
+      RestRoute::GreetChannel(CH_ID.to_owned(), GREET_STICKERS[1].1.to_owned(), None)
    );
 
-   let verdict = h.dispatch_ui_mouse_action(&right_click_ev(None));
-   assert!(verdict.stop_propagation);
+   h.dispatch_ui_action(&click(&shown[1]));
    let bad_req = h.host().next_req_id;
    h.dispatch_visible_channel(bad_req, Some("not-a-snowflake"));
    assert_eq!(h.host().rest_requests.len(), 1);
@@ -365,4 +451,5 @@ fn right_click_resolves_visible_channel_when_target_and_active_channel_are_none(
       h.host().typed_toasts.last().map(|t| t.1),
       Some(ToastKind::Failure)
    );
+   assert_eq!(shown[1].action_id, ACTION_GREET_WITH);
 }

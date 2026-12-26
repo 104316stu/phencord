@@ -9,8 +9,10 @@ mod phoenix_swap;
 mod phoenix_update;
 mod platform;
 mod prompt;
+mod scheduler;
 #[forbid(unsafe_code)] mod swap;
 #[forbid(unsafe_code)] mod swap_wasm;
+mod worker;
 
 use std::{
    fs,
@@ -28,11 +30,11 @@ use std::{
 };
 
 pub(crate) use check::run_full_update_check;
-use check::should_prompt_at_startup;
 #[cfg(test)]
 use check::{
    DismissTarget,
    handle_prompt_dismiss,
+   should_prompt_at_startup,
 };
 use phencord_backdrop::toast::{
    PromptProgress,
@@ -41,7 +43,6 @@ use phencord_backdrop::toast::{
 use phencord_common::{
    PhencordConfig,
    PhencordPaths,
-   config::UpdateConfig,
 };
 use phencord_updater::{
    BUILD_CHANNEL,
@@ -54,7 +55,6 @@ use phencord_updater::{
    ensure_update_target,
    extract_release_archive,
    read_builtin_plugins,
-   set_banner,
 };
 pub(crate) use phoenix_info::{
    detect_installed_phoenix,
@@ -65,6 +65,15 @@ pub(crate) use phoenix_update::{
    start_discord_update,
 };
 pub(crate) use prompt::present_banner_prompt;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) use worker::on_system_wake;
+use worker::record_session_dismissal;
+pub(crate) use worker::{
+   note_ui_channel_switch,
+   on_manual_check_finished,
+   on_update_config_changed,
+   start_background_updater,
+};
 
 use crate::{
    gpui,
@@ -200,9 +209,33 @@ pub(super) fn sweep_stale_phoenix_swap_siblings(parent: &Path, min_age: Duration
    }
 }
 
+/// Removes old copies of the loader library. The update itself often cannot:
+/// on Windows the second process of Discord holds the file a moment longer than
+/// the first one, which the update waits for. A `.phencord-new` file stays, an
+/// update may still be at work on it.
+#[cfg(any(target_os = "windows", test))]
+fn sweep_old_loaders(dir: &Path, loader: &str) {
+   let from_loader = format!("{loader}.phencord-old");
+   let from_helper = format!(".{loader}.phencord-bak.");
+   let legacy = format!("{loader}.old");
+   let Ok(entries) = fs::read_dir(dir) else {
+      return;
+   };
+   for entry in entries.flatten() {
+      let name = entry.file_name();
+      let name = name.to_string_lossy();
+      if name != legacy && !name.starts_with(&from_loader) && !name.starts_with(&from_helper) {
+         continue;
+      }
+      let path = entry.path();
+      if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
+         let _ = fs::remove_file(path);
+      }
+   }
+}
+
 /// Removes leftover staged-update files, stale built-in WASM temp dirs,
-/// leftover Phoenix swap siblings, and Windows `.phencord-old` DLL backups on
-/// startup.
+/// leftover Phoenix swap siblings, and old Windows loader DLLs on startup.
 pub(crate) fn cleanup_stale_update_artifacts(paths: &PhencordPaths) {
    for rel in ["cache/staged-update", "cache/staged-phoenix"] {
       let leaf = rel.strip_prefix("cache/").unwrap_or(rel);
@@ -234,22 +267,7 @@ pub(crate) fn cleanup_stale_update_artifacts(paths: &PhencordPaths) {
       if let (Some(parent), Some(fname)) =
          (live.parent(), live.file_name().and_then(|n| n.to_str()))
       {
-         let prefix = format!("{fname}.phencord-old");
-         let legacy = format!("{fname}.old");
-         if let Ok(entries) = fs::read_dir(parent) {
-            for entry in entries.flatten() {
-               let name = entry.file_name();
-               let name_str = name.to_string_lossy();
-               if name_str == legacy || name_str.starts_with(&prefix) {
-                  let p = entry.path();
-                  if fs::symlink_metadata(&p)
-                     .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
-                  {
-                     let _ = fs::remove_file(p);
-                  }
-               }
-            }
-         }
+         sweep_old_loaders(parent, fname);
       }
    }
 }
@@ -266,23 +284,6 @@ pub(super) fn format_version_pill(version: &str, channel: UpdateChannel) -> Stri
          format!("v{trimmed}")
       };
    format!("{prefixed} · {}", channel.label())
-}
-
-/// Spawns the delayed startup update & Discord Phoenix compatibility check.
-pub(crate) fn spawn_startup_update_check(paths: PhencordPaths, upd_cfg: UpdateConfig) {
-   let _ = std::thread::Builder::new()
-      .name("phencord-updater".to_owned())
-      .spawn(move || {
-         std::thread::sleep(Duration::from_secs(2));
-         let channel = UpdateChannel::parse(&upd_cfg.channel);
-         let banner = run_full_update_check(&paths, &upd_cfg);
-         let show_prompt = should_prompt_at_startup(&banner, upd_cfg.notify_on_update);
-         let banner_for_prompt = banner.clone();
-         set_banner(banner);
-         if show_prompt {
-            present_banner_prompt(paths, &banner_for_prompt, channel, false);
-         }
-      });
 }
 
 /// Starts a guarded background native in-place self-update (download -> SHA-256

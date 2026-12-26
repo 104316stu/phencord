@@ -9,6 +9,7 @@
 #[macro_use]
 pub(crate) mod objc;
 mod metal;
+mod snow;
 mod view;
 
 use std::{
@@ -26,6 +27,10 @@ use std::{
 
 use anyhow::Result;
 use phencord_common::BackdropConfig;
+pub(crate) use snow::{
+   is_discord_in_front,
+   prefers_less_motion,
+};
 
 use self::{
    metal::{
@@ -44,13 +49,19 @@ use self::{
       sync_backdrop_view_on_main,
    },
 };
-use crate::picture::DecodedImage;
+use crate::{
+   Placement,
+   host_window,
+   picture::DecodedImage,
+};
 
 struct SharedJob {
-   image:      Option<Arc<DecodedImage>>,
-   config:     BackdropConfig,
-   generation: u64,
-   enabled:    bool,
+   image:       Option<Arc<DecodedImage>>,
+   config:      BackdropConfig,
+   generation:  u64,
+   enabled:     bool,
+   /// The account window has just been named, and the wallpaper is not there.
+   has_to_move: bool,
 }
 
 struct WorkerState {
@@ -65,10 +76,11 @@ fn worker_state() -> Arc<WorkerState> {
       .get_or_init(|| {
          let state = Arc::new(WorkerState {
             mu: Mutex::new(SharedJob {
-               image:      None,
-               config:     BackdropConfig::default(),
-               generation: 0,
-               enabled:    false,
+               image:       None,
+               config:      BackdropConfig::default(),
+               generation:  0,
+               enabled:     false,
+               has_to_move: false,
             }),
             cv: Condvar::new(),
          });
@@ -106,6 +118,28 @@ pub fn disable() {
    crate::set_drawn(false);
 }
 
+pub(crate) fn shown_picture() -> Option<(Arc<DecodedImage>, BackdropConfig)> {
+   let shared = WORKER
+      .get()?
+      .mu
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let picture = shared.image.clone().filter(|_| shared.enabled)?;
+   Some((picture, shared.config.clone()))
+}
+
+pub(crate) fn show_through(switch: &mut dyn FnMut(bool)) -> Placement {
+   let placement = view::show_through(switch);
+   if let (Placement::OnItsWay, Some(st)) = (placement, WORKER.get()) {
+      st.mu
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .has_to_move = true;
+      st.cv.notify_all();
+   }
+   placement
+}
+
 fn render_worker(state: Arc<WorkerState>) {
    // SAFETY: Initializes an owned Metal device/queue/pipeline inside its own
    // autorelease pool.
@@ -115,7 +149,7 @@ fn render_worker(state: Arc<WorkerState>) {
    };
 
    let mut last_size = (0u32, 0u32);
-   let mut last_layer_ptr = 0usize;
+   let mut last_layer = LastLayer(0);
    let mut last_drawn_gen = 0u64;
    let mut last_attempted_gen = 0u64;
    let mut needs_backoff = false;
@@ -128,7 +162,8 @@ fn render_worker(state: Arc<WorkerState>) {
       let (enabled, image, cfg, gen) = {
          let guard = state.mu.lock().unwrap_or_else(PoisonError::into_inner);
          let retrying_same = needs_backoff && guard.generation == last_attempted_gen;
-         let guard = if guard.generation == last_drawn_gen || retrying_same {
+         let is_idle = guard.generation == last_drawn_gen || retrying_same;
+         let mut guard = if is_idle && !guard.has_to_move {
             let wait_dur = if retrying_same {
                Duration::from_millis(250)
             } else if guard.enabled {
@@ -144,6 +179,7 @@ fn render_worker(state: Arc<WorkerState>) {
          } else {
             guard
          };
+         guard.has_to_move = false;
          (
             guard.enabled,
             guard.image.clone(),
@@ -156,7 +192,9 @@ fn render_worker(state: Arc<WorkerState>) {
       let mut probe = WindowProbe {
          device:    metal.device,
          enable:    enabled,
+         snow:      cfg.snow,
          layer:     ptr::null_mut(),
+         window:    0,
          width_px:  0,
          height_px: 0,
          created:   false,
@@ -178,7 +216,7 @@ fn render_worker(state: Arc<WorkerState>) {
          crate::set_drawn(false);
          last_drawn_gen = gen;
          last_size = (0, 0);
-         last_layer_ptr = 0;
+         last_layer = LastLayer(0);
          drop(layer_guard);
          continue;
       }
@@ -193,26 +231,47 @@ fn render_worker(state: Arc<WorkerState>) {
 
       let size = (probe.width_px, probe.height_px);
       let layer_ptr = layer_guard.get() as usize;
-      if layer_guard.is_null() {
-         last_layer_ptr = 0;
+      if layer_guard.is_null() && last_layer.0 != 0 {
+         // The window is hidden. AppKit may also list a closed one like that,
+         // so let the callback see whether it is still the account window.
+         crate::set_drawn_behind_new_window();
       }
-      let needs_draw = !layer_guard.is_null()
-         && (probe.created
-            || layer_ptr != last_layer_ptr
-            || gen != last_drawn_gen
-            || size != last_size);
+      let in_new_window = last_layer.is_in_new_window(layer_ptr, probe.created);
+      let needs_draw =
+         !layer_guard.is_null() && (in_new_window || gen != last_drawn_gen || size != last_size);
       // SAFETY: `layer_guard` retains a valid `CAMetalLayer`, `metal` is
       // initialized, and `_pool` is active.
       if needs_draw && unsafe { draw_once(&metal, layer_guard.get(), size.0, size.1, &cfg) } {
-         crate::set_drawn(true);
+         host_window::host().arrived(probe.window);
+         if in_new_window {
+            crate::set_drawn_behind_new_window();
+         } else {
+            crate::set_drawn(true);
+         }
          last_drawn_gen = gen;
          last_size = size;
-         last_layer_ptr = layer_ptr;
+         last_layer = LastLayer(layer_ptr);
       } else if last_drawn_gen != gen || needs_draw {
          last_attempted_gen = gen;
          needs_backoff = true;
       }
       drop(layer_guard);
+   }
+}
+
+/// Address of the layer the last frame went to, `0` for none. Every window gets
+/// a layer of its own, so another layer is another window.
+struct LastLayer(usize);
+
+impl LastLayer {
+   /// Whether the window of `layer` has not had a frame yet. A layer that was
+   /// just `created` may have the address of the one of a closed window, and it
+   /// stays new until a frame got there.
+   fn is_in_new_window(&mut self, layer: usize, created: bool) -> bool {
+      if created || layer == 0 {
+         self.0 = 0;
+      }
+      layer != self.0
    }
 }
 
@@ -269,6 +328,26 @@ mod tests {
       // SAFETY: `upload_texture` checks `img.rgba.len() >= min_bytes` before
       // Metal FFI calls.
       assert!(!unsafe { upload_texture(&mut ctx, &truncated) });
+   }
+
+   #[test]
+   fn a_new_layer_at_the_old_address_is_a_new_window() {
+      let mut last = LastLayer(0);
+      assert!(last.is_in_new_window(0xA0, true));
+      last = LastLayer(0xA0);
+      assert!(!last.is_in_new_window(0xA0, false));
+      assert!(last.is_in_new_window(0xB0, false));
+
+      // The window was closed and the next one opened between two looks.
+      assert!(last.is_in_new_window(0xA0, true));
+      // Its first frame failed, the second one is still the first to get there.
+      assert!(last.is_in_new_window(0xA0, false));
+      last = LastLayer(0xA0);
+      assert!(!last.is_in_new_window(0xA0, false));
+
+      // The window was hidden for a while.
+      assert!(!last.is_in_new_window(0, false));
+      assert!(last.is_in_new_window(0xA0, false));
    }
 
    #[test]

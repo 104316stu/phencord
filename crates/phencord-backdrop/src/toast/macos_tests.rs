@@ -258,6 +258,100 @@ fn macos_click_dispatch_routes_update_later_close_and_blocks_plain_toast_clobber
 }
 
 #[test]
+fn macos_primary_dismisses_calls_on_update_and_secondary_calls_on_dismiss() {
+   let _serial = MACOS_TOAST_TEST_LOCK.lock().unwrap();
+   let l = PromptLayout::STANDARD;
+   let setup = |win_id: usize| {
+      let (upd_tx, upd_rx) = mpsc::channel::<()>();
+      let (dis_tx, dis_rx) = mpsc::channel::<DismissKind>();
+      let mut lc = TOAST_LIFECYCLE.lock().unwrap();
+      let gen = lc.begin_show_prompt();
+      lc.clear_active_window();
+      assert!(lc.mark_shown(gen, win_id, true));
+      drop(lc);
+      *ACTIVE_SESSION.lock().unwrap() = Some(ActiveSession {
+         gen,
+         content: ActiveContent::Prompt {
+            tone:              PromptTone::Holiday,
+            header_meta:       PromptHeaderMeta::StatusBadges {
+               subject: "New Year theme".to_owned(),
+               status:  "Put on for you".to_owned(),
+            },
+            secondary_label:   Some("Take It Off".to_owned()),
+            primary_dismisses: true,
+            sm:                Box::new(PromptStateMachine::new(
+               "Happy New Year!".to_owned(),
+               None,
+               None,
+               "Keep it on?".to_owned(),
+               "Keep It On".to_owned(),
+               None,
+            )),
+            on_update:         Arc::new(move || {
+               let _ = upd_tx.send(());
+            }),
+            on_dismiss:        Arc::new(move |kind| {
+               let _ = dis_tx.send(kind);
+            }),
+         },
+         anim: ToastAnimState::new_entering(Instant::now()),
+         hover: PromptHit::None,
+         resting_frame: ToastRect {
+            x:      0.0,
+            y:      0.0,
+            width:  PROMPT_WIDTH,
+            height: PROMPT_HEIGHT,
+         },
+         is_interactive: true,
+      });
+      (upd_rx, dis_rx)
+   };
+
+   // Primary button on a `primary_dismisses` prompt fires `on_update` once and
+   // dismisses without calling `on_dismiss`.
+   let (upd_rx, dis_rx) = setup(0xCAFE_0001);
+   let pri_pt = CGPoint {
+      x: l.primary_btn.x + l.primary_btn.width * 0.5,
+      y: l.primary_btn.y + l.primary_btn.height * 0.5,
+   };
+   // SAFETY: Null view exercises click routing without opening a window.
+   unsafe {
+      dispatch_click_for_window(0xCAFE_0001, ptr::null_mut(), pri_pt);
+      dispatch_click_for_window(0xCAFE_0001, ptr::null_mut(), pri_pt);
+   }
+   upd_rx
+      .recv_timeout(Duration::from_secs(2))
+      .expect("primary_dismisses must call on_update");
+   assert!(
+      upd_rx.recv_timeout(Duration::from_millis(50)).is_err(),
+      "second primary click must be ignored after dismiss"
+   );
+   assert!(
+      dis_rx.recv_timeout(Duration::from_millis(50)).is_err(),
+      "primary_dismisses must not call on_dismiss"
+   );
+
+   // Secondary button still fires `on_dismiss(Later)` and not `on_update`.
+   let (upd_rx, dis_rx) = setup(0xCAFE_0002);
+   let sec_pt = CGPoint {
+      x: l.secondary_btn.x + l.secondary_btn.width * 0.5,
+      y: l.secondary_btn.y + l.secondary_btn.height * 0.5,
+   };
+   // SAFETY: Null view exercises click routing without opening a window.
+   unsafe {
+      dispatch_click_for_window(0xCAFE_0002, ptr::null_mut(), sec_pt);
+   }
+   assert_eq!(
+      dis_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+      DismissKind::Later
+   );
+   assert!(upd_rx.recv_timeout(Duration::from_millis(50)).is_err());
+
+   *ACTIVE_SESSION.lock().unwrap() = None;
+   TOAST_LIFECYCLE.lock().unwrap().clear_active_window();
+}
+
+#[test]
 fn macos_standalone_toast_uses_nonactivating_nspanel() {
    let rect = ToastRect {
       x:      0.0,

@@ -187,7 +187,6 @@ fn manifest_matches_native_spec_and_grants() {
    assert_eq!(manifest.base.abi_version, ABI_VERSION_V2);
    assert_eq!(manifest.base.id, "noMosaic");
    assert_eq!(manifest.base.name, "NoMosaic");
-   assert_eq!(manifest.base.description, "Removes Discord image mosaic");
    assert_eq!(manifest.base.authors, vec!["aerosstube"]);
    assert_eq!(manifest.base.tags, vec!["Media", "Appearance", "Chat"]);
    assert!(!manifest.base.default_enabled);

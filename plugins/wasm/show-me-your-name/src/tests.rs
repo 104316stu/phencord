@@ -1,212 +1,227 @@
+//! Tests of `showMeYourName`: what stands in the chat for whom.
+
+#![forbid(unsafe_code)]
+
 use phencord_sdk::{
    Grant,
+   GrantV2,
    SettingKind,
-   SettingValue,
-   Verdict,
-   plugin::CachedPlugin,
-   testing::{
-      MockHost,
-      TestHarness,
-   },
+   testing::TestHarnessV2,
 };
-use serde_json::{
-   Value,
-   json,
-};
+use serde_json::json;
 
 use super::*;
 
-fn make_msg() -> String {
-   json!({
-       "guild_id": "999",
-       "author": {
-           "id": "u1",
-           "username": "alice",
-           "global_name": "Alice Display",
-           "friend_nick": "Bestie"
-       },
-       "member": { "nick": "GuildAlice" },
-       "referenced_message": {
-           "author": { "id": "u2", "username": "bob", "global_name": "Bobby" },
-           "member": { "nick": "ServerBob" }
-       }
-   })
-   .to_string()
-}
+const ALICE: &str = "100000000000000001";
+const BOB: &str = "100000000000000002";
 
-#[test]
-fn manifest_matches_native_spec() {
-   let manifest = ShowMeYourName::manifest();
-   assert_eq!(manifest.id, "showMeYourName");
-   assert_eq!(manifest.name, "ShowMeYourName");
-   assert_eq!(
-      manifest.description,
-      "Display usernames next to nicks, or no nicks at all"
-   );
-   assert_eq!(manifest.authors, vec!["aerosstube"]);
-   assert_eq!(manifest.tags, vec!["Appearance", "Customisation"]);
-   assert!(!manifest.default_enabled);
-   assert!(!manifest.requires_restart);
-   assert_eq!(manifest.needs, vec![
-      Grant::IncomingMessage,
-      Grant::DynamicTheme
-   ]);
-   assert_eq!(manifest.settings.len(), 4);
-   assert_eq!(manifest.settings[0].key, "mode");
-   match &manifest.settings[0].kind {
-      SettingKind::Select(spec) => {
-         assert_eq!(spec.default_val, "user-nick");
-         let values: Vec<&str> = spec.options.iter().map(|o| o.value.as_str()).collect();
-         assert_eq!(values, vec!["user-nick", "nick-user", "user", "nick"]);
-      },
-      other => panic!("expected Select setting, got {other:?}"),
-   }
-   assert_eq!(manifest.settings[1].key, "friendNicknames");
-   match &manifest.settings[1].kind {
-      SettingKind::Select(spec) => {
-         assert_eq!(spec.default_val, "dms");
-         let values: Vec<&str> = spec.options.iter().map(|o| o.value.as_str()).collect();
-         assert_eq!(values, vec!["dms", "always", "fallback"]);
-      },
-      other => panic!("expected Select setting, got {other:?}"),
-   }
-   assert_eq!(manifest.settings[2].key, "displayNames");
-   assert_eq!(manifest.settings[2].kind, SettingKind::Bool(false));
-   assert_eq!(manifest.settings[3].key, "inReplies");
-   assert_eq!(manifest.settings[3].kind, SettingKind::Bool(false));
-}
+type Harness = TestHarnessV2<ShowMeYourName>;
 
-#[test]
-fn show_me_your_name_all_modes_display_names_friend_nicks_and_replies() {
-   // 1. Default: user-nick, displayNames=false, friendNicknames=dms,
-   //    inReplies=false.
-   {
-      let mut harness = TestHarness::<ShowMeYourName>::new();
-      harness.enable().expect("enable");
-      let Verdict::Modified(out) = harness.dispatch_incoming(&make_msg()) else {
-         panic!("expected Modified");
-      };
-      let msg: Value = serde_json::from_str(&out).expect("valid json");
-      assert_eq!(msg["member"]["nick"].as_str(), Some("alice (GuildAlice)"));
-      assert_eq!(
-         msg["referenced_message"]["member"]["nick"].as_str(),
-         Some("ServerBob")
-      );
-   }
-
-   // 2. nick-user + friendNicknames=always + inReplies=true.
-   {
-      let mut harness = TestHarness::<ShowMeYourName>::new();
-      harness.enable().expect("enable");
-      harness.set_setting("mode", SettingValue::String("nick-user".to_owned()));
-      harness.set_setting("friendNicknames", SettingValue::String("always".to_owned()));
-      harness.set_setting("inReplies", SettingValue::Bool(true));
-
-      let css = harness.host().css.as_deref().expect("css");
-      assert!(css.contains("--phencord-smyn-mode: \"nick-user\";"));
-      assert!(css.contains("--phencord-smyn-in-replies: 1;"));
-
-      let Verdict::Modified(out) = harness.dispatch_incoming(&make_msg()) else {
-         panic!("expected Modified");
-      };
-      let msg: Value = serde_json::from_str(&out).expect("valid json");
-      assert_eq!(msg["member"]["nick"].as_str(), Some("Bestie (alice)"));
-      assert_eq!(
-         msg["referenced_message"]["member"]["nick"].as_str(),
-         Some("ServerBob (bob)")
-      );
-   }
-
-   // 3. user-only + displayNames=true.
-   {
-      let mut harness = TestHarness::<ShowMeYourName>::new();
-      harness.enable().expect("enable");
-      harness.set_setting("mode", SettingValue::String("user".to_owned()));
-      harness.set_setting("displayNames", SettingValue::Bool(true));
-      let Verdict::Modified(out) = harness.dispatch_incoming(&make_msg()) else {
-         panic!("expected Modified");
-      };
-      let msg: Value = serde_json::from_str(&out).expect("valid json");
-      assert_eq!(msg["member"]["nick"].as_str(), Some("Alice Display"));
-   }
-
-   // 4. nick-only + DM friend nickname.
-   {
-      let mut harness = TestHarness::<ShowMeYourName>::new();
-      harness.enable().expect("enable");
-      harness.set_setting("mode", SettingValue::String("nick".to_owned()));
-      let dm = json!({
-          "author": {
-              "id": "u1",
-              "username": "alice",
-              "global_name": "Alice Display",
-              "friend_nick": "Bestie"
-          }
-      })
-      .to_string();
-      let Verdict::Modified(out) = harness.dispatch_incoming(&dm) else {
-         panic!("expected Modified");
-      };
-      let parsed: Value = serde_json::from_str(&out).expect("valid json");
-      assert_eq!(parsed["author"]["global_name"].as_str(), Some("Bestie"));
-   }
-}
-
-#[test]
-fn bounds_friend_nick_cache_prevents_poisoning_and_updates_via_cached_plugin() {
-   let mut host = MockHost::for_plugin::<ShowMeYourName>();
-   let mut cached = CachedPlugin::enable(ShowMeYourName::default(), &mut host).expect("enable");
-
-   cached.with_cx(&mut host, |plugin, _cx| {
-      for i in 0..(MAX_CACHE_ENTRIES + 32) {
-         plugin.set_friend_nickname(&format!("u_{i:05}"), Some("nick"));
+/// Alice answers Bob on a server.
+fn started() -> Harness {
+   let mut h = Harness::new();
+   h.host_mut().v1.active_guild_id = Some("120000000000000001".to_owned());
+   h.enable().expect("enable");
+   let message = json!({
+      "id": "42",
+      "content": "hi",
+      "author": { "id": ALICE, "username": "alice", "global_name": "Alice Display" },
+      "referenced_message": {
+         "id": "41", "author": { "id": BOB, "username": "bob", "global_name": null }
       }
-      assert!(plugin.friend_nickname_count() <= MAX_CACHE_ENTRIES);
    });
+   assert_eq!(h.dispatch_incoming(&message.to_string()), Verdict::Pass);
+   h
+}
 
-   // Untrusted incoming friend_nick must not poison the local cache.
-   let spoofed = json!({
-       "author": { "id": "victim_id", "username": "bob", "friend_nick": "POISONED" }
-   })
-   .to_string();
-   let _ = cached.with_cx(&mut host, |plugin, cx| {
-      plugin.on_incoming_message(cx, &spoofed)
-   });
-   cached.with_cx(&mut host, |plugin, _cx| {
-      assert_eq!(plugin.friend_nickname("victim_id"), None);
-   });
+fn set(h: &mut Harness, key: &str, value: &str) {
+   h.set_setting(key, SettingValue::String(value.to_owned()));
+}
 
-   // Trusted cache entry takes priority over inline friend_nick and fallback
-   // prefers server nick.
-   cached.with_cx(&mut host, |plugin, _cx| {
-      plugin.set_friend_nickname("u1", Some("TrustedFriend"));
+fn text(h: &mut Harness, context: TextContext, path: &[&str], text: &str) -> String {
+   let ops = h.dispatch_ui_text(&UiTextSnapshot {
+      matched_scope_idx: 0,
+      text: text.to_owned(),
+      context,
+      has_plain_color: true,
+      id_path: path.iter().map(|&name| name.to_owned()).collect(),
+      ancestor_divs: 9,
+      runs: Vec::new(),
    });
-   host.settings.insert(
-      "friendNicknames".to_owned(),
-      SettingValue::String("fallback".to_owned()),
+   match ops.as_slice() {
+      [] => text.to_owned(),
+      [UiTextOp::SetText(changed)] if changed != text => changed.clone(),
+      other => panic!("{other:?}"),
+   }
+}
+
+/// What stands above the message where Discord writes `name`.
+fn author(h: &mut Harness, name: &str) -> String {
+   let path = ["msg", "chat-messages-13-42", "el", "message-author-42"];
+   text(h, TextContext::MessageAuthor, &path, name)
+}
+
+fn replied_to(h: &mut Harness, name: &str) -> String {
+   let path = ["msg", "chat-messages-13-42", "el"];
+   text(h, TextContext::ReplyAuthor, &path, name)
+}
+
+fn hear(h: &mut Harness, name: &str, payload: serde_json::Value) {
+   h.dispatch_gateway(&GatewayEvent {
+      name:            name.to_owned(),
+      payload_json:    payload.to_string(),
+      current_user_id: None,
+   });
+}
+
+#[test]
+fn manifest_asks_for_what_it_uses() {
+   let manifest = <ShowMeYourName as PluginV2>::manifest_v2();
+   assert_eq!(manifest.base.id, "showMeYourName");
+   assert_eq!(manifest.base.needs, [
+      Grant::Gateway,
+      Grant::IncomingMessage
+   ]);
+   assert_eq!(manifest.needs_v2, [GrantV2::UiTapText]);
+   assert!(!manifest.base.requires_restart);
+   let settings = manifest.base.settings.iter().map(|setting| {
+      let values = match &setting.kind {
+         SettingKind::Select(select) => select.options.iter().map(|o| &*o.value).collect(),
+         _ => Vec::new(),
+      };
+      (&*setting.key, values)
+   });
+   assert_eq!(settings.collect::<Vec<_>>(), [
+      ("mode", vec!["user-nick", "nick-user", "user", "nick"]),
+      ("friendNicknames", vec!["dms", "always", "fallback"]),
+      ("displayNames", vec![]),
+      ("inReplies", vec![]),
+   ]);
+}
+
+#[test]
+fn every_mode_says_who_wrote_a_message() {
+   let mut h = started();
+   for (mode, with_a_nick, without) in [
+      ("user-nick", "alice (Ally)", "alice (Alice Display)"),
+      ("nick-user", "Ally (alice)", "Alice Display (alice)"),
+      ("user", "alice", "alice"),
+      ("nick", "Ally", "Alice Display"),
+   ] {
+      let before = h.host().v1.refresh_requests;
+      set(&mut h, "mode", mode);
+      assert!(h.host().v1.refresh_requests > before, "{mode}");
+      assert_eq!(author(&mut h, "Ally"), with_a_nick);
+      assert_eq!(author(&mut h, "Alice Display"), without);
+      assert_eq!(author(&mut h, "alice"), "alice");
+   }
+   h.set_setting("displayNames", SettingValue::Bool(true));
+   set(&mut h, "mode", "user-nick");
+   assert_eq!(author(&mut h, "Ally"), "Alice Display (Ally)");
+   assert_eq!(author(&mut h, "Alice Display"), "Alice Display");
+}
+
+#[test]
+fn replies_keep_their_names_unless_it_is_switched_on() {
+   let mut h = started();
+   assert_eq!(replied_to(&mut h, "@Bobby"), "@Bobby");
+   h.set_setting("inReplies", SettingValue::Bool(true));
+   assert_eq!(replied_to(&mut h, "@Bobby"), "@bob (Bobby)");
+   assert_eq!(replied_to(&mut h, "Bobby"), "bob (Bobby)");
+   assert_eq!(author(&mut h, "Ally"), "alice (Ally)");
+}
+
+#[test]
+fn friends_go_by_the_name_the_user_gave_them() {
+   let mut h = started();
+   hear(
+      &mut h,
+      "READY",
+      json!({ "relationships": [
+      { "id": ALICE, "type": 1, "nickname": "Bestie" }, { "id": BOB, "type": 1, "nickname": null }
+   ] }),
    );
-   cached.with_reloaded_cx(&mut host, |plugin, cx| {
-      plugin.on_setting_changed(
-         cx,
-         "friendNicknames",
-         &SettingValue::String("fallback".to_owned()),
-      );
+   assert_eq!(
+      author(&mut h, "Ally"),
+      "alice (Ally)",
+      "only in direct messages"
+   );
+   set(&mut h, "friendNicknames", "fallback");
+   assert_eq!(
+      author(&mut h, "Ally"),
+      "alice (Ally)",
+      "she has one on the server"
+   );
+   assert_eq!(author(&mut h, "Alice Display"), "alice (Bestie)");
+   set(&mut h, "friendNicknames", "always");
+   assert_eq!(author(&mut h, "Ally"), "alice (Bestie)");
+
+   // Discord writes it there itself.
+   h.host_mut().v1.active_guild_id = None;
+   assert_eq!(author(&mut h, "Bestie"), "alice (Bestie)");
+   h.host_mut().v1.active_guild_id = Some("120000000000000001".to_owned());
+
+   hear(
+      &mut h,
+      "RELATIONSHIP_UPDATE",
+      json!({ "id": ALICE, "type": 1, "nickname": "Al" }),
+   );
+   assert_eq!(author(&mut h, "Ally"), "alice (Al)");
+   hear(
+      &mut h,
+      "RELATIONSHIP_REMOVE",
+      json!({ "id": ALICE, "type": 1 }),
+   );
+   assert_eq!(author(&mut h, "Ally"), "alice (Ally)");
+}
+
+#[test]
+fn only_names_of_known_messages_change() {
+   let mut h = started();
+   let path = ["msg", "chat-messages-13-43", "message-author-43"];
+   assert_eq!(
+      text(&mut h, TextContext::MessageAuthor, &path, "Ally"),
+      "Ally"
+   );
+   assert_eq!(
+      text(
+         &mut h,
+         TextContext::Unknown,
+         &["msg", "chat-messages-13-42"],
+         "Ally"
+      ),
+      "Ally"
+   );
+   assert_eq!(h.dispatch_incoming("{bad"), Verdict::Pass);
+   h.disable();
+   assert!(h.host().ui_text_scopes.is_empty());
+   assert_eq!(author(&mut h, "Ally"), "Ally");
+}
+
+#[test]
+fn author_names_starting_with_at_are_not_stripped() {
+   let mut h = Harness::new();
+   h.host_mut().v1.active_guild_id = Some("120000000000000001".to_owned());
+   h.enable().expect("enable");
+   let message = json!({
+      "id": "42",
+      "content": "hi",
+      "author": { "id": ALICE, "username": "alice99", "global_name": "@alice" },
+      "referenced_message": {
+         "id": "41", "author": { "id": BOB, "username": "bob", "global_name": "@bobby" }
+      }
    });
-   let Verdict::Modified(fallback_out) = cached.with_cx(&mut host, |plugin, cx| {
-      plugin.on_incoming_message(cx, &make_msg())
-   }) else {
-      panic!("expected Modified");
-   };
-   let fallback_msg: Value = serde_json::from_str(&fallback_out).expect("valid json");
-   assert_eq!(fallback_msg["member"]["nick"], "alice (GuildAlice)");
+   assert_eq!(h.dispatch_incoming(&message.to_string()), Verdict::Pass);
 
-   cached.disable(&mut host);
-   assert!(host.css.is_none());
+   assert_eq!(author(&mut h, "@alice"), "alice99 (@alice)");
+   h.set_setting("displayNames", SettingValue::Bool(true));
+   assert_eq!(author(&mut h, "@alice"), "@alice");
+   set(&mut h, "mode", "user");
+   assert_eq!(author(&mut h, "@alice"), "@alice");
 
-   let mut harness = TestHarness::<ShowMeYourName>::new();
-   assert_eq!(harness.dispatch_incoming(&make_msg()), Verdict::Pass);
-   harness.enable().expect("enable");
-   assert_eq!(harness.dispatch_incoming("{bad-json"), Verdict::Pass);
-   harness.disable();
-   assert_eq!(harness.plugin().friend_nickname_count(), 0);
+   // Replies still keep Discord's synthetic leading '@'.
+   h.set_setting("displayNames", SettingValue::Bool(false));
+   set(&mut h, "mode", "user-nick");
+   h.set_setting("inReplies", SettingValue::Bool(true));
+   assert_eq!(replied_to(&mut h, "@@bobby"), "@bob (@bobby)");
 }

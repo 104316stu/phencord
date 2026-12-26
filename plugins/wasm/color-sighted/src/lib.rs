@@ -37,7 +37,7 @@ pub const COLOR_SIGHTED_CSS: &str = ":root {\n\
 #[phencord_sdk::plugin_v2(
     id = "colorSighted",
     name = "ColorSighted",
-    description = "Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord",
+    description = "Draws online, idle, busy and offline status as plain colored dots without symbols",
     authors = ["aerosstube"],
     tags = ["Appearance", "Accessibility"],
     default_enabled = false,

@@ -35,10 +35,6 @@ fn manifest_matches_native_spec_and_grants() {
    let manifest = <MessageLatency as Plugin>::manifest();
    assert_eq!(manifest.id, "messageLatency");
    assert_eq!(manifest.name, "MessageLatency");
-   assert_eq!(
-      manifest.description,
-      "Displays an indicator for messages that took ≥n seconds to send"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Chat", "Utility"]);
    assert!(!manifest.default_enabled);

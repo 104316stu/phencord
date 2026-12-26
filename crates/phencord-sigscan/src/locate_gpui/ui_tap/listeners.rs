@@ -41,6 +41,8 @@ const MAX_PROPAGATE_OFF: i64 = 0x900;
 pub(super) struct ListenerOffsets {
    pub(super) mouse_down: usize,
    pub(super) mouse_up:   usize,
+   pub(super) mouse_move: usize,
+   pub(super) mouse_exit: usize,
    pub(super) click:      usize,
    pub(super) aux_click:  usize,
 }
@@ -111,6 +113,8 @@ pub(super) fn extract_listener_offsets(
    Some(ListenerOffsets {
       mouse_down: mouse_down as usize,
       mouse_up:   (mouse_down + VEC_STRIDE) as usize,
+      mouse_move: (mouse_down + 3 * VEC_STRIDE) as usize,
+      mouse_exit: (mouse_down + 4 * VEC_STRIDE) as usize,
       click:      (drop_off + VEC_STRIDE) as usize,
       aux_click:  (drop_off + 2 * VEC_STRIDE) as usize,
    })
@@ -139,6 +143,7 @@ fn find_nine_mouse_drains(
       }
    }
 
+   let all_offs: Vec<i64> = all_adds.iter().map(|&(_, off)| off).collect();
    let mut match_hit: Option<(u8, i64)> = None;
    for (base, offs) in by_base {
       let mut tried = HashSet::new();
@@ -149,7 +154,16 @@ fn find_nine_mouse_drains(
          {
             continue;
          }
-         if has_ordered_progression(&offs[start_idx..], md, MOUSE_VEC_COUNT, VEC_STRIDE) {
+         let Some(first_all) = all_adds
+            .iter()
+            .position(|&(rn, off)| rn == base && off == md)
+         else {
+            continue;
+         };
+         if !all_offs[..first_all].contains(&(md - VEC_STRIDE))
+            && has_ordered_progression(&offs[start_idx..], md, MOUSE_VEC_COUNT, VEC_STRIDE)
+            && !has_ordered_progression(&all_offs[first_all..], md, MOUSE_VEC_COUNT + 1, VEC_STRIDE)
+         {
             match match_hit {
                None => match_hit = Some((base, md)),
                Some(prev) if prev == (base, md) => {},
@@ -170,23 +184,27 @@ fn find_nine_mouse_drains(
       if !tried.insert(md)
          || md + MOUSE_VEC_COUNT * VEC_STRIDE > element_id_off
          || known_mouse_down_off.is_some_and(|exp| exp != md)
+         || all_adds[..start_idx]
+            .iter()
+            .any(|&(_, prev)| prev == md - VEC_STRIDE)
       {
          continue;
       }
       let mut need = 0i64;
+      let mut saw_extra = false;
       let mut used_bases = Vec::new();
       for &(rn, off) in &all_adds[start_idx..] {
-         if off == md + need * VEC_STRIDE {
+         if need < MOUSE_VEC_COUNT && off == md + need * VEC_STRIDE {
             if !used_bases.contains(&rn) {
                used_bases.push(rn);
             }
             need += 1;
-            if need == MOUSE_VEC_COUNT {
-               break;
-            }
+         } else if need == MOUSE_VEC_COUNT && off == md + MOUSE_VEC_COUNT * VEC_STRIDE {
+            saw_extra = true;
+            break;
          }
       }
-      if need == MOUSE_VEC_COUNT && used_bases.len() <= 2 {
+      if need == MOUSE_VEC_COUNT && !saw_extra && used_bases.len() <= 2 {
          match &split_hit {
             None => split_hit = Some((used_bases, md)),
             Some((_, prev_md)) if *prev_md == md => {},

@@ -483,6 +483,18 @@ fn chat_op_bridge_gates_owner_scope_validation_and_reply_fallback() {
       110_000_000_000_000_003
    )]);
 
+   // Without a way to ask Discord the plugin is told at once, nothing waits.
+   chat_hook::set_overrides(None, None);
+   for op in [&edit_json, &reply_json] {
+      let _scope = v2_backend_wave3::enter_mouse_action_scope();
+      assert_eq!(
+         intercept_chat_op(MESSAGE_CLICK_ACTIONS_ID, CHAT_OP_PANEL_ID, op),
+         Some(Err(HostError::Unavailable))
+      );
+   }
+   flush_deferred_chat_ops();
+   assert!(v2_wave4_bridge::take_fallback_mentions_for_tests().is_empty());
+
    // Revoking `messageClickActions` drops a queued op before flush; revoking
    // another plugin preserves it.
    chat_hook::set_overrides(Some(true), Some(true));

@@ -3,10 +3,12 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
+mod code;
 mod color;
 
 use std::collections::BTreeMap;
 
+use code::code_colors;
 pub use color::{
    Color,
    DEFAULT_CLIENT_THEME_HEX,
@@ -36,7 +38,7 @@ pub struct ClientThemeSettings {
    #[setting(
       key = "color",
       label = "Color",
-      description = "",
+      description = "Your color as a hex code with six characters",
       default = "313338",
       placeholder = "313338",
       requires_restart = false
@@ -45,7 +47,7 @@ pub struct ClientThemeSettings {
    #[setting(
       key = "resetColor",
       label = "Reset Color",
-      description = "",
+      description = "Use the standard color 313338 instead of yours",
       default = false,
       requires_restart = false
    )]
@@ -55,7 +57,7 @@ pub struct ClientThemeSettings {
 #[phencord_sdk::plugin(
     id = "clientTheme",
     name = "ClientTheme",
-    description = "Recreation of the old client theme experiment. Add a color to your Discord client theme",
+    description = "Recolors Discord from a single color that you choose",
     authors = ["aerosstube"],
     tags = ["Appearance", "Customisation"],
     default_enabled = false,
@@ -67,8 +69,8 @@ pub struct ClientTheme {
    enabled: bool,
 }
 
-/// Generates a full harmonious Discord Phoenix semantic palette (56 tokens)
-/// from `hex`.
+/// Generates a full harmonious Discord Phoenix semantic palette from `hex`. The
+/// host takes 64 colors, so names that Discord does not have stay out.
 pub fn build_client_theme_palette(hex: &str) -> BTreeMap<String, Color> {
    let base = safe_parse_hex_color(hex)
       .or_else(|| safe_parse_hex_color(DEFAULT_CLIENT_THEME_HEX))
@@ -119,6 +121,8 @@ pub fn build_client_theme_palette(hex: &str) -> BTreeMap<String, Color> {
       )
    };
    let text_link = text(90.0, if is_light { 40.0 } else { 62.0 }, 4.5);
+   let red_light = if is_light { 42.0 } else { 70.0 };
+   let red = readable_on(&text_bgs, is_light, 358.0, 75.0, red_light, 4.5);
 
    let mut tokens = BTreeMap::new();
    // Primary Phoenix SemanticColors surface tokens.
@@ -132,39 +136,21 @@ pub fn build_client_theme_palette(hex: &str) -> BTreeMap<String, Color> {
    tokens.insert("background-mod-normal".to_owned(), mod_normal);
    tokens.insert("background-mod-strong".to_owned(), mod_strong);
    tokens.insert("background-brand".to_owned(), brand);
-
-   // Discord Web / Phoenix legacy aliases for complete UI coverage.
-   tokens.insert("bg-base-primary".to_owned(), base_low);
-   tokens.insert("bg-base-secondary".to_owned(), base_lower);
-   tokens.insert("bg-base-tertiary".to_owned(), base_lowest);
-   tokens.insert("background-primary".to_owned(), base_low);
-   tokens.insert("background-secondary".to_owned(), base_lower);
-   tokens.insert("background-tertiary".to_owned(), base_lowest);
-   tokens.insert("background-floating".to_owned(), surface_highest);
    tokens.insert("background-accent".to_owned(), brand);
-   tokens.insert("brand-500".to_owned(), brand);
    tokens.insert("channeltextarea-background".to_owned(), surface_high);
-   tokens.insert("input-background".to_owned(), surface_high);
    tokens.insert("card-background-default".to_owned(), surface_high);
    tokens.insert("modal-background".to_owned(), surface_higher);
    tokens.insert("modal-footer-background".to_owned(), base_lower);
-   tokens.insert("background-modifier-hover".to_owned(), mod_subtle);
-   tokens.insert("background-modifier-selected".to_owned(), mod_normal);
    tokens.insert("border-subtle".to_owned(), border_subtle);
    tokens.insert("border-normal".to_owned(), border_normal);
    tokens.insert("text-strong".to_owned(), text_strong);
-   tokens.insert("header-primary".to_owned(), text_strong);
    tokens.insert("text-default".to_owned(), text_default);
-   tokens.insert("text-primary".to_owned(), text_default);
-   tokens.insert("text-normal".to_owned(), text_default);
-   tokens.insert("header-secondary".to_owned(), text_default);
    tokens.insert("text-muted".to_owned(), text_muted);
    tokens.insert("text-subtle".to_owned(), text_muted);
    tokens.insert("text-link".to_owned(), text_link);
    tokens.insert("input-text-default".to_owned(), text_default);
 
-   // Leave `interactive-text-default` untouched: it also colors message-box
-   // icons whose background follows Discord's theme and no token.
+   // `interactive-text-default` comes from `--text-normal` in the CSS.
    for (name, color) in [
       ("icon-strong", text_strong),
       ("icon-default", interactive),
@@ -179,13 +165,29 @@ pub fn build_client_theme_palette(hex: &str) -> BTreeMap<String, Color> {
       ("input-background-default", surface_high),
       ("input-border-default", border_subtle),
       ("input-placeholder-text-default", text_muted),
+      ("input-icon-default", interactive),
+      // The cross of the settings and other buttons without a word.
+      ("control-icon-only-icon-default", interactive),
+      ("control-icon-only-icon-hover", text_default),
+      ("control-icon-only-icon-active", text_strong),
+      // The time of a message, and the hint in the message box.
+      ("chat-text-muted", text_muted),
+      ("channel-text-area-placeholder", text_muted),
       ("channel-icon", text_muted),
       ("channels-default", text_muted),
       ("border-muted", border_muted),
       ("app-frame-background", base_lowest),
       ("app-frame-border", border_subtle),
+      ("text-feedback-critical", red),
+      ("icon-feedback-critical", red),
    ] {
       tokens.insert(name.to_owned(), color);
+   }
+   // The words and icons on gray buttons.
+   for part in ["text", "icon"] {
+      for state in ["default", "hover", "active"] {
+         tokens.insert(format!("control-secondary-{part}-{state}"), text_strong);
+      }
    }
    tokens
 }
@@ -210,6 +212,10 @@ fn build_css(palette: &BTreeMap<String, Color>) -> String {
       .unwrap_or(Color::rgba(0x31, 0x33, 0x38, 255));
    let (h, s, l) = rgb_to_hsl(base);
    let hex_of = |k: &str| palette.get(k).copied().unwrap_or(base).to_hex();
+   let code: String = code_colors(palette)
+      .into_iter()
+      .map(|(name, color)| format!("   --{name}: {};\n", color.to_hex()))
+      .collect();
 
    format!(
       ":root {{\n\
@@ -227,7 +233,7 @@ fn build_css(palette: &BTreeMap<String, Color>) -> String {
          \x20   --header-primary: {};\n\
          \x20   --text-normal: {};\n\
          \x20   --text-muted: {};\n\
-         }}\n",
+         {code}}}\n",
       hex_of("background-base-low"),
       hex_of("background-base-lower"),
       hex_of("background-base-lowest"),

@@ -13,6 +13,16 @@ pub(crate) struct ChannelPayload {
    pub id:   Option<String>,
    #[serde(default)]
    pub name: Option<String>,
+   #[serde(default, rename = "type")]
+   pub kind: Option<u64>,
+}
+
+impl ChannelPayload {
+   /// A direct message, a voice channel, a group or a stage. An update that
+   /// does not say what the channel is may be about one of them.
+   pub fn can_hold_a_call(&self) -> bool {
+      self.kind.is_none_or(|kind| matches!(kind, 1 | 2 | 3 | 13))
+   }
 }
 
 #[derive(Debug, Default, Deserialize)]

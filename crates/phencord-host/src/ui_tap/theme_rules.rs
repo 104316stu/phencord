@@ -53,6 +53,7 @@ pub(super) struct FrameSnap {
 pub(super) struct DivRuleCtx<'a> {
    pub(super) frames:             &'a [FrameSnap],
    pub(super) own_id:             Option<&'a str>,
+   pub(super) own_elem_id:        Option<raw::ElementId<'a>>,
    pub(super) own_path:           Option<IdPath>,
    pub(super) live_stack:         Option<IdPath>,
    pub(super) outer_depth:        Option<usize>,
@@ -89,12 +90,88 @@ pub(super) unsafe fn apply_div_rules(
          )
       };
       // SAFETY: forwarded caller contract.
-      unsafe { apply_for_div(rules, syms, div, inter, &div_path, ctx.parent_text_color) }
+      unsafe {
+         apply_for_div_with(
+            rules,
+            syms,
+            div,
+            inter,
+            &div_path,
+            ctx.parent_text_color,
+            super::style_font_family_off(),
+            |is_before| hash_instance_path(ctx, syms, is_before),
+         )
+      }
    }))
    .unwrap_or_else(|_| {
       super::trip_element_rules_breaker("element rules panicked during div layout");
       None
    })
+}
+
+/// Hashes the full `(name, number)` element-id path to produce a deterministic
+/// per-instance key for lying-snow `Pile`s and `-phencord-pick` image choices.
+/// Returns `None` when the path has no named or numbered `ElementId`s at all.
+///
+/// # Safety
+/// `ctx.frames`, `ctx.own_path`, and `ctx.live_stack` must point to live GPUI
+/// memory for this call.
+unsafe fn hash_instance_path(ctx: &DivRuleCtx<'_>, syms: &TapSyms, is_before: bool) -> Option<u64> {
+   let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+   let mut any = false;
+   let mut feed = |bytes: &[u8]| {
+      for &b in bytes {
+         h ^= u64::from(b);
+         h = h.wrapping_mul(0x0000_0100_0000_01B3);
+      }
+   };
+   let mut feed_elem = |el: raw::ElementId<'_>| {
+      if el.name.is_empty() && el.number.is_none() {
+         return;
+      }
+      any = true;
+      feed(&[0x01]);
+      feed(el.name.as_bytes());
+      feed(&[0x00]);
+      if let Some(n) = el.number {
+         feed(&[0x02]);
+         feed(&n.to_le_bytes());
+      }
+   };
+
+   if let Some(p) = ctx.own_path {
+      for i in 0..p.len() {
+         // SAFETY: `p` is live for this call and `i < p.len()`.
+         if let Some(el) = unsafe { p.get(i) } {
+            feed_elem(el);
+         }
+      }
+   } else {
+      if let Some(sp) = ctx.live_stack {
+         for i in 0..sp.len() {
+            // SAFETY: `sp` is live for this call and `i < sp.len()`.
+            if let Some(el) = unsafe { sp.get(i) } {
+               feed_elem(el);
+            }
+         }
+      }
+      for f in ctx.frames {
+         if !f.inter.is_null() {
+            // SAFETY: `f.inter` is a live `Interactivity`.
+            if let Some(el) = unsafe { raw::element_id(f.inter.add(syms.element_id_off)) } {
+               feed_elem(el);
+            }
+         }
+      }
+      if let Some(el) = ctx.own_elem_id {
+         feed_elem(el);
+      }
+   }
+   if !any {
+      return None;
+   }
+   feed(&[u8::from(is_before)]);
+   Some(h)
 }
 
 /// Builds the live `PathNode` chain from window root to the `Div` currently
@@ -249,6 +326,7 @@ fn push_wrappers<'a>(
 /// `div` and `inter` must be a live `Div` and its `Interactivity` about to be
 /// laid out on the UI thread, and `syms` verified for the running Discord
 /// binary.
+#[cfg(test)]
 pub(super) unsafe fn apply_for_div(
    rules: &ElementRules,
    syms: &TapSyms,
@@ -267,10 +345,12 @@ pub(super) unsafe fn apply_for_div(
          path,
          parent_text_color,
          super::style_font_family_off(),
+         |_| None,
       )
    }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn apply_for_div_with(
    rules: &ElementRules,
    syms: &TapSyms,
@@ -279,6 +359,7 @@ unsafe fn apply_for_div_with(
    path: &[PathNode<'_>],
    parent_text_color: Option<Color>,
    font_family_off: Option<usize>,
+   instance_key: impl Fn(bool) -> Option<u64>,
 ) -> Option<Color> {
    let matched = rules.match_div(path);
 
@@ -321,7 +402,12 @@ unsafe fn apply_for_div_with(
    }
 
    if let Some(ref before) = matched.before {
-      if let Some(elem) = crate::gpui::build_pseudo_element(before, true) {
+      let key = if before.effect.is_some() || !before.content_pick_paths.is_empty() {
+         instance_key(true)
+      } else {
+         None
+      };
+      if let Some(elem) = crate::gpui::build_pseudo_element(before, true, key) {
          // SAFETY: `div` is a live `Div` not yet laid out; `elem` was built in
          // this frame.
          let _ = unsafe { raw::insert_child(div, 0, elem) };
@@ -329,7 +415,12 @@ unsafe fn apply_for_div_with(
    }
 
    if let Some(ref after) = matched.after {
-      if let Some(elem) = crate::gpui::build_pseudo_element(after, false) {
+      let key = if after.effect.is_some() || !after.content_pick_paths.is_empty() {
+         instance_key(false)
+      } else {
+         None
+      };
+      if let Some(elem) = crate::gpui::build_pseudo_element(after, false, key) {
          // SAFETY: `div` is a live `Div` not yet laid out; `elem` was built in
          // this frame.
          let _ = unsafe { raw::insert_child(div, usize::MAX, elem) };
@@ -1071,6 +1162,7 @@ mod tests {
             &path,
             None,
             Some(FONT_OFF),
+            |_| None,
          );
       }
       assert_eq!(base_style[FONT_OFF], 7);
@@ -1095,5 +1187,51 @@ mod tests {
       // `old_arc` + `hover_ptr` both allocated and freed cleanly.
       assert_eq!(_alloc.stats(), (2, 2, 0, 0));
       TEST_STYLE_TEMPLATE.with_borrow_mut(|slot| *slot = None);
+   }
+
+   #[test]
+   fn instance_path_hash_distinguishes_same_name_guilds_by_number() {
+      let offs = test_style_offsets();
+      let syms = test_syms(offs);
+      let ctx_for = |num: Option<u64>| {
+         DivRuleCtx {
+            frames:             &[],
+            own_id:             Some("guild"),
+            own_elem_id:        Some(raw::ElementId {
+               name:   "guild",
+               number: num,
+            }),
+            own_path:           None,
+            live_stack:         None,
+            outer_depth:        None,
+            own_ordinal:        1,
+            parent_child_count: 1,
+            parent_text_color:  None,
+         }
+      };
+      let k1 = unsafe { hash_instance_path(&ctx_for(Some(1001)), &syms, false) };
+      let k2 = unsafe { hash_instance_path(&ctx_for(Some(1002)), &syms, false) };
+      let k1_again = unsafe { hash_instance_path(&ctx_for(Some(1001)), &syms, false) };
+      let k1_before = unsafe { hash_instance_path(&ctx_for(Some(1001)), &syms, true) };
+      assert!(k1.is_some());
+      assert_eq!(k1, k1_again);
+      assert_ne!(k1, k2, "different guild numbers must have distinct keys");
+      assert_ne!(k1, k1_before, "::before and ::after must not collide");
+
+      let empty_ctx = DivRuleCtx {
+         frames:             &[],
+         own_id:             None,
+         own_elem_id:        None,
+         own_path:           None,
+         live_stack:         None,
+         outer_depth:        None,
+         own_ordinal:        1,
+         parent_child_count: 1,
+         parent_text_color:  None,
+      };
+      assert_eq!(
+         unsafe { hash_instance_path(&empty_ctx, &syms, false) },
+         None
+      );
    }
 }

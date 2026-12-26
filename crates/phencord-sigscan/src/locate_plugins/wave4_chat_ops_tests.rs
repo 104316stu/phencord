@@ -39,6 +39,14 @@ enum Op {
    VtableRef(&'static str),
    TableArg1(&'static str),
    CopyTailA0,
+   OffsetSelf,
+   OffsetArg0,
+   SaveSret,
+   SelfToArg0,
+   CondBranchSkip,
+   RetToSelf,
+   SpToSelf,
+   SpToArg0,
    Pad(usize),
    Ret,
 }
@@ -114,6 +122,18 @@ fn encode_op(
       },
       // str q0, [x19, #0xa0]
       (Arch::Arm64, Op::CopyTailA0) => words(&[0x3D80_2A60]),
+      // add x0, x0, #0x4c0
+      (Arch::Arm64, Op::OffsetSelf) => words(&[0x9113_0000]),
+      // add x0, x0, #0x4e0
+      (Arch::Arm64, Op::OffsetArg0) => words(&[0x9113_8000]),
+      // mov x19, x8
+      (Arch::Arm64, Op::SaveSret) => words(&[0xAA08_03F3]),
+      // mov x0, x0
+      (Arch::Arm64, Op::SelfToArg0 | Op::RetToSelf) => words(&[0xAA00_03E0]),
+      // cbz x0, +8
+      (Arch::Arm64, Op::CondBranchSkip) => words(&[0xB400_0040]),
+      // mov x0, sp (add x0, sp, #0)
+      (Arch::Arm64, Op::SpToSelf | Op::SpToArg0) => words(&[0x9100_03E0]),
       (Arch::Arm64, Op::Pad(n)) => words(&vec![0xD503_201F; n / 4]),
       (Arch::Arm64, Op::Ret) => words(&[0xD65F_03C0]),
 
@@ -136,6 +156,71 @@ fn encode_op(
       },
       // movups xmmword ptr [rax + 0xa0], xmm0
       (Arch::X64, Op::CopyTailA0) => vec![0x0F, 0x11, 0x80, 0xA0, 0x00, 0x00, 0x00],
+      (Arch::X64, Op::OffsetSelf) => {
+         if format == BinaryFormat::Pe {
+            // add rdx, 0x4c0
+            vec![0x48, 0x81, 0xC2, 0xC0, 0x04, 0x00, 0x00]
+         } else {
+            // add rsi, 0x4c0
+            vec![0x48, 0x81, 0xC6, 0xC0, 0x04, 0x00, 0x00]
+         }
+      },
+      (Arch::X64, Op::OffsetArg0) => {
+         if format == BinaryFormat::Pe {
+            // add rcx, 0x4e0
+            vec![0x48, 0x81, 0xC1, 0xE0, 0x04, 0x00, 0x00]
+         } else {
+            // add rdi, 0x4e0
+            vec![0x48, 0x81, 0xC7, 0xE0, 0x04, 0x00, 0x00]
+         }
+      },
+      (Arch::X64, Op::SaveSret) => {
+         if format == BinaryFormat::Pe {
+            // mov rbx, rcx
+            vec![0x48, 0x89, 0xCB]
+         } else {
+            // mov rbx, rdi
+            vec![0x48, 0x89, 0xFB]
+         }
+      },
+      (Arch::X64, Op::SelfToArg0) => {
+         if format == BinaryFormat::Pe {
+            // mov rcx, rdx
+            vec![0x48, 0x89, 0xD1]
+         } else {
+            // mov rdi, rsi
+            vec![0x48, 0x89, 0xF7]
+         }
+      },
+      // je +2 (short conditional branch)
+      (Arch::X64, Op::CondBranchSkip) => vec![0x74, 0x02],
+      (Arch::X64, Op::RetToSelf) => {
+         if format == BinaryFormat::Pe {
+            // mov rdx, rax
+            vec![0x48, 0x89, 0xC2]
+         } else {
+            // mov rsi, rax
+            vec![0x48, 0x89, 0xC6]
+         }
+      },
+      (Arch::X64, Op::SpToSelf) => {
+         if format == BinaryFormat::Pe {
+            // mov rdx, rsp
+            vec![0x48, 0x89, 0xE2]
+         } else {
+            // mov rsi, rsp
+            vec![0x48, 0x89, 0xE6]
+         }
+      },
+      (Arch::X64, Op::SpToArg0) => {
+         if format == BinaryFormat::Pe {
+            // mov rcx, rsp
+            vec![0x48, 0x89, 0xE1]
+         } else {
+            // mov rdi, rsp
+            vec![0x48, 0x89, 0xE7]
+         }
+      },
       (Arch::X64, Op::Pad(n)) => vec![0x90; n],
       (Arch::X64, Op::Ret) => vec![0xC3],
    }
@@ -333,6 +418,7 @@ fn chat_ops_program(
          Op::Pad(0x40),
       ]),
       ("chat_ops_get", vec![
+         Op::OffsetSelf,
          Op::TypeIdRef,
          Op::Call("helper_map_get"),
          Op::CopyTailA0,
@@ -694,5 +780,181 @@ fn locates_chat_pane_view_typeid_dynamically_for_arm64_and_x64() {
       let x_refs = find_code_refs(&x_img, &x_targets);
       let x_sigs = locate_wave3(&x_img, &x_anchors, &x_refs);
       assert_eq!(x_sigs.chat_pane_view_typeid_rva, Some(tid_va));
+   }
+}
+
+fn nested_global_map_program(
+   include_wrapper: bool,
+   dup_wrapper: bool,
+   lookup_offsets_app: bool,
+) -> (Prog, Vec<AnyVtableSpec>, Vec<TableSpec>) {
+   let (mut prog, vts, tables) = chat_ops_program(false, None);
+   // Strip `OffsetSelf` from `chat_ops_get` so it models
+   // `GlobalMap::get_cloned::<ChatPaneOps>(sret, &GlobalMap)`.
+   prog
+      .iter_mut()
+      .find(|(n, _)| *n == "chat_ops_get")
+      .unwrap()
+      .1
+      .retain(|op| !matches!(op, Op::OffsetSelf));
+
+   let mut lookup_ops = Vec::new();
+   if lookup_offsets_app {
+      lookup_ops.push(Op::OffsetArg0);
+   }
+   lookup_ops.push(Op::Call("helper_map_get"));
+   prog.push(("global_map_try_global", lookup_ops));
+   prog.push(("chat_ops_fallback", vec![
+      Op::SpToSelf,
+      Op::Call("chat_ops_get"),
+      Op::Pad(0x20),
+   ]));
+   let wrapper_ops = vec![
+      Op::SaveSret,
+      Op::SelfToArg0,
+      Op::Call("global_map_try_global"),
+      Op::CondBranchSkip,
+      Op::RetToSelf,
+      Op::Call("chat_ops_get"),
+      Op::TailJump("chat_ops_fallback"),
+   ];
+   if include_wrapper {
+      prog.push(("chat_ops_try_global", wrapper_ops.clone()));
+   }
+   if dup_wrapper {
+      prog.push(("chat_ops_try_global_dup", wrapper_ops));
+   }
+   (prog, vts, tables)
+}
+
+#[test]
+fn resolves_nested_global_map_wrapper_across_formats_and_got() {
+   for (format, arch) in targets() {
+      let (prog, vts, tables) = nested_global_map_program(true, false, true);
+      let (sigs, at, _) = scan_fixture(format, arch, &prog, &vts, &tables, &[]);
+      let ctx = format!("{format:?}/{arch:?} direct");
+      assert_eq!(
+         sigs.chat_pane_ops_get_rva,
+         at("chat_ops_try_global"),
+         "{ctx}"
+      );
+      assert_ne!(sigs.chat_pane_ops_get_rva, at("chat_ops_get"), "{ctx}");
+   }
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   {
+      let (prog, vts, tables) = nested_global_map_program(true, false, true);
+      let (sigs, at, _) = scan_fixture(BinaryFormat::Elf, Arch::X64, &prog, &vts, &tables, &[
+         "global_map_try_global",
+         "chat_ops_get",
+         "chat_ops_fallback",
+      ]);
+      assert_eq!(sigs.chat_pane_ops_get_rva, at("chat_ops_try_global"));
+      assert_ne!(sigs.chat_pane_ops_get_rva, at("chat_ops_get"));
+   }
+}
+
+#[test]
+fn fails_closed_when_global_map_getter_has_no_unique_wrapper() {
+   for (format, arch) in targets() {
+      // Only the stack fallback calls `&GlobalMap` getter -> None.
+      let (prog_no_wrap, vts, tables) = nested_global_map_program(false, false, true);
+      let (sigs, ..) = scan_fixture(format, arch, &prog_no_wrap, &vts, &tables, &[]);
+      assert_eq!(
+         sigs.chat_pane_ops_get_rva, None,
+         "{format:?}/{arch:?} fallback-only"
+      );
+
+      // Two valid wrappers -> ambiguous -> None.
+      let (prog_dup, vts, tables) = nested_global_map_program(true, true, true);
+      let (sigs, ..) = scan_fixture(format, arch, &prog_dup, &vts, &tables, &[]);
+      assert_eq!(
+         sigs.chat_pane_ops_get_rva, None,
+         "{format:?}/{arch:?} dup-wrapper"
+      );
+
+      // Wrapper's lookup helper does not index `&App` -> rejected -> None.
+      let (prog_bad_lookup, vts, tables) = nested_global_map_program(true, false, false);
+      let (sigs, ..) = scan_fixture(format, arch, &prog_bad_lookup, &vts, &tables, &[]);
+      assert_eq!(
+         sigs.chat_pane_ops_get_rva, None,
+         "{format:?}/{arch:?} bad-lookup"
+      );
+
+      // `&GlobalMap` getter with zero callers at all -> None.
+      let (mut prog_bare, vts, tables) = chat_ops_program(false, None);
+      prog_bare
+         .iter_mut()
+         .find(|(n, _)| *n == "chat_ops_get")
+         .unwrap()
+         .1
+         .retain(|op| !matches!(op, Op::OffsetSelf));
+      let (sigs, ..) = scan_fixture(format, arch, &prog_bare, &vts, &tables, &[]);
+      assert_eq!(sigs.chat_pane_ops_get_rva, None, "{format:?}/{arch:?} bare");
+
+      // Wrapper traps: missing sret save, sp->arg0, missing cond branch,
+      // sp->self into get_fn, and missing null-branch fallback must all fail
+      // closed.
+      let wrapper_traps: &[(&str, Vec<Op>)] = &[
+         ("no-sret-save", vec![
+            Op::SelfToArg0,
+            Op::Call("global_map_try_global"),
+            Op::CondBranchSkip,
+            Op::RetToSelf,
+            Op::Call("chat_ops_get"),
+            Op::TailJump("chat_ops_fallback"),
+         ]),
+         ("sp-to-arg0", vec![
+            Op::SaveSret,
+            Op::SpToArg0,
+            Op::Call("global_map_try_global"),
+            Op::CondBranchSkip,
+            Op::RetToSelf,
+            Op::Call("chat_ops_get"),
+            Op::TailJump("chat_ops_fallback"),
+         ]),
+         ("no-cond-branch", vec![
+            Op::SaveSret,
+            Op::SelfToArg0,
+            Op::Call("global_map_try_global"),
+            Op::RetToSelf,
+            Op::Call("chat_ops_get"),
+            Op::TailJump("chat_ops_fallback"),
+         ]),
+         ("cond-after-get", vec![
+            Op::SaveSret,
+            Op::SelfToArg0,
+            Op::Call("global_map_try_global"),
+            Op::RetToSelf,
+            Op::Call("chat_ops_get"),
+            Op::CondBranchSkip,
+            Op::TailJump("chat_ops_fallback"),
+         ]),
+         ("sp-to-get", vec![
+            Op::SaveSret,
+            Op::SelfToArg0,
+            Op::Call("global_map_try_global"),
+            Op::CondBranchSkip,
+            Op::SpToSelf,
+            Op::Call("chat_ops_get"),
+            Op::TailJump("chat_ops_fallback"),
+         ]),
+         ("no-null-branch", vec![
+            Op::SaveSret,
+            Op::SelfToArg0,
+            Op::Call("global_map_try_global"),
+            Op::CondBranchSkip,
+            Op::RetToSelf,
+            Op::Call("chat_ops_get"),
+         ]),
+      ];
+      for (label, bad_ops) in wrapper_traps {
+         let (mut prog_t, vts_t, tables_t) = nested_global_map_program(false, false, true);
+         prog_t.push(("bad_wrapper", bad_ops.clone()));
+         let (sigs_t, ..) = scan_fixture(format, arch, &prog_t, &vts_t, &tables_t, &[]);
+         assert_eq!(
+            sigs_t.chat_pane_ops_get_rva, None,
+            "{format:?}/{arch:?} {label}"
+         );
+      }
    }
 }

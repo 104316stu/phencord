@@ -253,17 +253,11 @@ pub fn cleanup_old_installer_backup() {
    }
 }
 
-pub struct SelfUpdateOutcome {
-   pub relaunched: bool,
-   pub message:    String,
-   pub detail:     String,
-}
-
 /// Downloads and SHA-256-verifies the latest Phencord Installer for this
 /// platform, then atomically replaces and relaunches the installer
 /// automatically (including mounting, swapping, unmounting, and relaunching
-/// from `.dmg` on macOS).
-pub fn self_update_installer() -> Result<SelfUpdateOutcome> {
+/// from `.dmg` on macOS). This one has to end then.
+pub fn self_update_installer() -> Result<()> {
    let paths = PhencordPaths::resolve()?;
    paths.ensure_dirs()?;
    let cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
@@ -280,7 +274,7 @@ pub fn self_update_installer() -> Result<SelfUpdateOutcome> {
 
    #[cfg(target_os = "macos")]
    {
-      super::macos_self_update::install_and_relaunch_from_dmg(&paths, &bytes, &rel.version)
+      super::macos_self_update::install_and_relaunch_from_dmg(&paths, &bytes)
    }
 
    #[cfg(target_os = "windows")]
@@ -299,11 +293,7 @@ pub fn self_update_installer() -> Result<SelfUpdateOutcome> {
                   Command::new(&cur_exe)
                      .spawn()
                      .context("Updated installer saved, but failed to launch it")?;
-                  return Ok(SelfUpdateOutcome {
-                     relaunched: true,
-                     message:    format!("Updated installer to v{}.", rel.version),
-                     detail:     cur_exe.display().to_string(),
-                  });
+                  return Ok(());
                }
                // Roll back original exe name if swap failed.
                let _ = fs::rename(&old_path, &cur_exe);
@@ -330,11 +320,7 @@ pub fn self_update_installer() -> Result<SelfUpdateOutcome> {
       Command::new(&clean_fb)
          .spawn()
          .context("Failed to launch updated installer")?;
-      Ok(SelfUpdateOutcome {
-         relaunched: true,
-         message:    format!("Updated installer to v{}.", rel.version),
-         detail:     clean_fb.display().to_string(),
-      })
+      Ok(())
    }
 
    #[cfg(all(unix, not(target_os = "macos")))]
@@ -346,11 +332,7 @@ pub fn self_update_installer() -> Result<SelfUpdateOutcome> {
                Command::new(&cur_exe)
                   .spawn()
                   .context("Updated installer saved, but failed to launch it")?;
-               return Ok(SelfUpdateOutcome {
-                  relaunched: true,
-                  message:    format!("Updated installer to v{}.", rel.version),
-                  detail:     cur_exe.display().to_string(),
-               });
+               return Ok(());
             }
             let _ = fs::remove_file(&tmp_path);
          }
@@ -364,27 +346,30 @@ pub fn self_update_installer() -> Result<SelfUpdateOutcome> {
       Command::new(&fallback)
          .spawn()
          .context("Failed to launch updated installer")?;
-      Ok(SelfUpdateOutcome {
-         relaunched: true,
-         message:    format!("Updated installer to v{}.", rel.version),
-         detail:     fallback.display().to_string(),
-      })
+      Ok(())
    }
 }
 
-pub fn check_updates_summary() -> Result<serde_json::Value> {
+/// The newest release, compared with this installer.
+#[derive(Clone, Debug)]
+pub struct UpdateSummary {
+   pub latest:          String,
+   pub has_update:      bool,
+   pub url:             String,
+   pub can_self_update: bool,
+}
+
+pub fn check_updates_summary() -> Result<UpdateSummary> {
    let paths = PhencordPaths::resolve()?;
    let cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
    let channel = UpdateChannel::parse(&cfg.updates.channel);
    let rel = check_release(&cfg.updates.github_repo, channel)?;
    let has_update =
       is_update_available(CURRENT_VERSION, BUILD_COMMIT, BUILD_CHANNEL, channel, &rel);
-   Ok(serde_json::json!({
-       "current": CURRENT_VERSION,
-       "channel": channel.as_str(),
-       "latest": rel.version,
-       "has_update": has_update,
-       "url": rel.html_url,
-       "can_self_update": can_self_update_release(&rel),
-   }))
+   Ok(UpdateSummary {
+      can_self_update: can_self_update_release(&rel),
+      latest: rel.version,
+      has_update,
+      url: rel.html_url,
+   })
 }

@@ -16,6 +16,29 @@ use serde::de::{
 };
 use serde_json::Value;
 
+/// How the JSON of a message begins that Discord read before the plugin was
+/// switched on.
+pub const READ_BEFORE: &str = r#"{"phencord_read_before":true,"#;
+
+/// Whether Discord read the message that `on_incoming_message_v2` got before
+/// the plugin was switched on. Then it may be on the screen already, and a
+/// changed one comes too late.
+pub fn was_read_before(message_json: &str) -> bool {
+   message_json.starts_with(READ_BEFORE)
+}
+
+/// Adds `note` to the name in a tooltip. Discord cuts a tooltip off after two
+/// short lines, so the note stands in front of a name that may fill the first
+/// one. Bytes are counted because letters outside ASCII tend to be wider.
+pub fn note_on_name(name: &str, note: &str) -> String {
+   const ONE_LINE: usize = 20;
+   if name.len() <= ONE_LINE {
+      format!("{name} ({note})")
+   } else {
+      format!("({note}) {name}")
+   }
+}
+
 /// Extracts a non-empty snowflake ID string from a JSON string or unsigned
 /// integer field.
 pub fn json_id_str(value: Option<&Value>) -> Option<String> {

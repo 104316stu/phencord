@@ -221,7 +221,7 @@ fn build_css(tracked_count: usize) -> String {
 #[phencord_sdk::plugin_v2(
     id = "noProfileThemes",
     name = "NoProfileThemes",
-    description = "Completely removes Nitro profile themes from everyone but yourself",
+    description = "Shows profiles in the normal Discord colors instead of their Nitro ones",
     authors = ["aerosstube"],
     tags = ["Appearance"],
     default_enabled = false,

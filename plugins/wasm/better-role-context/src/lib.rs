@@ -183,7 +183,7 @@ struct StoreRoleJson {
 #[phencord_sdk::plugin_v2(
     id = "betterRoleContext",
     name = "BetterRoleContext",
-    description = "Adds options to copy role ID, copy role color, and view role permissions when right-clicking roles",
+    description = "Adds entries to a role's menu that copy its color and its list of permissions",
     authors = ["aerosstube"],
     tags = ["Roles", "Appearance"],
     default_enabled = false,
@@ -396,7 +396,7 @@ impl PluginV2 for BetterRoleContext {
          },
          DynamicMenuItem {
             item_id:  ITEM_VIEW_PERMS.to_owned(),
-            label:    "View Permissions".to_owned(),
+            label:    "Copy Role Permissions".to_owned(),
             sublabel: None,
             danger:   false,
             disabled: false,

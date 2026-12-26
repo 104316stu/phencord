@@ -104,8 +104,12 @@ impl SpoofFlags {
 }
 
 /// Spoofs a freshly built `UserCapabilities` and records the real message
-/// length limit (`+0x38`, never spoofed). Super Reactions (`+0x4E`) stay real:
-/// the server refuses them without Nitro.
+/// length limit (`+0x38`, never spoofed).
+///
+/// `stream_t1_off` is where this Discord has the first of the two features for
+/// streams. The ones before it moved together with it when the struct grew. The
+/// last two of them stay real. The server refuses Super Reactions without
+/// Nitro, and an app icon could be picked, but Discord would not show it.
 pub(super) fn spoof_user_caps(caps: &mut [u8], flags: SpoofFlags, stream_t1_off: usize) {
    if caps.len() < USER_CAPS_SIZE {
       return;
@@ -118,10 +122,14 @@ pub(super) fn spoof_user_caps(caps: &mut [u8], flags: SpoofFlags, stream_t1_off:
       return;
    }
    if flags.client_themes {
-      caps[0x40] = 1; // has_any_nitro (App Icons + Client Themes)
-      caps[0x4A] = 1; // feature_24 (Custom Themes)
-      caps[0x4B] = 1; // feature_8
-      caps[0x4C] = 1; // feature_10 (Client Themes)
+      caps[0x40] = 1; // has_any_nitro
+      // feature_24 (Custom Themes), feature_8 and feature_10 (Client Themes)
+      for before in 3..=5 {
+         let place = stream_t1_off.checked_sub(before);
+         if let Some(cap) = place.and_then(|place| caps.get_mut(place)) {
+            *cap = 1;
+         }
+      }
    }
    if flags.emoji {
       caps[0x42] = 1; // feature_0 (Animated Emojis)

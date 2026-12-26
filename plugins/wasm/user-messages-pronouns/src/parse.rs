@@ -25,7 +25,6 @@ pub const MAX_PRONOUN_CACHE: usize = 1_024;
 pub const MAX_BATCH_IDS: usize = 50;
 pub const MAX_PENDING_QUEUE: usize = 128;
 pub const MAX_PRONOUN_BYTES: usize = 64;
-pub const MAX_TOOLTIP_BYTES: usize = 256;
 const MAX_PRONOUN_SETS: usize = 4;
 
 /// Returns `true` strictly for Discord snowflakes (`17..=22` ASCII digits,
@@ -61,11 +60,6 @@ pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
       end -= 1;
    }
    s[..end].to_owned()
-}
-
-/// Sanitizes and clamps a tooltip strictly to `<= 256` UTF-8 bytes.
-pub fn clamp_tooltip(raw: &str) -> String {
-   truncate_utf8_bytes(sanitize_text(raw).trim(), MAX_TOOLTIP_BYTES)
 }
 
 /// Formats a pronoun string according to `LOWERCASE` or `CAPITALIZED`.

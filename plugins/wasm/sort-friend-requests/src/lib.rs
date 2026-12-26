@@ -11,18 +11,19 @@ use std::collections::{
    VecDeque,
 };
 
-pub use payload::{
-   MAX_RELATIONSHIPS,
-   format_since_chip,
-   is_valid_snowflake,
-};
 use payload::{
+   MAX_NON_PENDING_RELATIONSHIPS,
    RELATIONSHIP_TYPE_PENDING_INCOMING,
    ReadyPayload,
    RelationshipPayload,
    RelationshipRemovePayload,
    StoreRelationshipPayload,
    extract_request_row_user_id,
+};
+pub use payload::{
+   MAX_RELATIONSHIPS,
+   format_since_chip,
+   is_valid_snowflake,
 };
 use phencord_sdk::{
    Cx,
@@ -40,6 +41,7 @@ use phencord_sdk::{
    StoreSnapshotEntry,
    UiColor,
    UiElement,
+   UiInsert,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
@@ -55,17 +57,34 @@ pub const FRIEND_SORT_ASC: u8 = 1;
 pub const FRIEND_SORT_DESC: u8 = 2;
 pub const REQUEST_ROW_PREFIX: &str = "fsb-request-row-";
 
+/// A row on the Friends page, its number is the person. Friends have the same
+/// one, but no date in the cache.
+pub const FRIEND_ROW: &str = "friend";
+
+/// Where the buttons to accept and ignore stand in it, after the names. How
+/// many elements follow is not the same for every row.
+const BUTTONS_INDEX: u32 = 4;
+
 const MAX_CACHED_RELATIONSHIPS: usize = MAX_RELATIONSHIPS;
 const MAX_QUERIED_MISSING: usize = 512;
 const MAX_IN_FLIGHT_STORE_REQS: usize = 4;
 
 fn request_row_targets() -> Vec<UiTarget> {
-   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-      REQUEST_ROW_PREFIX.to_owned(),
-   ))]
+   vec![
+      UiTarget::Leaf(UiLeafTarget::Id(FRIEND_ROW.to_owned())),
+      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
+         REQUEST_ROW_PREFIX.to_owned(),
+      )),
+   ]
 }
 
 fn node_user_id(node: &UiNodeSnapshot) -> Option<String> {
+   if node.id_name.as_deref() == Some(FRIEND_ROW) {
+      return node
+         .id_number
+         .map(|id| id.to_string())
+         .filter(|id| is_valid_snowflake(id));
+   }
    node
       .id_name
       .as_deref()
@@ -78,25 +97,32 @@ fn node_user_id(node: &UiNodeSnapshot) -> Option<String> {
       })
 }
 
-/// Declarative settings matching the `sortFriendRequests` catalog entry 1-to-1.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Settings)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
 pub struct SortFriendRequestsSettings {
    #[setting(
       key = "showDates",
       label = "Show Dates",
-      description = "Show dates on friend requests",
-      default = false,
+      description = "Show the day each incoming friend request arrived",
+      default = true,
       requires_restart = false
    )]
    pub show_dates: bool,
 }
 
+/// From 2.0.102043 on Discord sorts them itself, the dates are what the plugin
+/// adds.
+impl Default for SortFriendRequestsSettings {
+   fn default() -> Self {
+      Self { show_dates: true }
+   }
+}
+
 /// Sorts incoming friend requests by receipt timestamp and optionally pushes
-/// formatted date chips onto `fsb-request-row-*` rows.
+/// formatted date chips onto their rows.
 #[phencord_sdk::plugin_v2(
     id = "sortFriendRequests",
     name = "SortFriendRequests",
-    description = "Sorts friend requests by date of receipt",
+    description = "Shows when each friend request arrived and keeps the newest on top",
     authors = ["aerosstube"],
     tags = ["Friends", "Organisation"],
     default_enabled = false,
@@ -117,6 +143,8 @@ pub struct SortFriendRequestsPlugin {
    show_dates:         bool,
    since_cache:        HashMap<String, String>,
    since_order:        VecDeque<String>,
+   known_other:        HashSet<String>,
+   known_other_order:  VecDeque<String>,
    queried_missing:    HashSet<String>,
    queried_order:      VecDeque<String>,
    pending_store_reqs: HashMap<u64, String>,
@@ -140,6 +168,7 @@ impl SortFriendRequestsPlugin {
    }
 
    fn cache_since(&mut self, uid: String, chip: String) {
+      self.known_other.remove(&uid);
       self.queried_missing.remove(&uid);
       if !self.since_cache.contains_key(&uid) {
          while self.since_order.len() >= MAX_CACHED_RELATIONSHIPS {
@@ -152,8 +181,23 @@ impl SortFriendRequestsPlugin {
       self.since_cache.insert(uid, chip);
    }
 
+   fn mark_known_other(&mut self, uid: String) {
+      self.since_cache.remove(&uid);
+      if self.known_other.contains(&uid) {
+         return;
+      }
+      while self.known_other_order.len() >= MAX_NON_PENDING_RELATIONSHIPS {
+         if let Some(old) = self.known_other_order.pop_front() {
+            self.known_other.remove(&old);
+         }
+      }
+      self.known_other_order.push_back(uid.clone());
+      self.known_other.insert(uid);
+   }
+
    fn remove_cached(&mut self, uid: &str) {
       self.since_cache.remove(uid);
+      self.known_other.remove(uid);
       self.queried_missing.remove(uid);
    }
 
@@ -184,7 +228,7 @@ impl SortFriendRequestsPlugin {
       };
       if rel.kind != Some(RELATIONSHIP_TYPE_PENDING_INCOMING) {
          let had = self.since_cache.contains_key(&uid);
-         self.remove_cached(&uid);
+         self.mark_known_other(uid);
          return had;
       }
       let Some(chip) = rel.since.as_deref().and_then(format_since_chip) else {
@@ -238,6 +282,8 @@ impl PluginV2 for SortFriendRequestsPlugin {
       self.cancel_pending_store_reqs(cx);
       self.since_cache.clear();
       self.since_order.clear();
+      self.known_other.clear();
+      self.known_other_order.clear();
       self.queried_missing.clear();
       self.queried_order.clear();
       let _ = cx.ui_tap().set_ui_targets(&[]);
@@ -290,10 +336,15 @@ impl PluginV2 for SortFriendRequestsPlugin {
             self.cancel_pending_store_reqs(cx);
             self.since_cache.clear();
             self.since_order.clear();
+            self.known_other.clear();
+            self.known_other_order.clear();
             self.queried_missing.clear();
             self.queried_order.clear();
-            for rel in ready.relationships {
+            for rel in ready.relationships.pending {
                let _ = self.upsert_relationship(rel);
+            }
+            for uid in ready.relationships.other_ids {
+               self.mark_known_other(uid);
             }
             if self.show_dates && !self.since_cache.is_empty() {
                let _ = cx.ui().request_refresh();
@@ -332,25 +383,35 @@ impl PluginV2 for SortFriendRequestsPlugin {
          return Vec::new();
       };
       if let Some(chip) = self.since_cache.get(&uid) {
-         return vec![UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(
-            UiTextSpec {
+         return vec![UiOp::InsertElement(UiInsert {
+            index:   node.child_count.min(BUTTONS_INDEX),
+            element: UiElement::Leaf(UiLeafElement::Text(UiTextSpec {
                text:         chip.clone(),
                color:        Some(UiColor::SemanticToken("text-muted".to_owned())),
                font_size_px: Some(12.0),
                bold:         false,
                tooltip:      Some(format!("Received {chip}")),
-            },
-         )))];
+            })),
+         })];
       }
+      let in_flight = self
+         .pending_store_reqs
+         .values()
+         .any(|pending| pending == &uid);
       if !self.queried_missing.contains(&uid)
+         && !self.known_other.contains(&uid)
+         && !in_flight
          && self.pending_store_reqs.len() < MAX_IN_FLIGHT_STORE_REQS
       {
-         self.mark_queried(&uid);
-         if let Ok(req_id) = cx
+         match cx
             .rest()
             .store_read(&[StoreQuery::Relationship(uid.clone())])
          {
-            self.pending_store_reqs.insert(req_id, uid);
+            Ok(req_id) => {
+               self.pending_store_reqs.insert(req_id, uid);
+            },
+            Err(HostError::LimitExceeded) => {},
+            Err(_) => self.mark_queried(&uid),
          }
       }
       Vec::new()
@@ -368,8 +429,13 @@ impl PluginV2 for SortFriendRequestsPlugin {
       if !self.active {
          return;
       }
-      let Ok(entries) = res else {
-         return;
+      let entries = match res {
+         Ok(entries) => entries,
+         Err(HostError::LimitExceeded) => return,
+         Err(_) => {
+            self.mark_queried(&expected_uid);
+            return;
+         },
       };
       let mut updated = false;
       for entry in entries {
@@ -391,7 +457,9 @@ impl PluginV2 for SortFriendRequestsPlugin {
             updated = true;
          }
       }
-      if updated && self.show_dates {
+      if !updated {
+         self.mark_queried(&expected_uid);
+      } else if self.show_dates {
          let _ = cx.ui().request_refresh();
       }
    }

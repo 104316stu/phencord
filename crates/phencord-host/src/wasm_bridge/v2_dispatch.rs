@@ -80,6 +80,15 @@ fn dispatch_ui_action(plugin_id: &str, ev: &UiActionEvent) {
    }
 }
 
+/// Tells a plugin that its button on a Phencord page was clicked.
+pub(crate) fn press_plugin_button(plugin_id: &str, action_id: &str, target_id: Option<&str>) {
+   dispatch_ui_action(plugin_id, &UiActionEvent {
+      action_id:    action_id.to_owned(),
+      target_id:    target_id.map(str::to_owned),
+      payload_json: None,
+   });
+}
+
 #[cfg(test)]
 pub(super) fn dispatch_ui_action_for_tests(plugin_id: &str, ev: &UiActionEvent) {
    dispatch_ui_action(plugin_id, ev);
@@ -114,8 +123,10 @@ fn dispatch_menu_click(plugin_id: &str, item_id: &str, target: &MenuTarget) {
    if !has_active_grant_v2(GrantV2::ContextMenus) {
       return;
    }
-   with_plugins((), |p| {
-      p.dispatch_menu_click(plugin_id, item_id, target);
+   super::v2_stream_preview::during_menu_click(|| {
+      with_plugins((), |p| {
+         p.dispatch_menu_click(plugin_id, item_id, target);
+      });
    });
 }
 

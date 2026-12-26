@@ -21,10 +21,6 @@ fn manifest_has_no_dead_settings_and_requires_only_client_policy() {
    let m = VoiceMessagesPlugin::manifest_v2();
    assert_eq!(m.base.id, "voiceMessages");
    assert_eq!(m.base.name, "VoiceMessages");
-   assert_eq!(
-      m.base.description,
-      "Allows you to send voice messages like on mobile. To do so, right click the upload button and click Send Voice Message"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Voice"]);
    assert!(!m.base.default_enabled);

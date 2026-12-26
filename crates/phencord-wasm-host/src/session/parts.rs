@@ -6,12 +6,9 @@
 
 #![forbid(unsafe_code)]
 
-use std::{
-   borrow::Cow,
-   sync::{
-      Arc,
-      OnceLock,
-   },
+use std::sync::{
+   Arc,
+   OnceLock,
 };
 
 use phencord_sdk::types::GatewayEvent;
@@ -48,7 +45,6 @@ const READY_FIELDS: &[&str] = &[
    "country_code",
 ];
 /// Where `READY` may bring a new token for the account.
-const TOKEN: &str = "auth_token";
 /// Lists of a server that its `GUILD_CREATE` brings.
 const GUILD_LISTS: &[&str] = &[
    "channels",
@@ -129,12 +125,7 @@ impl LongEvent {
 }
 
 /// `event` the way plugins get it: in one piece if it is short.
-pub(crate) fn parts(mut event: GatewayEvent) -> Vec<GatewayEvent> {
-   if event.name == "READY" {
-      if let Cow::Owned(payload) = without_token(&event.payload_json) {
-         event.payload_json = payload;
-      }
-   }
+pub(crate) fn parts(event: GatewayEvent) -> Vec<GatewayEvent> {
    let split = match event.name.as_str() {
       _ if event.payload_json.len() <= MAX_GATEWAY_LARGE_PAYLOAD_BYTES => None,
       "READY" => Some(split_ready as fn(Object) -> Vec<(&'static str, Object)>),
@@ -171,17 +162,6 @@ pub(crate) fn parts(mut event: GatewayEvent) -> Vec<GatewayEvent> {
          }
       })
       .collect()
-}
-
-/// `ready` without the token of the account, which is nothing for plugins and
-/// not kept.
-pub(super) fn without_token(ready: &str) -> Cow<'_, str> {
-   if !ready.contains(TOKEN) {
-      return Cow::Borrowed(ready);
-   }
-   let mut ready: Object = serde_json::from_str(ready).unwrap_or_default();
-   ready.remove(TOKEN);
-   Cow::Owned(to_json(&ready))
 }
 
 fn to_json(object: &Object) -> String {

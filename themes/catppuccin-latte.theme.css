@@ -1,0 +1,27 @@
+/**
+ * @name Catppuccin Latte
+ * @author Catppuccin
+ * @description The light Catppuccin, for Discord's light mode
+ * @version 1.0.0
+ */
+/* Colors from catppuccin.com, MIT License, Copyright (c) 2021 Catppuccin */
+:root {
+  --background-tertiary: #dce0e8;
+  --background-secondary: #eff1f5;
+  --background-primary: #f7f8fa;
+  --background-floating: #ffffff;
+  --background-modifier-hover: rgba(76, 79, 105, 0.08);
+  --background-modifier-selected: rgba(76, 79, 105, 0.14);
+  --ui-border-color: rgba(76, 79, 105, 0.16);
+
+  --text-1: #33364f;
+  --text-2: #42455e;
+  --text-3: #5e6177;
+  --text-4: #9ca0b0;
+  --interactive-normal: #5c5f77;
+  --interactive-hover: #33364f;
+
+  --accent: #8839ef;
+  --text-link: #0a51f2;
+  --text-brand: #8839ef;
+}

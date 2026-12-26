@@ -110,7 +110,11 @@ impl<P: PluginV2> TestHarnessV2<P> {
          self.plugin.on_setting_changed_v2(&mut cx, &key, &value);
       }
    }
+   /// A plugin hears only the events its manifest asks for, as in Phencord.
    pub fn dispatch_gateway(&mut self, ev: &GatewayEvent) {
+      if !P::manifest_v2().gateway_events.contains(&ev.name) {
+         return;
+      }
       let mut cx = CxV2::new(&mut self.host);
       self.plugin.on_gateway_event_v2(&mut cx, ev);
    }

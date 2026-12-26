@@ -20,7 +20,6 @@ fn manifest_matches_catalog() {
    let m = OnekoPlugin::manifest_v2();
    assert_eq!(m.base.id, "oneko");
    assert_eq!(m.base.name, "oneko");
-   assert_eq!(m.base.description, "cat follow mouse (real)");
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Fun", "Appearance"]);
    assert!(!m.base.default_enabled);

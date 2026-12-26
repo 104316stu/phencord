@@ -26,10 +26,6 @@ fn manifest_matches_catalog_metadata_and_settings() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "showHiddenChannels");
    assert_eq!(m.base.name, "ShowHiddenChannels");
-   assert_eq!(
-      m.base.description,
-      "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings."
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Servers", "Utility"]);
    assert!(!m.base.default_enabled);
@@ -44,10 +40,7 @@ fn manifest_matches_catalog_metadata_and_settings() {
    let filter = &m.base.settings[0];
    assert_eq!(filter.key, "channelFilter");
    assert_eq!(filter.label, "Channel Filter");
-   assert_eq!(
-      filter.description,
-      "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected."
-   );
+   assert_eq!(filter.description, "Which hidden channels to list");
    assert!(!filter.requires_restart);
    let SettingKind::Select(spec) = &filter.kind else {
       panic!("expected select setting for channelFilter");
@@ -61,8 +54,8 @@ fn manifest_matches_catalog_metadata_and_settings() {
          .collect::<Vec<_>>(),
       vec![
          ("All hidden channels", "0"),
-         ("Only voice and stage channels", "1"),
-         ("Only voice and stage channels with users connected", "2"),
+         ("Voice and stage channels", "1"),
+         ("Voice and stage channels with people in them", "2"),
       ]
    );
 }

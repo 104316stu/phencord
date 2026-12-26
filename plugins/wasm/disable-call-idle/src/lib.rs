@@ -15,7 +15,7 @@ use phencord_sdk::{
 #[phencord_sdk::plugin(
     id = "disableCallIdle",
     name = "DisableCallIdle",
-    description = "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.",
+    description = "Keeps you in a quiet call and stops the move to the AFK channel",
     authors = ["aerosstube"],
     tags = ["Voice", "Utility"],
     needs = [VoiceCallIdle],

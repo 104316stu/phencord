@@ -54,6 +54,7 @@ const CHAT_PANE_OPS_REPLY_OFF: u64 = 0x00;
 const CHAT_PANE_OPS_EDIT_OFF: u64 = 0x10;
 const TYPEID_GETTER_MAX_SIZE: u64 = 0x30;
 const GETTER_MIN_SIZE: u64 = 0x40;
+const TRY_GLOBAL_WRAPPER_MAX_SIZE: u64 = 0x80;
 
 /// Rodata `TypeId` constant VAs for `ChatPaneOps`, collected before the shared
 /// single-pass code-reference scan.
@@ -130,7 +131,8 @@ pub(crate) fn populate_wave4_chat_ops(
       })
       .collect();
    if get_fns.len() == 1 {
-      out.chat_pane_ops_get_rva = Some(img.va_to_rva(get_fns[0].0));
+      out.chat_pane_ops_get_rva =
+         resolve_chat_ops_getter(img, get_fns[0]).map(|va| img.va_to_rva(va));
    }
 
    if set_fns.len() == 1 {
@@ -390,4 +392,207 @@ fn is_valid_chat_pane_ops_table(img: &BinaryImage<'_>, table_va: u64) -> bool {
       }
    }
    true
+}
+
+#[inline]
+fn reg_bit(reg: u8) -> u64 {
+   if reg < 32 { 1u64 << reg } else { 0 }
+}
+
+/// First non-`sret` pointer argument register (`&App` or `&GlobalMap`):
+/// `x0` on arm64 (`sret` is `x8`), `rsi`/`rdx` on x64 (`sret` occupies `arg0`).
+#[inline]
+fn self_arg_reg(img: &BinaryImage<'_>) -> u8 {
+   match img.arch {
+      Arch::Arm64 => func_decode::arg0_reg(img),
+      Arch::X64 => func_decode::arg1_reg(img),
+   }
+}
+
+/// Resolves the callable `App::try_global::<ChatPaneOps>(sret, &App)` entry
+/// from the `TypeId`-anchoring `get_fn`.
+///
+/// Legacy builds index `App::globals` directly inside `get_fn` (offsetting or
+/// dereferencing `self_arg_reg` before calling `HashMap::get`). Newer builds
+/// store `ChatPaneOps` in a nested `GlobalMap`, so `get_fn` is
+/// `GlobalMap::get_cloned::<ChatPaneOps>(sret, &GlobalMap)` and must be called
+/// through its unique `App::try_global::<ChatPaneOps>` wrapper; failing closed
+/// to `None` if no unique wrapper exists avoids passing `&App` to `&GlobalMap`.
+fn resolve_chat_ops_getter(img: &BinaryImage<'_>, get_fn: Func) -> Option<u64> {
+   if offsets_or_loads_reg_before_first_call(img, get_fn, self_arg_reg(img)) {
+      return Some(get_fn.0);
+   }
+   let wrappers: Vec<Func> = caller_funcs_through_thunks(img, get_fn.0)
+      .into_iter()
+      .filter(|&caller| is_app_try_global_wrapper(img, caller, get_fn.0))
+      .collect();
+   (wrappers.len() == 1).then(|| wrappers[0].0)
+}
+
+/// Returns `true` when `f` offsets (`imm != 0`) or loads (`offset > 0`) from
+/// `start_reg` (or an alias of it) before its first outgoing call.
+fn offsets_or_loads_reg_before_first_call(img: &BinaryImage<'_>, f: Func, start_reg: u8) -> bool {
+   let mut aliases = reg_bit(start_reg);
+   for s in func_decode::decode_func(img, f.0, f.1) {
+      match s.op {
+         StepOp::AddImm { rd, rn, imm } => {
+            if (aliases & reg_bit(rn)) != 0 {
+               if imm != 0 {
+                  return true;
+               }
+               aliases |= reg_bit(rd);
+            } else {
+               aliases &= !reg_bit(rd);
+            }
+         },
+         StepOp::Load {
+            reg, base, offset, ..
+         } => {
+            if (aliases & reg_bit(base)) != 0 && offset > 0 {
+               return true;
+            }
+            aliases &= !reg_bit(reg);
+         },
+         StepOp::PreIdxLoad { base, .. } => {
+            if (aliases & reg_bit(base)) != 0 {
+               return true;
+            }
+         },
+         StepOp::MovReg { rd, rm } => {
+            if (aliases & reg_bit(rm)) != 0 {
+               aliases |= reg_bit(rd);
+            } else {
+               aliases &= !reg_bit(rd);
+            }
+         },
+         StepOp::Addr { reg, .. } | StepOp::MovImm { reg, .. } => {
+            aliases &= !reg_bit(reg);
+         },
+         StepOp::Call { .. } | StepOp::IndirectBranch | StepOp::Ret => break,
+         _ => {},
+      }
+   }
+   false
+}
+
+/// Verifies that `caller` is the small `App::try_global::<ChatPaneOps>` wrapper
+/// that saves `sret`, passes `&App` to `App::try_global::<GlobalMap>`, checks
+/// the returned pointer for null, forwards it to `get_va`, and takes a distinct
+/// null branch (fallback call/tail-jump or inline zero store).
+fn is_app_try_global_wrapper(img: &BinaryImage<'_>, caller: Func, get_va: u64) -> bool {
+   if size(caller) == 0 || size(caller) > TRY_GLOBAL_WRAPPER_MAX_SIZE {
+      return false;
+   }
+   let steps = func_decode::decode_func(img, caller.0, caller.1);
+   let self_reg = self_arg_reg(img);
+   let arg0 = func_decode::arg0_reg(img);
+   let sret = func_decode::sret_reg(img);
+   let mut self_aliases = reg_bit(self_reg);
+   let mut sret_saved = false;
+   let mut lookup: Option<(usize, u64)> = None;
+
+   for (idx, s) in steps.iter().enumerate() {
+      match s.op {
+         StepOp::MovReg { rd, rm } => {
+            if rm == sret {
+               sret_saved = true;
+            }
+            if (self_aliases & reg_bit(rm)) != 0 {
+               self_aliases |= reg_bit(rd);
+            } else {
+               self_aliases &= !reg_bit(rd);
+            }
+         },
+         StepOp::Store { reg: Some(r), .. } if r == sret => {
+            sret_saved = true;
+         },
+         StepOp::AddImm { rd, .. } => self_aliases &= !reg_bit(rd),
+         StepOp::Load { reg, .. } | StepOp::Addr { reg, .. } | StepOp::MovImm { reg, .. } => {
+            self_aliases &= !reg_bit(reg);
+         },
+         StepOp::Call { target } => {
+            if !sret_saved || (self_aliases & reg_bit(arg0)) == 0 {
+               return false;
+            }
+            let lookup_va = through_outlined(img, target);
+            if lookup_va == get_va || lookup_va == caller.0 {
+               return false;
+            }
+            let Some(fr) = img.find_function(lookup_va) else {
+               return false;
+            };
+            if fr.start != lookup_va
+               || !offsets_or_loads_reg_before_first_call(img, (fr.start, fr.end), arg0)
+            {
+               return false;
+            }
+            lookup = Some((idx, lookup_va));
+            break;
+         },
+         StepOp::Jump { .. } | StepOp::CondBranch { .. } | StepOp::IndirectBranch | StepOp::Ret => {
+            return false;
+         },
+         _ => {},
+      }
+   }
+   let Some((lookup_idx, lookup_va)) = lookup else {
+      return false;
+   };
+
+   // Return register (`x0` on arm64, `rax` on x64) is reg id 0 on both arches.
+   let mut ret_aliases = reg_bit(0);
+   let mut saw_cond = false;
+   let mut called_get_with_ret = false;
+   let mut saw_null_branch = false;
+
+   for s in &steps[lookup_idx + 1..] {
+      match s.op {
+         StepOp::CondBranch { .. } => saw_cond = true,
+         StepOp::MovReg { rd, rm } => {
+            if (ret_aliases & reg_bit(rm)) != 0 {
+               ret_aliases |= reg_bit(rd);
+            } else {
+               ret_aliases &= !reg_bit(rd);
+            }
+         },
+         StepOp::AddImm { rd, .. } => ret_aliases &= !reg_bit(rd),
+         StepOp::Load { reg, .. } | StepOp::Addr { reg, .. } | StepOp::MovImm { reg, .. } => {
+            ret_aliases &= !reg_bit(reg);
+         },
+         StepOp::Call { target } => {
+            let dst = through_outlined(img, target);
+            if dst == get_va {
+               if saw_cond && (ret_aliases & reg_bit(self_reg)) != 0 {
+                  called_get_with_ret = true;
+               } else {
+                  return false;
+               }
+            } else if dst != lookup_va {
+               saw_null_branch = true;
+            }
+         },
+         StepOp::Jump { target } if target < caller.0 || target >= caller.1 => {
+            let dst = through_outlined(img, target);
+            if dst == get_va {
+               if saw_cond && (ret_aliases & reg_bit(self_reg)) != 0 {
+                  called_get_with_ret = true;
+               } else {
+                  return false;
+               }
+            } else if dst != lookup_va {
+               saw_null_branch = true;
+            }
+         },
+         StepOp::Store {
+            base,
+            offset: 0,
+            imm: Some(0),
+            ..
+         } if saw_cond && !func_decode::is_stack_reg(img.arch, base) => {
+            saw_null_branch = true;
+         },
+         _ => {},
+      }
+   }
+   saw_cond && called_get_with_ret && saw_null_branch
 }

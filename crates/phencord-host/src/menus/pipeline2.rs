@@ -183,9 +183,11 @@ pub(super) fn classify_hosted_menu(
    if let Some(target) = super::dm::classify(menu_id) {
       return Some(target);
    }
+   // `vu-menu-` belongs to the people in a voice channel.
    if let Some(uid) = menu_id
       .strip_prefix("user-menu-")
       .or_else(|| menu_id.strip_prefix("member-menu-"))
+      .or_else(|| menu_id.strip_prefix("vu-menu-"))
    {
       let mut t = MenuTarget::new(MenuKind::User);
       t.user_id = uid.parse::<u64>().ok();

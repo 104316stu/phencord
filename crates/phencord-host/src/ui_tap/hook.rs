@@ -68,6 +68,7 @@ use super::{
       FrameSnap,
    },
 };
+use crate::theme_paint::backdrop;
 
 pub(super) static ORIG_DIV_LAYOUT: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_TEXT_MODEL: AtomicUsize = AtomicUsize::new(0);
@@ -298,6 +299,10 @@ unsafe fn before_div_with(
       // SAFETY: as above.
       unsafe { add_old_edits(div, window, syms) };
    }
+   if let Some(id) = id.filter(|_| backdrop::is_shown_in(window as usize)) {
+      // SAFETY: `inter` is the live `Interactivity` of `div`, not yet laid out.
+      unsafe { super::under_panel::cut_list(id.name, inter, syms) };
+   }
    let table = table();
    let has_wasm_ui = crate::wasm_v2_io::has_any_ui_hook();
    let wasm_table = has_wasm_ui.then(wasm_tap::wasm_table).flatten();
@@ -326,7 +331,7 @@ unsafe fn before_div_with(
       slots,
       outer_depth,
       has_anon_frame,
-      up,
+      mut up,
       frame_snaps,
    ) = STACK.with_borrow_mut(|s| {
       let outer = s
@@ -443,6 +448,15 @@ unsafe fn before_div_with(
    } else {
       None
    };
+   if parent_key.is_none() {
+      if let Some(around) = path.map(IdPath::without_last).or(live_stack) {
+         // SAFETY: `around` is live for the layout of `div` and `i < len`.
+         let ids = (0..around.len())
+            .rev()
+            .filter_map(|i| unsafe { around.get(i) });
+         up = frames::keys_from_path(ids.map(|i| (i.name, i.number)));
+      }
+   }
    let stack_len = path
       .map(IdPath::len)
       .or_else(|| live_stack.map(IdPath::len))
@@ -455,6 +469,7 @@ unsafe fn before_div_with(
       let ctx = theme_rules::DivRuleCtx {
          frames: &frame_snaps,
          own_id: id.map(|i| i.name),
+         own_elem_id: id,
          own_path: path,
          live_stack,
          outer_depth,

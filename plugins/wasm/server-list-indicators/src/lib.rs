@@ -37,7 +37,7 @@ use phencord_sdk::{
    UiBoxSpec,
    UiColor,
    UiElement,
-   UiIconSpec,
+   UiInsert,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
@@ -49,7 +49,13 @@ use phencord_sdk::{
 };
 
 const FRIEND_RELATIONSHIP_TYPE: u64 = 1;
-const RAIL_ANCHOR_ID: &str = "rail-home";
+/// The column with Home and the servers. In Home itself the counts push its
+/// icon out of the window.
+const RAIL_ID: &str = "rail";
+const RAIL_WIDTH_PX: f32 = 72.0;
+const TEXT_PX: f32 = 10.0;
+/// Width of an average letter of Discord's font, in font sizes.
+const LETTER_WIDTH: f32 = 0.46;
 const BADGE_ID: &str = "server-list-indicators";
 const PANEL_ID: &str = "server-list-indicators";
 const COLOR_ONLINE_GREEN: u32 = 0x23A5_5AFF;
@@ -60,12 +66,12 @@ pub struct ServerListIndicatorsSettings {
    #[setting(
         key = "mode",
         label = "Mode",
-        description = "Mode",
+        description = "Number to show above the server list, friends who are online, your servers or both",
         default = "2",
         options = [
-            ("Only online friend count", "2"),
-            ("Only server count", "1"),
-            ("Both server and online friend counts", "3"),
+            ("Friends online", "2"),
+            ("Your servers", "1"),
+            ("Both numbers", "3"),
         ],
         requires_restart = false
     )]
@@ -98,15 +104,11 @@ impl IndicatorMode {
 }
 
 fn rail_targets() -> Vec<UiTarget> {
-   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-      RAIL_ANCHOR_ID.to_owned(),
-   ))]
+   vec![UiTarget::Leaf(UiLeafTarget::Id(RAIL_ID.to_owned()))]
 }
 
-fn is_rail_anchor(node: &UiNodeSnapshot) -> bool {
-   node.matched_target_idx == 0
-      && (node.id_name.as_deref() == Some(RAIL_ANCHOR_ID)
-         || node.automation_id.as_deref() == Some(RAIL_ANCHOR_ID))
+fn is_rail(node: &UiNodeSnapshot) -> bool {
+   node.matched_target_idx == 0 && node.id_name.as_deref() == Some(RAIL_ID)
 }
 
 fn format_summary(mode: IndicatorMode, online_friends: usize, servers: usize) -> String {
@@ -117,53 +119,41 @@ fn format_summary(mode: IndicatorMode, online_friends: usize, servers: usize) ->
    }
 }
 
-fn build_indicator_element(
-   mode: IndicatorMode,
-   online_friends: usize,
-   servers: usize,
-) -> UiElement {
-   let mut children = Vec::with_capacity(4);
+/// A line in the middle of the rail. Nothing can be centred there, so an empty
+/// text and the gap behind it take up the space on the left.
+fn line(text: String, color: u32) -> UiElement {
+   let width = text.chars().count() as f32 * LETTER_WIDTH * TEXT_PX;
+   let word = |text: String| {
+      UiLeafElement::Text(UiTextSpec {
+         text,
+         color: Some(UiColor::Rgba(color)),
+         font_size_px: Some(TEXT_PX),
+         bold: true,
+         tooltip: None,
+      })
+   };
+   UiElement::Row(UiBoxSpec {
+      gap_px:     Some(((RAIL_WIDTH_PX - width) / 2.0).max(0.0)),
+      padding_px: None,
+      children:   vec![word(String::new()), word(text)],
+   })
+}
+
+fn build_lines(mode: IndicatorMode, online_friends: usize, servers: usize) -> Vec<UiElement> {
+   let mut lines = Vec::with_capacity(2);
    if mode.show_friends() {
-      children.push(UiLeafElement::Icon(UiIconSpec {
-         icon_name: "User".to_owned(),
-         size_px:   Some(12.0),
-         color:     Some(UiColor::Rgba(COLOR_ONLINE_GREEN)),
-         tooltip:   Some(format!("{online_friends} online friends")),
-      }));
-      children.push(UiLeafElement::Text(UiTextSpec {
-         text:         format!("{online_friends} Online"),
-         color:        Some(UiColor::Rgba(COLOR_ONLINE_GREEN)),
-         font_size_px: Some(10.0),
-         bold:         true,
-         tooltip:      Some(format!("{online_friends} online friends")),
-      }));
+      lines.push(line(format!("{online_friends} Online"), COLOR_ONLINE_GREEN));
    }
    if mode.show_servers() {
-      children.push(UiLeafElement::Icon(UiIconSpec {
-         icon_name: "GlobeEarth".to_owned(),
-         size_px:   Some(12.0),
-         color:     Some(UiColor::Rgba(COLOR_MUTED)),
-         tooltip:   Some(format!("{servers} servers")),
-      }));
-      children.push(UiLeafElement::Text(UiTextSpec {
-         text:         format!("{servers} Servers"),
-         color:        Some(UiColor::Rgba(COLOR_MUTED)),
-         font_size_px: Some(10.0),
-         bold:         true,
-         tooltip:      Some(format!("{servers} servers")),
-      }));
+      lines.push(line(format!("{servers} Servers"), COLOR_MUTED));
    }
-   UiElement::Column(UiBoxSpec {
-      gap_px: Some(2.0),
-      padding_px: Some(2.0),
-      children,
-   })
+   lines
 }
 
 #[phencord_sdk::plugin_v2(
     id = "serverListIndicators",
     name = "ServerListIndicators",
-    description = "Add online friend count or server count in the server list",
+    description = "Shows how many friends are online, how many servers you have, or both",
     authors = ["aerosstube"],
     tags = ["Servers", "Appearance"],
     default_enabled = false,
@@ -471,12 +461,18 @@ impl PluginV2 for ServerListIndicators {
    }
 
    fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.enabled || !is_rail_anchor(node) {
+      if !self.enabled || !is_rail(node) {
          return Vec::new();
       }
       let mode = IndicatorMode::from_setting(&cx.settings().mode);
-      let element = build_indicator_element(mode, self.online_friend_count(), self.guilds.len());
-      vec![UiOp::PushElement(element)]
+      (0..)
+         .zip(build_lines(
+            mode,
+            self.online_friend_count(),
+            self.guilds.len(),
+         ))
+         .map(|(index, element)| UiOp::InsertElement(UiInsert { index, element }))
+         .collect()
    }
 }
 

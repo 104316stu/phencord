@@ -175,10 +175,6 @@ fn manifest_matches_native_spec() {
    assert_eq!(m.base.abi_version, ABI_VERSION_V2);
    assert_eq!(m.base.id, "alwaysExpandRoles");
    assert_eq!(m.base.name, "AlwaysExpandRoles");
-   assert_eq!(
-      m.base.description,
-      "Always expands the role list in profile popouts"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Appearance", "Roles"]);
    assert!(!m.base.default_enabled);

@@ -17,6 +17,7 @@ pub(crate) const MESSAGE_HEADER_PREFIX: &str = "message-header-";
 pub(crate) const MESSAGE_AUTHOR: &str = "author";
 pub(crate) const MESSAGE_AUTHOR_PREFIX: &str = "message-author-";
 pub(crate) const MESSAGE_CONTENT_PREFIX: &str = "message-content-";
+pub(crate) const MESSAGE_NAME_PREFIX: &str = "chat-messages-";
 pub(crate) const MESSAGE_TIME_PREFIX: &str = "message-time-";
 pub(crate) const USERNAME_BADGES: &str = "username-badges";
 pub(crate) const USERNAME_BADGES_PREFIX: &str = "username-badges-";
@@ -30,6 +31,14 @@ pub(crate) const REPLY_NAME_PREFIX: &str = "reply-name-";
 pub(crate) const EDITED_PREFIX: &str = "edited-";
 pub(crate) const REPLY_EDITED_PREFIX: &str = "reply-edited-";
 pub(crate) const CHAT_ROW_PREFIX: &str = "chat-row-";
+
+/// Whether `name` is the id of a mention, a link or another part of a text in
+/// the chat that stands in the line, `chat-row-<message>.2.0.0.0.r1`.
+pub(crate) fn is_word(name: &str) -> bool {
+   let place = name.strip_prefix(CHAT_ROW_PREFIX);
+   let run = place.and_then(|place| place.rsplit_once(".r"));
+   run.is_some_and(|(_, run)| !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()))
+}
 
 // Verified `2.0.101686` member list anchors.
 pub(crate) const MEMBER_ROW_HOST_PREFIX: &str = "member-row-host-";

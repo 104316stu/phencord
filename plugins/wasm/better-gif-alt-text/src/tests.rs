@@ -2,8 +2,12 @@
 
 use phencord_sdk::{
    Grant,
+   GrantV2,
+   TextContext,
+   UiTextOp,
+   UiTextSnapshot,
    Verdict,
-   testing::TestHarness,
+   testing::TestHarnessV2,
 };
 use serde_json::{
    Value,
@@ -14,13 +18,11 @@ use super::*;
 
 #[test]
 fn manifest_matches_native_spec() {
-   let manifest = BetterGifAltText::manifest();
+   let v2 = BetterGifAltText::manifest_v2();
+   assert_eq!(v2.needs_v2, vec![GrantV2::UiTapText]);
+   let manifest = v2.base;
    assert_eq!(manifest.id, "betterGifAltText");
    assert_eq!(manifest.name, "BetterGifAltText");
-   assert_eq!(
-      manifest.description,
-      "Change GIF alt text from simply being 'GIF' to containing the gif tags / filename"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec![
       "Media",
@@ -35,7 +37,7 @@ fn manifest_matches_native_spec() {
 
 #[test]
 fn better_gif_alt_text_populates_readable_descriptions() {
-   let mut harness = TestHarness::<BetterGifAltText>::new();
+   let mut harness = TestHarnessV2::<BetterGifAltText>::new();
    harness.enable().expect("enable");
 
    let payload = json!({
@@ -118,7 +120,7 @@ fn better_gif_alt_text_handles_multibyte_utf8_filenames_without_panicking() {
       Some("GIF - 🎉 party".to_owned())
    );
 
-   let mut harness = TestHarness::<BetterGifAltText>::new();
+   let mut harness = TestHarnessV2::<BetterGifAltText>::new();
    harness.enable().expect("enable");
    let payload = json!({
        "id": "1002",
@@ -156,4 +158,206 @@ fn prefilter_skips_plain_messages_with_empty_arrays_and_keeps_escaped_urls() {
    assert!(may_contain_gif(
       r#"{"id":"4","attachments":[{"url":"https://klipy.com\/clip\/cheer"}]}"#
    ));
+}
+
+/// The line below a GIF, as Discord names it since 2.0.102043.
+fn line(h: &mut TestHarnessV2<BetterGifAltText>, text: &str, row: &str) -> Option<String> {
+   let ops = h.dispatch_ui_text(&UiTextSnapshot {
+      matched_scope_idx: 0,
+      text:              text.to_owned(),
+      context:           TextContext::Unknown,
+      has_plain_color:   true,
+      id_path:           vec!["{}/reveal".to_owned(), "el".to_owned(), row.to_owned()],
+      ancestor_divs:     9,
+      runs:              Vec::new(),
+   });
+   match ops.as_slice() {
+      [] => None,
+      [UiTextOp::SetText(text)] => Some(text.clone()),
+      other => panic!("expected one SetText, got {other:?}"),
+   }
+}
+
+fn gifs(id: &str, links: &[&str]) -> String {
+   let embeds: Vec<Value> = links
+      .iter()
+      .map(|url| json!({ "type": "gifv", "url": url, "video": { "url": "https://media.tenor.com/a/123456789.mp4" } }))
+      .collect();
+   json!({ "id": id, "embeds": embeds }).to_string()
+}
+
+const CAT: &str = "https://tenor.com/view/cat-sleeping-tired-gif-123456";
+const FOX: &str = "https://giphy.com/gifs/fox-jumping-snow-abc123XYZ";
+
+#[test]
+fn writes_the_description_below_a_gif() {
+   let mut h = TestHarnessV2::<BetterGifAltText>::new();
+   h.enable().expect("enable");
+   h.dispatch_incoming(&gifs("1001", &[CAT]));
+   let cat = Some("GIF - cat sleeping tired".to_owned());
+   assert_eq!(line(&mut h, "GIF", "chat-row-1001.2.0.0.1"), cat);
+   assert_eq!(line(&mut h, "GIF", "chat-row-1001.2.0.0.1"), cat);
+   // Another message, another text of this one, and the text of the message.
+   assert_eq!(line(&mut h, "GIF", "chat-row-1002.2.0.0.1"), None);
+   assert_eq!(line(&mut h, "Tenor", "chat-row-1001.2.0.0.1"), None);
+   assert_eq!(line(&mut h, "GIF", "message-content-1001"), None);
+
+   // The preview was removed.
+   h.dispatch_incoming(&json!({ "id": "1001", "content": "gif", "embeds": [] }).to_string());
+   assert_eq!(line(&mut h, "GIF", "chat-row-1001.2.0.0.1"), None);
+
+   h.dispatch_incoming(&gifs("1001", &[CAT]));
+   h.disable();
+   assert_eq!(line(&mut h, "GIF", "chat-row-1001.2.0.0.1"), None);
+}
+
+#[test]
+fn tells_the_gifs_of_one_message_apart() {
+   let mut h = TestHarnessV2::<BetterGifAltText>::new();
+   h.enable().expect("enable");
+   h.dispatch_incoming(&gifs("1001", &[
+      CAT,
+      "https://tenor.com/view/987654321",
+      FOX,
+   ]));
+   let said: Vec<_> = ["2", "9", "10"]
+      .map(|part| line(&mut h, "GIF", &format!("chat-row-1001.{part}.0.0.1")))
+      .into();
+   assert_eq!(said, [
+      Some("GIF - cat sleeping tired".to_owned()),
+      None,
+      Some("GIF - fox jumping snow".to_owned()),
+   ]);
+   // A line too many leaves the rest as they are.
+   assert_eq!(line(&mut h, "GIF", "chat-row-1001.1.0.0.1"), None);
+   let first = line(&mut h, "GIF", "chat-row-1001.2.0.0.1");
+   assert_eq!(first.as_deref(), Some("GIF - cat sleeping tired"));
+
+   // The lower one is drawn first.
+   h.dispatch_incoming(&gifs("1002", &[CAT, FOX]));
+   line(&mut h, "GIF", "chat-row-1002.3.0.0.1");
+   let first = line(&mut h, "GIF", "chat-row-1002.2.0.0.1");
+   assert_eq!(first.as_deref(), Some("GIF - cat sleeping tired"));
+   let second = line(&mut h, "GIF", "chat-row-1002.3.0.0.1");
+   assert_eq!(second.as_deref(), Some("GIF - fox jumping snow"));
+}
+
+/// Discord shows a link to a file as a picture, without "GIF" below it.
+#[test]
+fn a_gif_file_behind_a_link_takes_no_line() {
+   let mut h = TestHarnessV2::<BetterGifAltText>::new();
+   h.enable().expect("enable");
+   let mut msg: Value = serde_json::from_str(&gifs("1001", &[CAT])).unwrap();
+   let picture = json!({ "type": "image", "url": "https://example.com/a-red-fox.gif" });
+   msg["embeds"].as_array_mut().unwrap().insert(0, picture);
+   h.dispatch_incoming(&msg.to_string());
+   let only = line(&mut h, "GIF", "chat-row-1001.3.0.0.1");
+   assert_eq!(only.as_deref(), Some("GIF - cat sleeping tired"));
+}
+
+#[test]
+fn forgets_old_messages() {
+   let mut h = TestHarnessV2::<BetterGifAltText>::new();
+   h.enable().expect("enable");
+   for id in 0..=captions::MAX_MESSAGES {
+      h.dispatch_incoming(&gifs(&(id + 1).to_string(), &[CAT]));
+   }
+   assert_eq!(line(&mut h, "GIF", "chat-row-1.2.0.0.1"), None);
+   assert!(line(&mut h, "GIF", "chat-row-2.2.0.0.1").is_some());
+}
+
+#[test]
+fn editing_out_all_gifs_without_mentioning_gif_clears_cached_captions() {
+   let mut h = TestHarnessV2::<BetterGifAltText>::new();
+   h.enable().expect("enable");
+   h.dispatch_incoming(&gifs("1001", &[CAT]));
+   let cat = Some("GIF - cat sleeping tired".to_owned());
+   assert_eq!(line(&mut h, "GIF", "chat-row-1001.2.0.0.1"), cat);
+
+   // Partial update without embeds keeps the cached caption.
+   h.dispatch_incoming(&json!({ "id": "1001", "pinned": true }).to_string());
+   assert_eq!(line(&mut h, "GIF", "chat-row-1001.2.0.0.1"), cat);
+   // Null embeds also keeps the cached caption.
+   h.dispatch_incoming(&json!({ "id": "1001", "embeds": null }).to_string());
+   assert_eq!(line(&mut h, "GIF", "chat-row-1001.2.0.0.1"), cat);
+
+   // Plain text edit with empty embeds and no "gif" keyword clears it.
+   h.dispatch_incoming(&json!({ "id": "1001", "content": "never mind", "embeds": [] }).to_string());
+   assert_eq!(line(&mut h, "GIF", "chat-row-1001.2.0.0.1"), None);
+}
+
+fn line_path(h: &mut TestHarnessV2<BetterGifAltText>, text: &str, path: &[&str]) -> Option<String> {
+   let ops = h.dispatch_ui_text(&UiTextSnapshot {
+      matched_scope_idx: 0,
+      text:              text.to_owned(),
+      context:           TextContext::Unknown,
+      has_plain_color:   true,
+      id_path:           path.iter().map(|&s| s.to_owned()).collect(),
+      ancestor_divs:     9,
+      runs:              Vec::new(),
+   });
+   match ops.as_slice() {
+      [] => None,
+      [UiTextOp::SetText(text)] => Some(text.clone()),
+      other => panic!("expected one SetText, got {other:?}"),
+   }
+}
+
+#[test]
+fn writes_the_description_below_a_gif_without_chat_row_id() {
+   let mut h = TestHarnessV2::<BetterGifAltText>::new();
+   h.enable().expect("enable");
+   h.dispatch_incoming(&gifs("1001", &[CAT]));
+   let cat = Some("GIF - cat sleeping tired".to_owned());
+
+   // Normal mode without screen reader emits `msg-<id>` and `{}/reveal` without
+   // `chat-row-<id>.<place>`.
+   let normal = ["chat-rows", "msg", "msg-1001", "{}/reveal", "el", "el"];
+   assert_eq!(line_path(&mut h, "GIF", &normal), cat);
+   // Also works if `chat-messages-<ch>-<id>` is present without `chat-row-`.
+   let with_auto = [
+      "chat-rows",
+      "msg",
+      "chat-messages-13-1001",
+      "{}/reveal",
+      "el",
+   ];
+   assert_eq!(line_path(&mut h, "GIF", &with_auto), cat);
+
+   // Never rewrites message text bodies, author/time nodes, or nodes outside
+   // `{}/reveal`.
+   assert_eq!(
+      line_path(&mut h, "GIF", &[
+         "msg",
+         "msg-1001",
+         "{}/reveal",
+         "message-content-1001",
+         "el"
+      ]),
+      None
+   );
+   assert_eq!(
+      line_path(&mut h, "GIF", &[
+         "msg",
+         "msg-1001",
+         "{}/reveal",
+         "one-text",
+         "el"
+      ]),
+      None
+   );
+   assert_eq!(line_path(&mut h, "GIF", &["msg", "msg-1001", "el"]), None);
+   assert_eq!(line_path(&mut h, "Tenor", &normal), None);
+
+   // Distinct multi-GIF messages without `chat-row-` stay untouched rather than
+   // assigning the wrong caption, while `chat-row-` still handles them.
+   h.dispatch_incoming(&gifs("1002", &[CAT, FOX]));
+   assert_eq!(
+      line_path(&mut h, "GIF", &["msg", "msg-1002", "{}/reveal", "el"]),
+      None
+   );
+   assert_eq!(
+      line(&mut h, "GIF", "chat-row-1002.2.0.0.1"),
+      Some("GIF - cat sleeping tired".to_owned())
+   );
 }

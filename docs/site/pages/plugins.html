@@ -1,0 +1,32 @@
+title: {{counted}} Vencord-style plugins for Discord Phoenix - Phencord
+description: FakeNitro, ShowHiddenChannels, MessageLogger, WhoReacted and more for Discord Phoenix. What each plugin does and whether it works on Windows, Mac and Linux.
+sources: docs/PLUGINS.md docs/site/pages/plugins.html
+
+<section class="part first">
+<h1>{{counted}} plugins for Discord Phoenix</h1>
+<p class="lead">They have the names you know from Vencord, and some do less than the original. This list says what each one does here. FakeNitro and NoTrack are on by default. All the others stay off until you turn them on in Discord under <b>User Settings > Phencord Settings > Plugins</b>.</p>
+<form class="filter">
+<label class="find"><span>Find a plugin</span><input type="search" autocomplete="off" spellcheck="false" placeholder="FakeNitro, spoilers, volume"></label>
+<fieldset><legend>Works on</legend>
+<label><input type="radio" name="system" value="" checked>Any system</label>
+{{system-choices}}
+</fieldset>
+<output>All {{counted}} work on at least one system, fully or partly.</output>
+</form>
+<nav class="groups" aria-label="Groups of plugins">{{groups}}</nav>
+</section>
+
+<section class="part list">
+{{legend}}
+{{plugin-list}}
+</section>
+
+<section class="part">
+<div class="sheet">
+<h2>How this list was made</h2>
+<div class="notes">
+<p>It was written from the code of each plugin and checked against Discord {{phoenix-version}}. On Windows we also tried all of them in Discord, except some that only make sounds, need a real call or work in other programs, and on a Mac with Apple Silicon we tried most of them too. Nobody has tried every plugin on every system, and on an Intel Mac nobody has tried any yet. If one behaves differently for you, please <a href="{{github}}/issues/new/choose">report it</a>.</p>
+<p>Windows and Linux here mean standard 64-bit PCs. On Windows on ARM and Linux on ARM, Phencord has no settings pages yet, so plugins cannot be turned on there. You can also <a href="/manual/#write-a-plugin">write your own plugin</a>.</p>
+</div>
+</div>
+</section>

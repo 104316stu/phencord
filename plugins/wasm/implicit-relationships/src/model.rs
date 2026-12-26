@@ -9,8 +9,6 @@ use std::collections::{
    VecDeque,
 };
 
-use serde::Serialize;
-
 #[path = "model_view.rs"] mod view;
 pub use view::extract_user_id_from_node;
 
@@ -30,10 +28,9 @@ pub const MAX_TRACKED_USERS: usize = 1024;
 pub const MAX_RELATIONSHIPS: usize = 2048;
 pub const MAX_DM_CHANNELS: usize = 512;
 pub const MAX_SHARED_GUILDS_PER_USER: usize = 64;
-pub const MAX_PANEL_CONTACTS: usize = 25;
 const MAX_COUNTER: u32 = 10_000;
-const MAX_PANEL_JSON_BYTES: usize = 32 * 1024;
-const MAX_REPORT_BYTES: usize = 2_048;
+/// What fits into the two lines of a toast with the count of the others.
+const MAX_REPORT_CHARS: usize = 50;
 
 const WEIGHT_DM_CHANNEL: u32 = 50;
 const WEIGHT_GROUP_DM: u32 = 20;
@@ -71,39 +68,25 @@ impl AffinitySignals {
          .saturating_add(self.mentions.saturating_mul(WEIGHT_MENTION))
    }
 
-   fn summary_label(&self) -> String {
-      let mut parts = Vec::with_capacity(4);
-      if self.dm_channels > 0 {
-         parts.push(format!("{} DM", self.dm_channels));
-      }
-      if self.group_dms > 0 {
-         parts.push(format!("{} group", self.group_dms));
-      }
-      if !self.shared_guilds.is_empty() {
-         parts.push(format!("{} guild", self.shared_guilds.len()));
-      }
-      let msgs = self.dm_messages.saturating_add(self.guild_messages);
-      if msgs > 0 {
-         parts.push(format!("{msgs} msg"));
-      }
-      if self.mentions > 0 {
-         parts.push(format!("{} mention", self.mentions));
-      }
-      parts.join(", ")
+   /// Whether there is more to it than a server both are in.
+   fn in_touch(&self) -> bool {
+      [
+         self.dm_channels,
+         self.group_dms,
+         self.dm_messages,
+         self.guild_messages,
+         self.mentions,
+      ]
+      .iter()
+      .any(|&count| count > 0)
    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImplicitContact {
-   pub user_id:       String,
-   pub display_name:  String,
-   pub score:         u32,
-   pub shared_guilds: usize,
-   pub dm_channels:   u32,
-   pub group_dms:     u32,
-   pub messages:      u32,
-   pub mentions:      u32,
-   pub breakdown:     String,
+   pub user_id:      String,
+   pub display_name: String,
+   pub score:        u32,
 }
 
 #[derive(Debug, Default)]
@@ -150,9 +133,8 @@ impl AffinityTracker {
       if self.is_excluded(user_id) {
          return None;
       }
-      let s = self.signals.get(user_id)?;
-      let score = s.score();
-      (score > 0).then_some(score)
+      let signals = self.signals.get(user_id)?;
+      signals.in_touch().then(|| signals.score())
    }
 
    fn is_excluded(&self, user_id: &str) -> bool {
@@ -170,18 +152,78 @@ impl AffinityTracker {
       if u.bot == Some(true) {
          return None;
       }
-      if let Some(name) = user_display_name(u) {
-         if !self.user_names.contains_key(id) {
-            while self.name_order.len() >= MAX_TRACKED_USERS {
-               if let Some(oldest) = self.name_order.pop_front() {
-                  self.user_names.remove(&oldest);
-               }
-            }
-            self.name_order.push_back(id.to_owned());
+      if !self.is_excluded(id) || self.signals.contains_key(id) {
+         if let Some(name) = user_display_name(u) {
+            self.store_user_name(id, name);
          }
-         self.user_names.insert(id.to_owned(), name);
       }
       Some(id.to_owned())
+   }
+
+   fn store_user_name(&mut self, id: &str, name: String) {
+      if !self.user_names.contains_key(id) {
+         while self.name_order.len() >= MAX_TRACKED_USERS {
+            self.evict_one_user_name();
+         }
+         self.name_order.push_back(id.to_owned());
+      }
+      self.user_names.insert(id.to_owned(), name);
+   }
+
+   fn remove_user_name(&mut self, id: &str) {
+      if self.user_names.remove(id).is_some() {
+         if let Some(pos) = self.name_order.iter().position(|existing| existing == id) {
+            self.name_order.remove(pos);
+         }
+      }
+   }
+
+   fn lowest_priority_pos(&self, order: &VecDeque<String>) -> Option<usize> {
+      let mut best_pos = None;
+      let mut best_key = (true, true, u32::MAX);
+      for (pos, uid) in order.iter().enumerate() {
+         let key = self.signal_priority(uid);
+         if best_pos.is_none() || key < best_key {
+            best_pos = Some(pos);
+            best_key = key;
+         }
+      }
+      best_pos
+   }
+
+   fn evict_one_user_name(&mut self) {
+      let pos = self
+         .name_order
+         .iter()
+         .position(|uid| !self.signals.contains_key(uid))
+         .or_else(|| self.lowest_priority_pos(&self.name_order));
+      if let Some(idx) = pos {
+         if let Some(oldest) = self.name_order.remove(idx) {
+            self.user_names.remove(&oldest);
+         }
+      }
+   }
+
+   fn signal_priority(&self, uid: &str) -> (bool, bool, u32) {
+      match self.signals.get(uid) {
+         Some(sig) => {
+            (
+               !self.is_excluded(uid) && sig.in_touch(),
+               sig.dm_channels > 0 || sig.group_dms > 0 || sig.dm_messages > 0,
+               sig.score(),
+            )
+         },
+         None => (false, false, 0),
+      }
+   }
+
+   fn evict_one_signal(&mut self) {
+      if let Some(pos) = self.lowest_priority_pos(&self.signal_order) {
+         if let Some(victim) = self.signal_order.remove(pos) {
+            self.signals.remove(&victim);
+            self.remove_user_name(&victim);
+         }
+      }
    }
 
    fn set_relationship(&mut self, id: String, kind: u8) {
@@ -209,10 +251,11 @@ impl AffinityTracker {
          return None;
       }
       if !self.signals.contains_key(user_id) {
+         if self.is_excluded(user_id) {
+            return None;
+         }
          while self.signal_order.len() >= MAX_TRACKED_USERS {
-            if let Some(oldest) = self.signal_order.pop_front() {
-               self.signals.remove(&oldest);
-            }
+            self.evict_one_signal();
          }
          self.signal_order.push_back(user_id.to_owned());
       }
@@ -228,11 +271,11 @@ impl AffinityTracker {
          .or(host_self_id);
       self.set_self_user_id(self_id);
 
-      for u in &ready.users {
-         let _ = self.remember_user(u);
-      }
       for rel in &ready.relationships {
          self.apply_relationship_add(rel);
+      }
+      for u in &ready.users {
+         let _ = self.remember_user(u);
       }
       for ch in &ready.private_channels {
          self.apply_channel_create(ch);
@@ -242,50 +285,46 @@ impl AffinityTracker {
       }
    }
 
-   pub(crate) fn apply_relationship_add(&mut self, rel: &RelationshipPayload) -> bool {
+   pub(crate) fn apply_relationship_add(&mut self, rel: &RelationshipPayload) {
+      let Some(id) = rel
+         .user_id
+         .as_deref()
+         .or(rel.id.as_deref())
+         .filter(|s| is_valid_snowflake(s))
+      else {
+         return;
+      };
+      let Some(kind) = rel.kind else {
+         return;
+      };
+      self.set_relationship(id.to_owned(), kind);
       if let Some(ref u) = rel.user {
          let _ = self.remember_user(u);
       }
-      let Some(id) = rel
-         .user_id
-         .as_deref()
-         .or(rel.id.as_deref())
-         .filter(|s| is_valid_snowflake(s))
-      else {
-         return false;
-      };
-      let Some(kind) = rel.kind else {
-         return false;
-      };
-      let prev = self.relationships.get(id).copied();
-      self.set_relationship(id.to_owned(), kind);
-      prev != Some(kind) && self.signals.contains_key(id)
    }
 
-   pub(crate) fn apply_relationship_remove(&mut self, rel: &RelationshipRemovePayload) -> bool {
+   pub(crate) fn apply_relationship_remove(&mut self, rel: &RelationshipRemovePayload) {
       let Some(id) = rel
          .user_id
          .as_deref()
          .or(rel.id.as_deref())
          .filter(|s| is_valid_snowflake(s))
       else {
-         return false;
+         return;
       };
-      let existed = self.relationships.contains_key(id);
       self.remove_relationship(id);
-      existed && self.signals.contains_key(id)
    }
 
-   pub(crate) fn apply_channel_create(&mut self, ch: &ChannelPayload) -> bool {
+   pub(crate) fn apply_channel_create(&mut self, ch: &ChannelPayload) {
       let kind = ch.kind.unwrap_or(0);
       if kind != 1 && kind != 3 {
-         return false;
+         return;
       }
       let Some(ch_id) = ch.id.as_deref().filter(|s| is_valid_snowflake(s)) else {
-         return false;
+         return;
       };
       if self.dm_channels.contains_key(ch_id) {
-         return false;
+         return;
       }
 
       let mut recipients = Vec::new();
@@ -309,7 +348,6 @@ impl AffinityTracker {
       }
       self.dm_order.push_back(ch_id.to_owned());
 
-      let mut changed = false;
       for uid in &recipients {
          if let Some(sig) = self.signals_mut(uid) {
             if kind == 1 {
@@ -317,48 +355,49 @@ impl AffinityTracker {
             } else {
                sig.group_dms = sig.group_dms.saturating_add(1).min(MAX_COUNTER);
             }
-            changed = true;
          }
       }
       self.dm_channels.insert(ch_id.to_owned(), recipients);
-      changed
    }
 
-   pub(crate) fn apply_guild_create(&mut self, guild: &GuildPayload) -> bool {
+   fn note_guild_user(&mut self, guild_id: &str, u: &UserPayload) {
+      if u.bot == Some(true) {
+         return;
+      }
+      let Some(uid) = u.id.as_deref().filter(|s| is_valid_snowflake(s)) else {
+         return;
+      };
+      let Some(sig) = self.signals.get_mut(uid) else {
+         return;
+      };
+      if sig.shared_guilds.len() < MAX_SHARED_GUILDS_PER_USER {
+         sig.shared_guilds.insert(guild_id.to_owned());
+      }
+      if let Some(name) = user_display_name(u) {
+         self.store_user_name(uid, name);
+      }
+   }
+
+   pub(crate) fn apply_guild_create(&mut self, guild: &GuildPayload) {
       if guild.unavailable == Some(true) {
-         return false;
+         return;
       }
       let Some(guild_id) = guild.id.as_deref().filter(|s| is_valid_snowflake(s)) else {
-         return false;
+         return;
       };
-      let mut changed = false;
       for member in &guild.members {
          if let Some(ref u) = member.user {
-            if let Some(uid) = self.remember_user(u) {
-               if let Some(sig) = self.signals_mut(&uid) {
-                  if sig.shared_guilds.len() < MAX_SHARED_GUILDS_PER_USER {
-                     changed |= sig.shared_guilds.insert(guild_id.to_owned());
-                  }
-               }
-            }
+            self.note_guild_user(guild_id, u);
          }
       }
       for presence in &guild.presences {
          if let Some(ref u) = presence.user {
-            if let Some(uid) = self.remember_user(u) {
-               if let Some(sig) = self.signals_mut(&uid) {
-                  if sig.shared_guilds.len() < MAX_SHARED_GUILDS_PER_USER {
-                     changed |= sig.shared_guilds.insert(guild_id.to_owned());
-                  }
-               }
-            }
+            self.note_guild_user(guild_id, u);
          }
       }
-      changed
    }
 
-   pub(crate) fn apply_message_create(&mut self, msg: &MessagePayload) -> bool {
-      let mut changed = false;
+   pub(crate) fn apply_message_create(&mut self, msg: &MessagePayload) {
       let is_dm = msg.guild_id.is_none();
       let author_id = msg.author.as_ref().and_then(|u| self.remember_user(u));
       let author_is_self =
@@ -372,12 +411,10 @@ impl AffinityTracker {
                      sig.shared_guilds.insert(gid.clone());
                   }
                   sig.guild_messages = sig.guild_messages.saturating_add(1).min(MAX_COUNTER);
-                  changed = true;
                }
             }
          } else if let Some(sig) = self.signals_mut(uid) {
             sig.dm_messages = sig.dm_messages.saturating_add(1).min(MAX_COUNTER);
-            changed = true;
          }
       }
 
@@ -388,7 +425,6 @@ impl AffinityTracker {
                for uid in recipients {
                   if let Some(sig) = self.signals_mut(&uid) {
                      sig.dm_messages = sig.dm_messages.saturating_add(1).min(MAX_COUNTER);
-                     changed = true;
                   }
                }
             }
@@ -397,13 +433,19 @@ impl AffinityTracker {
 
       let mut mentioned_self = false;
       for m in &msg.mentions {
-         if let Some(mid) = self.remember_user(m) {
-            if self.self_user_id.as_deref() == Some(mid.as_str()) {
-               mentioned_self = true;
-            } else if author_is_self {
-               if let Some(sig) = self.signals_mut(&mid) {
-                  sig.mentions = sig.mentions.saturating_add(1).min(MAX_COUNTER);
-                  changed = true;
+         if m.bot == Some(true) {
+            continue;
+         }
+         let Some(mid) = m.id.as_deref().filter(|s| is_valid_snowflake(s)) else {
+            continue;
+         };
+         if self.self_user_id.as_deref() == Some(mid) {
+            mentioned_self = true;
+         } else if author_is_self {
+            if let Some(sig) = self.signals_mut(mid) {
+               sig.mentions = sig.mentions.saturating_add(1).min(MAX_COUNTER);
+               if let Some(name) = user_display_name(m) {
+                  self.store_user_name(mid, name);
                }
             }
          }
@@ -412,10 +454,8 @@ impl AffinityTracker {
          if let Some(ref uid) = author_id {
             if let Some(sig) = self.signals_mut(uid) {
                sig.mentions = sig.mentions.saturating_add(1).min(MAX_COUNTER);
-               changed = true;
             }
          }
       }
-      changed
    }
 }

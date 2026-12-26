@@ -20,17 +20,19 @@ use serde::{
 };
 
 const MAX_ROLES_PER_MEMBER: usize = 128;
-pub(crate) const MAX_READY_USERS: usize = 1_024;
+pub(crate) const MAX_READY_USERS: usize = 4_096;
 pub(crate) const MAX_READY_GUILDS: usize = 256;
-pub(crate) const MAX_READY_GUILD_ROLES: usize = 128;
-pub(crate) const MAX_READY_GUILD_MEMBERS: usize = 64;
-pub(crate) const MAX_READY_GUILD_CHANNELS: usize = 128;
+pub(crate) const MAX_READY_GUILD_ROLES: usize = 256;
+pub(crate) const MAX_READY_GUILD_MEMBERS: usize = 256;
+pub(crate) const MAX_READY_GUILD_CHANNELS: usize = 512;
 pub(crate) const MAX_GUILD_ROLES: usize = 256;
 pub(crate) const MAX_GUILD_MEMBERS: usize = 2_048;
 pub(crate) const MAX_GUILD_CHANNELS: usize = 2_048;
 pub(crate) const MAX_MEMBER_LIST_OPS: usize = 64;
 pub(crate) const MAX_MEMBER_LIST_ITEMS: usize = 128;
 pub(crate) const MAX_MESSAGE_MENTIONS: usize = 128;
+pub(crate) const MAX_CHUNK_MEMBERS: usize = 1_000;
+pub(crate) const MAX_VOICE_STATES: usize = 1_024;
 
 fn deserialize_bounded_vec<'de, D, T, const MAX: usize>(d: D) -> Result<Vec<T>, D::Error>
 where
@@ -246,7 +248,65 @@ pub(crate) struct MessageCreatePayload {
       default,
       deserialize_with = "deserialize_bounded_vec::<_, _, MAX_MESSAGE_MENTIONS>"
    )]
-   pub(crate) mentions:   Vec<UserPayload>,
+   pub(crate) mentions:   Vec<MentionPayload>,
+}
+
+/// Somebody in the text of a message. Discord names the roles only with a new
+/// message.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MentionPayload {
+   #[serde(flatten)]
+   pub(crate) user:   UserPayload,
+   pub(crate) member: Option<MemberPayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MembersChunkPayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub(crate) guild_id: Option<String>,
+   #[serde(
+      default,
+      deserialize_with = "deserialize_bounded_vec::<_, _, MAX_CHUNK_MEMBERS>"
+   )]
+   pub(crate) members:  Vec<MemberPayload>,
+}
+
+/// Somebody in a voice channel, or who has just left it.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct VoiceStatePayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub(crate) guild_id:   Option<String>,
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub(crate) channel_id: Option<String>,
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub(crate) user_id:    Option<String>,
+   pub(crate) member:     Option<MemberPayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct SupplementalGuildPayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub(crate) id:           Option<String>,
+   #[serde(
+      default,
+      deserialize_with = "deserialize_bounded_vec::<_, _, MAX_VOICE_STATES>"
+   )]
+   pub(crate) voice_states: Vec<VoiceStatePayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ReadySupplementalPayload {
+   #[serde(
+      default,
+      deserialize_with = "deserialize_bounded_vec::<_, _, MAX_READY_GUILDS>"
+   )]
+   pub(crate) guilds:         Vec<SupplementalGuildPayload>,
+   /// In the order of `guilds`.
+   #[serde(
+      default,
+      deserialize_with = "deserialize_bounded_vec::<_, _, MAX_READY_GUILDS>"
+   )]
+   pub(crate) merged_members: Vec<BoundedMemberList>,
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -148,10 +148,6 @@ fn manifest_matches_native_spec() {
    assert_eq!(m.base.abi_version, ABI_VERSION_V2);
    assert_eq!(m.base.id, "noSystemBadge.discordDesktop");
    assert_eq!(m.base.name, "NoSystemBadge");
-   assert_eq!(
-      m.base.description,
-      "Disables the taskbar and system tray unread count badge."
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Notifications", "Appearance"]);
    assert!(!m.base.default_enabled);

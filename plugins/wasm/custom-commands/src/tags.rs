@@ -28,20 +28,20 @@ impl Settings for CustomCommandsSettings {
          SettingDef {
             key:              "tagsList".to_owned(),
             label:            "Tags List".to_owned(),
-            description:      String::new(),
+            description:      "One command as name=text, or several as {\"hello\":\"Hi there\",\"bye\":\"See you\"}".to_owned(),
             kind:             SettingKind::String(StringSpec {
                default_val: String::new(),
-               placeholder: "{\"tag\":\"response\"} or name=response lines".to_owned(),
+               placeholder: "hello=Hi there".to_owned(),
             }),
             requires_restart: false,
          },
          SettingDef {
             key:              "tagComponent".to_owned(),
             label:            "Tag Component".to_owned(),
-            description:      String::new(),
+            description:      "A quick place for one more command, also as name=text".to_owned(),
             kind:             SettingKind::String(StringSpec {
                default_val: String::new(),
-               placeholder: "Quick tag entry (name=response)".to_owned(),
+               placeholder: "bye=See you".to_owned(),
             }),
             requires_restart: false,
          },

@@ -63,6 +63,7 @@ pub(super) struct ResolvedStoreActions {
    pub mark_guilds_read_spawn:       Option<usize>,
    pub mark_guilds_read_detach:      Option<usize>,
    pub mark_guilds_read_fut_size:    Option<usize>,
+   pub mark_guilds_read_fn:          Option<usize>,
    pub pick_status:                  Option<usize>,
    pub status_label:                 Option<usize>,
 }
@@ -106,6 +107,7 @@ impl ResolvedStoreActions {
          mark_guilds_read_spawn:       live(o.mark_guilds_read_spawn_rva),
          mark_guilds_read_detach:      live(o.mark_guilds_read_detach_rva),
          mark_guilds_read_fut_size:    o.mark_guilds_read_fut_size,
+         mark_guilds_read_fn:          live(o.mark_guilds_read_fn_rva),
          pick_status:                  live(o.pick_status_rva),
          status_label:                 live(o.status_label_rva),
       }
@@ -163,18 +165,21 @@ impl ResolvedStoreActions {
             .is_some_and(|sz| (0x20..=MAX_CHANNEL_READ_FUTURE_BYTES).contains(&sz))
    }
 
+   /// Discord's own function for a list of servers is enough, older builds need
+   /// the parts of its task.
    pub(super) fn has_mark_guilds(&self, core: &ResolvedActions) -> bool {
-      core.has_update_wrapper()
-         && core.try_global_accounts.is_some()
-         && core.first_account.is_some()
-         && core.account_key.is_some()
-         && core.location.is_some()
+      let has_parts = core.location.is_some()
          && core.alloc.is_some()
          && self.mark_guilds_read_spawn.is_some()
          && self.mark_guilds_read_detach.is_some()
          && self
             .mark_guilds_read_fut_size
-            .is_some_and(|sz| (0x40..=MAX_GUILDS_READ_FUTURE_BYTES).contains(&sz))
+            .is_some_and(|sz| (0x40..=MAX_GUILDS_READ_FUTURE_BYTES).contains(&sz));
+      core.has_update_wrapper()
+         && core.try_global_accounts.is_some()
+         && core.first_account.is_some()
+         && core.account_key.is_some()
+         && (self.mark_guilds_read_fn.is_some() || has_parts)
    }
 
    pub(super) fn has_set_status(&self, core: &ResolvedActions) -> bool {

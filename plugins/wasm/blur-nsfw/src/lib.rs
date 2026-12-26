@@ -38,7 +38,7 @@ pub struct BlurNsfwSettings {
    #[setting(
       key = "ignoredChannels",
       label = "Ignored Channels",
-      description = "List of channel IDs to not hide attachments in, separated by a space or comma",
+      description = "IDs of channels that stay uncovered, separated by spaces or commas",
       default = "",
       placeholder = "123456789012345678, ...",
       requires_restart = false
@@ -49,7 +49,7 @@ pub struct BlurNsfwSettings {
 #[phencord_sdk::plugin(
     id = "blurNsfw",
     name = "BlurNSFW",
-    description = "Hide attachments in NSFW channels behind a spoiler until clicked. Applies to messages loaded from now on",
+    description = "Puts spoiler covers on pictures and videos in age-restricted channels",
     authors = ["aerosstube"],
     tags = ["Privacy", "Appearance"],
     default_enabled = false,

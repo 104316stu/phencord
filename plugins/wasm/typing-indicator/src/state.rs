@@ -6,12 +6,11 @@
 use std::collections::HashSet;
 
 pub use crate::types::{
+   Typer,
    TypingIndicatorMode,
    TypingIndicatorSettings,
-   TypingUserInfo,
-   build_css,
-   filter_channel_typers,
-   typing_indicator_element,
+   rail_element,
+   row_element,
 };
 use crate::{
    gateway::{
@@ -21,12 +20,10 @@ use crate::{
       ReadyPayload,
       RelationshipPayload,
       TypingStartPayload,
+      UserPayload,
       parse_u64_id,
    },
-   types::{
-      FifoMap,
-      truncate_utf8,
-   },
+   types::FifoMap,
 };
 
 pub(crate) const TYPING_WINDOW_MS: u64 = 10_000;
@@ -35,7 +32,6 @@ const MAX_CHANNEL_MAP: usize = 2048;
 const MAX_GUILD_VIEWS: usize = 256;
 const MAX_ID_SET: usize = 1024;
 const MAX_TYP_PER_CHANNEL: usize = 16;
-const MAX_CHANNEL_NAME_BYTES: usize = 128;
 
 fn bound_set_insert(set: &mut HashSet<u64>, val: u64, max: usize) {
    if !set.contains(&val) && set.len() < max {
@@ -45,24 +41,30 @@ fn bound_set_insert(set: &mut HashSet<u64>, val: u64, max: usize) {
 
 #[derive(Debug, Default)]
 pub(crate) struct IndicatorCache {
-   active_typers:      FifoMap<u64, Vec<(u64, u64)>>,
-   channel_names:      FifoMap<(u64, String), u64>,
-   el_hash_to_channel: FifoMap<(u64, u64), u64>,
-   channel_guild:      FifoMap<u64, u64>,
-   muted_channels:     HashSet<u64>,
-   muted_guilds:       HashSet<u64>,
-   blocked_users:      HashSet<u64>,
-   ignored_users:      HashSet<u64>,
-   channel_views:      FifoMap<u64, u64>,
-   guild_views:        FifoMap<u64, u64>,
-   current_channel:    u64,
+   active_typers:   FifoMap<u64, Vec<Typer>>,
+   /// The channel of a row in the list, by the number of the row.
+   rows:            FifoMap<u64, u64>,
+   avatars:         FifoMap<u64, String>,
+   me:              u64,
+   channel_guild:   FifoMap<u64, u64>,
+   muted_channels:  HashSet<u64>,
+   muted_guilds:    HashSet<u64>,
+   blocked_users:   HashSet<u64>,
+   ignored_users:   HashSet<u64>,
+   channel_views:   FifoMap<u64, u64>,
+   guild_views:     FifoMap<u64, u64>,
+   /// Guild whose channel list was last laid out (`0` before any channel list
+   /// has been observed).
+   visible_guild:   u64,
+   current_channel: u64,
 }
 
 impl IndicatorCache {
    pub(crate) fn clear_all(&mut self) {
       self.active_typers.clear();
-      self.channel_names.clear();
-      self.el_hash_to_channel.clear();
+      self.rows.clear();
+      self.avatars.clear();
+      self.me = 0;
       self.channel_guild.clear();
       self.muted_channels.clear();
       self.muted_guilds.clear();
@@ -70,13 +72,33 @@ impl IndicatorCache {
       self.ignored_users.clear();
       self.channel_views.clear();
       self.guild_views.clear();
+      self.visible_guild = 0;
       self.current_channel = 0;
    }
 
-   pub(crate) fn record_current_channel(&mut self, channel_id: u64) {
-      if channel_id != 0 {
-         self.current_channel = channel_id;
-      }
+   pub(crate) fn current_channel(&self) -> u64 {
+      self.current_channel
+   }
+
+   pub(crate) fn set_current_channel(&mut self, channel_id: u64) -> u64 {
+      std::mem::replace(&mut self.current_channel, channel_id)
+   }
+
+   pub(crate) fn has_active_typers(&self, now_ms: u64) -> bool {
+      self.active_typers.map.values().any(|list| {
+         list
+            .iter()
+            .any(|t| now_ms.saturating_sub(t.since_ms) < TYPING_WINDOW_MS)
+      })
+   }
+
+   pub(crate) fn has_typers_in(&self, channel: u64, now_ms: u64) -> bool {
+      channel != 0
+         && self.active_typers.get(&channel).is_some_and(|list| {
+            list
+               .iter()
+               .any(|t| now_ms.saturating_sub(t.since_ms) < TYPING_WINDOW_MS)
+         })
    }
 
    pub(crate) fn record_channel_view(&mut self, channel_id: u64, view_id: u64) {
@@ -102,179 +124,115 @@ impl IndicatorCache {
       self.guild_views.get(gid).copied()
    }
 
-   pub(crate) fn learn_channel_el(
-      &mut self,
-      guild_id: u64,
-      name_text: &str,
-      el_hash: u64,
-   ) -> Option<u64> {
-      let key = truncate_utf8(name_text.trim(), MAX_CHANNEL_NAME_BYTES).to_ascii_lowercase();
-      if key.is_empty() {
-         return None;
+   pub(crate) fn note_visible_channel_guild(&mut self, channel_id: u64) {
+      if let Some(&gid) = self.channel_guild.get(&channel_id) {
+         self.visible_guild = gid;
       }
-      let cid = *self.channel_names.get(&(guild_id, key))?;
-      self
-         .el_hash_to_channel
-         .insert((guild_id, el_hash), cid, MAX_CHANNEL_MAP);
-      Some(cid)
    }
 
-   pub(crate) fn resolve_el_channel(
-      &self,
-      guild_id: u64,
-      el_hash: u64,
-      label: Option<&str>,
-   ) -> Option<u64> {
-      if let Some(&cid) = self.el_hash_to_channel.get(&(guild_id, el_hash)) {
-         return Some(cid);
-      }
-      let raw = label?.trim();
-      let name = truncate_utf8(
-         raw.split(" (").next().unwrap_or(raw).trim(),
-         MAX_CHANNEL_NAME_BYTES,
-      )
-      .to_ascii_lowercase();
-      if name.is_empty() {
-         return None;
-      }
-      self.channel_names.get(&(guild_id, name)).copied()
-   }
-
-   pub(crate) fn active_typers_str(&self, channel_id: &str, now_ms: u64) -> Vec<String> {
-      let Ok(cid) = channel_id.trim().parse::<u64>() else {
-         return Vec::new();
-      };
-      self
-         .active_typers
-         .get(&cid)
-         .map(|list| {
-            list
-               .iter()
-               .filter(|(_, ts)| now_ms.saturating_sub(*ts) <= TYPING_WINDOW_MS)
-               .map(|(u, _)| u.to_string())
-               .collect()
-         })
-         .unwrap_or_default()
-   }
-
-   pub(crate) fn visible_typer_count(
-      &self,
-      channel_id: u64,
-      now_ms: u64,
-      settings: &TypingIndicatorSettings,
-   ) -> usize {
-      let Some(list) = self.active_typers.get(&channel_id) else {
-         return 0;
-      };
-      if !settings.include_current_channel && self.current_channel == channel_id {
-         return 0;
-      }
-      let is_muted = self.muted_channels.contains(&channel_id)
+   /// Whether a typing change in `channel_id` still needs a full window refresh
+   /// when its channel view was not notified: true if no channel list has been
+   /// laid out yet or if `channel_id` belongs to the currently open guild.
+   pub(crate) fn channel_needs_refresh(&self, channel_id: u64) -> bool {
+      self.visible_guild == 0
          || self
             .channel_guild
             .get(&channel_id)
-            .is_some_and(|gid| self.muted_guilds.contains(gid));
-      if is_muted && !settings.include_muted_channels {
-         return 0;
-      }
-      let allow_blocked = settings.include_blocked_users;
-      let allow_ignored = settings.include_ignored_users;
-      list
-         .iter()
-         .filter(|&&(uid, ts)| {
-            now_ms.saturating_sub(ts) <= TYPING_WINDOW_MS
-               && (allow_blocked || !self.blocked_users.contains(&uid))
-               && (allow_ignored || !self.ignored_users.contains(&uid))
-         })
-         .count()
+            .is_none_or(|&gid| gid == self.visible_guild)
    }
 
-   pub(crate) fn visible_guild_typer_count(
-      &self,
-      guild_id: u64,
-      now_ms: u64,
-      settings: &TypingIndicatorSettings,
-   ) -> usize {
-      if self.muted_guilds.contains(&guild_id) && !settings.include_muted_channels {
-         return 0;
+   /// Notes which channel a row shows. Returns `Some(previous)` when the
+   /// mapping changed.
+   pub(crate) fn learn_row(&mut self, row: u64, channel: u64) -> Option<Option<u64>> {
+      let prev = self.rows.get(&row).copied();
+      if prev == Some(channel) {
+         return None;
       }
-      let allow_blocked = settings.include_blocked_users;
-      let allow_ignored = settings.include_ignored_users;
-      let mut seen = [0u64; 32];
-      let mut count = 0usize;
-      for (&cid, list) in &self.active_typers.map {
-         if self.channel_guild.get(&cid) != Some(&guild_id) {
-            continue;
-         }
-         if !settings.include_current_channel && self.current_channel == cid {
-            continue;
-         }
-         if !settings.include_muted_channels && self.muted_channels.contains(&cid) {
-            continue;
-         }
-         for &(uid, ts) in list {
-            if now_ms.saturating_sub(ts) > TYPING_WINDOW_MS
-               || (!allow_blocked && self.blocked_users.contains(&uid))
-               || (!allow_ignored && self.ignored_users.contains(&uid))
-            {
-               continue;
-            }
-            if !seen[..count].contains(&uid) {
-               if count < seen.len() {
-                  seen[count] = uid;
-               }
-               count += 1;
-               if count == seen.len() {
-                  return count;
-               }
-            }
-         }
-      }
-      count
+      self.rows.insert(row, channel, MAX_CHANNEL_MAP);
+      Some(prev)
    }
 
+   pub(crate) fn channel_of_row(&self, row: u64) -> Option<u64> {
+      self.rows.get(&row).copied()
+   }
+
+   /// Who types in this channel and may be shown.
    pub(crate) fn visible_typers(
       &self,
-      channel_id: u64,
+      channel: u64,
       now_ms: u64,
       settings: &TypingIndicatorSettings,
-   ) -> Vec<TypingUserInfo> {
-      let Some(list) = self.active_typers.get(&channel_id) else {
-         return Vec::new();
-      };
-      let is_muted = self.muted_channels.contains(&channel_id)
+   ) -> Vec<&Typer> {
+      let muted = self.muted_channels.contains(&channel)
          || self
             .channel_guild
-            .get(&channel_id)
-            .is_some_and(|gid| self.muted_guilds.contains(gid));
-      let raw: Vec<TypingUserInfo> = list
-         .iter()
-         .filter(|(_, ts)| now_ms.saturating_sub(*ts) <= TYPING_WINDOW_MS)
-         .map(|&(uid, _)| {
-            TypingUserInfo {
-               user_id:      uid.to_string(),
-               display_name: uid.to_string(),
-               avatar_url:   None,
-               role_color:   None,
-               is_blocked:   self.blocked_users.contains(&uid),
-               is_ignored:   self.ignored_users.contains(&uid),
-            }
-         })
-         .collect();
-      if raw.is_empty() {
+            .get(&channel)
+            .is_some_and(|guild| self.muted_guilds.contains(guild));
+      if (muted && !settings.include_muted_channels)
+         || (self.current_channel == channel && !settings.include_current_channel)
+      {
          return Vec::new();
       }
-      let cur = (self.current_channel != 0).then(|| self.current_channel.to_string());
-      filter_channel_typers(
-         &channel_id.to_string(),
-         cur.as_deref(),
-         is_muted,
-         &raw,
-         settings,
-      )
+      self
+         .active_typers
+         .get(&channel)
+         .into_iter()
+         .flatten()
+         .filter(|t| {
+            now_ms.saturating_sub(t.since_ms) < TYPING_WINDOW_MS
+               && (settings.include_blocked_users || !self.blocked_users.contains(&t.user))
+               && (settings.include_ignored_users || !self.ignored_users.contains(&t.user))
+         })
+         .collect()
+   }
+
+   pub(crate) fn is_typing_in_guild(
+      &self,
+      guild: u64,
+      now_ms: u64,
+      settings: &TypingIndicatorSettings,
+   ) -> bool {
+      self.active_typers.map.keys().any(|channel| {
+         self.channel_guild.get(channel) == Some(&guild)
+            && !self.visible_typers(*channel, now_ms, settings).is_empty()
+      })
+   }
+
+   /// Forgets everybody whose time is over. Returns how long the next one has,
+   /// if somebody is left.
+   pub(crate) fn expire(&mut self, now_ms: u64) -> Option<u64> {
+      let mut next = None::<u64>;
+      let over: Vec<u64> = self
+         .active_typers
+         .map
+         .iter_mut()
+         .filter_map(|(channel, typers)| {
+            typers.retain(|t| now_ms.saturating_sub(t.since_ms) < TYPING_WINDOW_MS);
+            for t in typers.iter() {
+               let left = TYPING_WINDOW_MS - now_ms.saturating_sub(t.since_ms);
+               next = Some(next.map_or(left, |n| n.min(left)));
+            }
+            typers.is_empty().then_some(*channel)
+         })
+         .collect();
+      for channel in over {
+         self.active_typers.remove(&channel);
+      }
+      next
+   }
+
+   fn ingest_user(&mut self, user: &UserPayload) {
+      if let (Some(id), Some(avatar)) = (parse_u64_id(user.id.as_deref()), &user.avatar) {
+         self.avatars.insert(id, avatar.clone(), MAX_ID_SET);
+      }
    }
 
    pub(crate) fn ingest_ready(&mut self, ready: &ReadyPayload) {
+      let me = ready.user.as_ref().and_then(|u| u.id.as_deref());
+      self.me = parse_u64_id(me).unwrap_or(0);
+      for user in ready.users.iter().flatten() {
+         self.ingest_user(user);
+      }
       if let Some(guilds) = &ready.guilds {
          for g in guilds {
             self.ingest_guild(g);
@@ -323,18 +281,10 @@ impl IndicatorCache {
    }
 
    pub(crate) fn record_channel(&mut self, ch: &ChannelPayload, fallback_gid: Option<u64>) {
-      let (Some(cid), Some(gid), Some(name)) = (
+      if let (Some(cid), Some(gid)) = (
          parse_u64_id(ch.id.as_deref()),
          parse_u64_id(ch.guild_id.as_deref()).or(fallback_gid),
-         ch.name.as_deref(),
-      ) else {
-         return;
-      };
-      let lower = truncate_utf8(name.trim(), MAX_CHANNEL_NAME_BYTES).to_ascii_lowercase();
-      if !lower.is_empty() {
-         self
-            .channel_names
-            .insert((gid, lower), cid, MAX_CHANNEL_MAP);
+      ) {
          self.channel_guild.insert(cid, gid, MAX_CHANNEL_MAP);
       }
    }
@@ -378,12 +328,27 @@ impl IndicatorCache {
       if let Some(gid) = parse_u64_id(payload.guild_id.as_deref()) {
          self.channel_guild.insert(cid, gid, MAX_CHANNEL_MAP);
       }
+      if uid == self.me {
+         return None;
+      }
+      if let Some(user) = payload.member.as_ref().and_then(|m| m.user.as_ref()) {
+         self.ingest_user(user);
+      }
       let list = self
          .active_typers
          .entry_or_default(cid, MAX_ACTIVE_CHANNELS);
-      list.retain(|(u, ts)| *u != uid && now_ms.saturating_sub(*ts) <= TYPING_WINDOW_MS);
+      list.retain(|t| now_ms.saturating_sub(t.since_ms) < TYPING_WINDOW_MS);
+      if let Some(known) = list.iter_mut().find(|t| t.user == uid) {
+         // Discord repeats this while somebody types, nothing new to draw.
+         known.since_ms = now_ms;
+         return None;
+      }
       if list.len() < MAX_TYP_PER_CHANNEL {
-         list.push((uid, now_ms));
+         list.push(Typer {
+            user:     uid,
+            avatar:   self.avatars.get(&uid).cloned(),
+            since_ms: now_ms,
+         });
       }
       Some(cid)
    }
@@ -393,7 +358,7 @@ impl IndicatorCache {
       let uid = parse_u64_id(msg.author.as_ref().and_then(|a| a.id.as_deref()))?;
       let list = self.active_typers.get_mut(&cid)?;
       let before = list.len();
-      list.retain(|&(u, _)| u != uid);
+      list.retain(|t| t.user != uid);
       let changed = list.len() != before;
       if list.is_empty() {
          self.active_typers.remove(&cid);

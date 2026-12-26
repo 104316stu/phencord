@@ -7,18 +7,29 @@ use std::sync::Arc;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[forbid(unsafe_code)]
 mod anim;
+#[cfg(any(target_os = "windows", test))]
+#[forbid(unsafe_code)]
+mod canvas;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[forbid(unsafe_code)]
 mod layout;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[forbid(unsafe_code)]
+mod skin;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[forbid(unsafe_code)]
 mod style;
+#[cfg(any(target_os = "windows", test))]
+#[forbid(unsafe_code)]
+mod win_card;
 
 #[cfg(target_os = "macos")] mod macos;
 #[cfg(target_os = "macos")] mod macos_classes;
 #[cfg(target_os = "macos")] mod macos_draw;
 #[cfg(target_os = "macos")] mod macos_draw_card;
+#[cfg(target_os = "macos")] mod macos_draw_medal;
 #[cfg(target_os = "macos")] mod macos_events;
 #[cfg(target_os = "macos")] pub(crate) mod macos_objc;
 #[cfg(target_os = "macos")] pub(crate) mod macos_window;
@@ -26,6 +37,27 @@ mod style;
 #[cfg(target_os = "windows")] mod windows_gdi;
 #[cfg(target_os = "windows")] mod windows_paint;
 #[cfg(target_os = "windows")] mod windows_proc;
+
+/// Colors of the window that the cards belong to, red, green, blue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+   /// What a floating window is filled with.
+   pub card:      [u8; 3],
+   pub strong:    [u8; 3],
+   pub text:      [u8; 3],
+   pub muted:     [u8; 3],
+   pub accent:    [u8; 3],
+   /// Text on the accent color.
+   pub on_accent: [u8; 3],
+}
+
+/// Tells where a new card finds its colors. The wallpaper it knows by itself.
+pub fn set_look_source(source: fn() -> Look) {
+   #[cfg(any(target_os = "macos", target_os = "windows"))]
+   skin::set_source(source);
+   #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+   let _ = source;
+}
 
 /// Callback invoked on a background worker thread when the user starts an
 /// update from the popup.
@@ -78,6 +110,8 @@ pub enum PromptTone {
    /// Green success accent (Discord updated with all hooks healthy, or update
    /// verified).
    Success,
+   /// A snowflake in the accent color.
+   Holiday,
 }
 
 /// Header pill row content rendered beneath the popup title.

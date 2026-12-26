@@ -32,6 +32,8 @@ use phencord_sdk::{
 };
 
 const MAX_VOICE_STATE_ENTRIES: usize = 1024;
+/// Voice channels of all servers, somebody may be on two hundred of them.
+const MAX_CHANNEL_NAMES: usize = 8192;
 const MAX_USER_NAME_ENTRIES: usize = 4 * MAX_VOICE_STATE_ENTRIES;
 const MAX_OWN_SESSIONS: usize = 8;
 
@@ -97,7 +99,7 @@ pub fn classify_voice_state_transition(
 #[phencord_sdk::plugin(
     id = "vcNarrator",
     name = "VcNarrator",
-    description = "Announces when users join, leave, or move voice channels via narrator",
+    description = "Says out loud who joins or leaves your voice channel, and when you mute yourself",
     authors = ["aerosstube"],
     tags = ["Voice", "Accessibility"],
     default_enabled = false,
@@ -117,7 +119,7 @@ impl Default for VcNarrator {
    fn default() -> Self {
       Self {
          enabled:       false,
-         channel_names: BoundedCache::new(MAX_VOICE_STATE_ENTRIES),
+         channel_names: BoundedCache::new(MAX_CHANNEL_NAMES),
          voice_states:  BoundedCache::new(MAX_VOICE_STATE_ENTRIES),
          user_names:    BoundedCache::new(MAX_USER_NAME_ENTRIES),
          own_sessions:  BoundedCache::new(MAX_OWN_SESSIONS),
@@ -155,6 +157,9 @@ impl VcNarrator {
    }
 
    fn record_channel(&mut self, channel: ChannelPayload) {
+      if !channel.can_hold_a_call() {
+         return;
+      }
       if let (Some(id), Some(name)) = (channel.id, channel.name) {
          let trimmed = name.trim();
          if !trimmed.is_empty() {

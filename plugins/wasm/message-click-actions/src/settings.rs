@@ -43,28 +43,32 @@ impl Settings for MessageClickActionsSettings {
          SettingDef {
             key:              "enableDeleteOnClick".to_owned(),
             label:            "Enable Delete On Click".to_owned(),
-            description:      "Enable delete on click while holding backspace".to_owned(),
+            description:      "Delete a message when you click it while holding Backspace"
+               .to_owned(),
             kind:             SettingKind::Bool(true),
             requires_restart: false,
          },
          SettingDef {
             key:              "enableDoubleClickToEdit".to_owned(),
             label:            "Enable Double Click To Edit".to_owned(),
-            description:      "Enable double click to edit".to_owned(),
+            description:
+               "Double-click your own message to edit it, on Apple Silicon only for now".to_owned(),
             kind:             SettingKind::Bool(true),
             requires_restart: false,
          },
          SettingDef {
             key:              "enableDoubleClickToReply".to_owned(),
             label:            "Enable Double Click To Reply".to_owned(),
-            description:      "Enable double click to reply".to_owned(),
+            description:      "Double-click a message to reply to it".to_owned(),
             kind:             SettingKind::Bool(true),
             requires_restart: false,
          },
          SettingDef {
             key:              "requireModifier".to_owned(),
             label:            "Require Modifier".to_owned(),
-            description:      "Only do double click actions when shift/ctrl is held".to_owned(),
+            description:
+               "Edit or reply on a double-click only while you hold Shift or Ctrl. Shift replies to your own message, Ctrl edits it."
+               .to_owned(),
             kind:             SettingKind::Bool(false),
             requires_restart: false,
          },

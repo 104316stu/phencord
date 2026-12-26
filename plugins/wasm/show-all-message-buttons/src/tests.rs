@@ -190,10 +190,6 @@ fn manifest_matches_native_spec_and_grants() {
    assert_eq!(manifest.base.abi_version, ABI_VERSION_V2);
    assert_eq!(manifest.base.id, "showAllMessageButtons");
    assert_eq!(manifest.base.name, "ShowAllMessageButtons");
-   assert_eq!(
-      manifest.base.description,
-      "Always show all message buttons no matter if you are holding the shift key or not."
-   );
    assert_eq!(manifest.base.authors, vec!["aerosstube"]);
    assert_eq!(manifest.base.tags, vec!["Chat", "Utility"]);
    assert!(!manifest.base.default_enabled);

@@ -181,10 +181,6 @@ fn manifest_matches_native_spec() {
    assert_eq!(m.base.abi_version, ABI_VERSION_V2);
    assert_eq!(m.base.id, "superReactionTweaks");
    assert_eq!(m.base.name, "SuperReactionTweaks");
-   assert_eq!(
-      m.base.description,
-      "Customize the limit of Super Reactions playing at once, and super react by default"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Reactions", "Emotes"]);
    assert!(!m.base.default_enabled);

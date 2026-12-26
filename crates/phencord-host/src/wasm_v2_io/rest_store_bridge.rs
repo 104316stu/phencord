@@ -14,6 +14,7 @@ use phencord_sdk::{
       GuildNotificationPatch,
       ReactionKind,
       RestInterceptClass,
+      RestResponse,
       RestRoute,
       StoreQuery,
       StoreSnapshotEntry,
@@ -43,6 +44,7 @@ use crate::{
 };
 
 const MSG_FLAG_SUPPRESS_EMBEDS: u64 = 1 << 2;
+const UNKNOWN_MESSAGE: &str = r#"{"message":"Unknown Message","code":10008}"#;
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 pub(crate) const MAX_STORE_ENTRY_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_STORE_BATCH_BYTES: usize = 1024 * 1024;
@@ -120,6 +122,33 @@ fn guild_patch_to_json(patch: &GuildNotificationPatch) -> Value {
    Value::Object(obj)
 }
 
+/// Takes the message a plugin asked for out of the list Discord answers with.
+/// The list holds the nearest message when the wanted one is gone, that is told
+/// as `404`.
+pub(crate) fn pick_message(message_id: &str, resp: RestResponse) -> RestResponse {
+   if !(200..300).contains(&resp.status_code) {
+      return resp;
+   }
+   let found = serde_json::from_str::<Vec<Value>>(&resp.body_json)
+      .unwrap_or_default()
+      .into_iter()
+      .find(|m| m.get("id").and_then(Value::as_str) == Some(message_id));
+   match found {
+      Some(message) => {
+         RestResponse {
+            body_json: message.to_string(),
+            ..resp
+         }
+      },
+      None => {
+         RestResponse {
+            status_code: 404,
+            body_json:   UNKNOWN_MESSAGE.to_owned(),
+         }
+      },
+   }
+}
+
 /// Converts a validated `RestRoute` into `(Method, path, optional_json_body)`
 /// and enforces `rest_intercept::is_blacklisted_path` on non-`@me`/non-auth
 /// typed routes.
@@ -152,7 +181,11 @@ pub(crate) fn build_rest_request(
       },
       RestRoute::GetAuthSessions => Ok((Method::Get, "/auth/sessions".to_owned(), None)),
       RestRoute::GetMessage(m) => {
-         let path = format!("/channels/{}/messages/{}", m.channel_id, m.message_id);
+         // Discord gives a message by its address only to bots.
+         let path = format!(
+            "/channels/{}/messages?limit=1&around={}",
+            m.channel_id, m.message_id
+         );
          if crate::rest_intercept::is_blacklisted_path(&path) {
             return Err(HostError::PermissionDenied);
          }

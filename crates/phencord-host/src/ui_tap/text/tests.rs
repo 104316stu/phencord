@@ -12,13 +12,17 @@ use super::{
    TextContext,
    UiText,
    find_runs,
+   runs_of_changed,
    same_color,
    spread_runs,
 };
 use crate::{
    plugins::api::UiColor,
    theme_hook::rgba_u32_to_hsla,
-   ui_tap::TapSyms,
+   ui_tap::{
+      TapSyms,
+      text_fixture::with_test_ui_text_runs,
+   },
 };
 
 unsafe extern "C" fn no_interactivity(_: *mut u8) -> *mut u8 {
@@ -226,6 +230,32 @@ fn colours_match_up_to_rounding() {
    assert!(!same_color([0.2, 0.6, 0.5, 1.0], [0.25, 0.6, 0.5, 1.0]));
    assert!(!same_color([0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]));
    assert!(!same_color(grey, [0.667, 0.8, 0.955, 1.0]));
+}
+
+#[test]
+fn words_that_stay_at_the_end_keep_their_style() {
+   let old = "Several people are typing...";
+   let new = "Mia, Leo, and 2 others are typing...";
+   assert_eq!(runs_of_changed(&[14, 14], old, new), Some(vec![22, 14]));
+   // Without words that stay the styles are spread as before.
+   assert_eq!(runs_of_changed(&[2, 2], "abcd", "efghij"), Some(vec![3, 3]));
+   assert_eq!(runs_of_changed(&[2, 2], "abcd", "cd"), Some(vec![1, 1]));
+   // A run at the end that stays only in part is no word that stays.
+   assert_eq!(
+      runs_of_changed(&[4, 5], "Mia typed", "Kai hyped"),
+      spread_runs(&[4, 5], "Kai hyped")
+   );
+   assert_eq!(runs_of_changed(&[5], "Alice", "Alice"), Some(vec![5]));
+   // Words in front of the only run take its style.
+   assert_eq!(runs_of_changed(&[5], "Alice", "Dear Alice"), Some(vec![10]));
+
+   let _alloc = crate::ui_tap::AllocTestGuard::install();
+   let line = ["Several people", " are typing..."];
+   with_test_ui_text_runs(&line, &[], &[], TextContext::default(), |text| {
+      assert!(text.set_text(new));
+      let ends: Vec<u32> = text.run_spans(8).iter().map(|span| span.2).collect();
+      assert_eq!((text.text(), ends), (new, vec![22, 36]));
+   });
 }
 
 #[test]

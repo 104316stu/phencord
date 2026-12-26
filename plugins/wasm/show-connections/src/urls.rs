@@ -184,7 +184,7 @@ pub fn platform_display_name(platform: &str) -> &'static str {
 /// Returns only icon names present in the host's static Mana icon allowlist.
 pub fn platform_icon_name(platform: &str) -> &'static str {
    match platform.trim().to_ascii_lowercase().as_str() {
-      "github" => "Code",
+      "github" => "AngleBrackets",
       "youtube" | "twitch" | "tiktok" | "bluesky" | "mastodon" | "domain" => "GlobeEarth",
       "spotify" | "crunchyroll" => "Star",
       "steam" | "xbox" | "playstation" | "battlenet" | "epicgames" | "riotgames"

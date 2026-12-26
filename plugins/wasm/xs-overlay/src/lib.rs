@@ -7,6 +7,7 @@
 #![deny(unsafe_code)]
 
 mod message;
+mod names;
 mod payload;
 mod settings;
 
@@ -19,11 +20,13 @@ use message::{
    infer_event_kind,
    message_text,
 };
+use names::ServerNames;
 pub use payload::{
    DEFAULT_UDP_PORT,
    DEFAULT_WS_PORT,
    MAX_OVERLAY_WIRE_BYTES,
    MAX_XSOVERLAY_PAYLOAD_BYTES,
+   ShownNames,
    XsOverlayEndpoint,
    XsOverlayEventKind,
    XsOverlayInput,
@@ -37,6 +40,7 @@ pub use payload::{
 use phencord_sdk::{
    Cx,
    CxV2,
+   GatewayEvent,
    LocalOverlayRequest,
    Plugin,
    PluginError,
@@ -44,6 +48,7 @@ use phencord_sdk::{
    PluginManifestV2,
    PluginV2,
    Verdict,
+   helpers::was_read_before,
 };
 
 const MAX_PENDING_NOTIFICATIONS: usize = 64;
@@ -51,19 +56,28 @@ const MAX_PENDING_NOTIFICATIONS: usize = 64;
 #[phencord_sdk::plugin_v2(
     id = "xsOverlay",
     name = "XSOverlay",
-    description = "Forwards discord notifications to XSOverlay, for easy viewing in VR",
+    description = "Sends new messages to XSOverlay so you can read them in VR",
     authors = ["aerosstube"],
     tags = ["Notifications"],
     default_enabled = false,
     requires_restart = false,
     needs = [Gateway, IncomingMessage, Time],
     needs_v2 = [LocalNotifier],
-    hooks = [IncomingMessage],
+    hooks = [GatewayEvent, IncomingMessage],
+    gateway_events = [
+        "READY",
+        "GUILD_CREATE",
+        "CHANNEL_CREATE",
+        "CHANNEL_UPDATE",
+        "GUILD_ROLE_CREATE",
+        "GUILD_ROLE_UPDATE",
+    ],
 )]
 #[derive(Debug, Default)]
 pub struct XsOverlay {
    enabled:      bool,
    gate:         XsOverlayGateState,
+   names:        ServerNames,
    last_payload: Option<(XsOverlayEndpoint, XsOverlayPayload)>,
    pending:      VecDeque<LocalOverlayRequest>,
 }
@@ -111,6 +125,13 @@ impl Plugin for XsOverlay {
       self.last_payload = None;
       self.pending.clear();
       self.gate.clear();
+      self.names = ServerNames::default();
+   }
+
+   fn on_gateway_event(&mut self, _cx: &mut Cx<'_, Self::Settings>, event: &GatewayEvent) {
+      if self.enabled {
+         self.names.hear(event);
+      }
    }
 
    fn on_incoming_message(
@@ -118,7 +139,7 @@ impl Plugin for XsOverlay {
       cx: &mut Cx<'_, Self::Settings>,
       payload_json: &str,
    ) -> Verdict {
-      if !self.enabled {
+      if !self.enabled || was_read_before(payload_json) {
          return Verdict::Pass;
       }
       let Ok(msg) = serde_json::from_str::<IncomingMessagePayload>(payload_json) else {
@@ -142,6 +163,7 @@ impl Plugin for XsOverlay {
          kind: infer_event_kind(&msg),
          title: author_display_title(&msg),
          content,
+         names: self.names.shown_in(&msg),
          is_bot: msg.author.as_ref().is_some_and(|a| a.bot),
          icon_base64: None,
       };

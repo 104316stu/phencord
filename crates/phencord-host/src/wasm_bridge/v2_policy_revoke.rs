@@ -21,7 +21,6 @@ use phencord_wasm_host::security_v2::{
 };
 
 use super::{
-   AutoDndRuntime,
    INPUT_NO_F1,
    INPUT_NO_MIDDLE_CLICK,
    MESSAGE_ALERT_ACTIVE,
@@ -114,12 +113,9 @@ pub(in crate::wasm_bridge) fn revoke_plugin(plugin_id: &str) -> RevokeEffects {
    st.typing_policies.remove(plugin_id);
    st.message_alert_policies.remove(plugin_id);
    st.presence_filters.remove(plugin_id);
-   st.auto_dnd_policies.remove(plugin_id);
-   if !st.auto_dnd_policies.values().any(|p| p.enabled) {
-      st.auto_dnd_runtime = AutoDndRuntime::default();
-   }
    st.custom_idle_policies.retain(|(id, _)| id != plugin_id);
    let restore_status = st.restore_statuses.remove(plugin_id);
+   st.auto_dnd.revoke(plugin_id, restore_status);
    st.client_ui_policies.remove(plugin_id);
    st.experiments_owners.remove(plugin_id);
    st.input_no_f1.remove(plugin_id);

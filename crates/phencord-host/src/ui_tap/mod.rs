@@ -17,7 +17,14 @@
 mod alloc;
 #[allow(dead_code)] pub(crate) mod anchors;
 mod hook;
+mod keep_boxes;
 mod listen;
+#[cfg(test)] pub(crate) use listen::presses_of_the_gear;
+pub(crate) use listen::{
+   after_plugin_click,
+   ask_for_settings,
+   attach_snow_listeners,
+};
 #[cfg(target_os = "macos")] mod mac_window;
 mod node;
 #[cfg(test)] mod node_fixture;
@@ -28,14 +35,10 @@ mod table;
 mod text;
 #[cfg(test)] mod text_fixture;
 mod theme_rules;
+mod under_panel;
 
-#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
-pub(crate) use alloc::drop_shared_string;
 #[cfg(test)]
-pub(crate) use alloc::test_hooks::{
-   Guard as AllocGuardForTests,
-   Guard as AllocTestGuard,
-};
+pub(crate) use alloc::test_hooks::Guard as AllocTestGuard;
 pub(crate) use alloc::{
    alloc_bytes as alloc_raw,
    dealloc_bytes as dealloc_raw,
@@ -88,6 +91,10 @@ pub(crate) use raw::{
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use refresh::tests as refresh_tests;
+pub(crate) use refresh::{
+   cancel_snow_timer,
+   schedule_snow_after,
+};
 #[cfg(target_os = "windows")]
 pub use refresh::{
    forget_window,
@@ -140,6 +147,11 @@ static SYMS: OnceLock<TapSyms> = OnceLock::new();
 /// out of bounds). Stored separately from `TapSyms` to keep test fixture struct
 /// layouts unchanged.
 static STYLE_FONT_FAMILY_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// Validated `Interactivity::mouse_move_listeners` and `mouse_exit_listeners`
+/// offsets (`usize::MAX` when absent or disabled). Stored separately from
+/// `TapSyms` to keep existing test fixture struct layouts unchanged.
+static MOUSE_MOVE_VEC_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
+static MOUSE_EXIT_VEC_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// Held through a whole [`sync`], so syncs apply one after another.
 static ATTACH_LOCK: Mutex<()> = Mutex::new(());
 /// Plugins or theme element rules are called only while this is set; the hooks
@@ -158,10 +170,12 @@ static THEME_RULES: RwLock<Option<Arc<ElementRules>>> = RwLock::new(None);
 /// Bumped whenever [`THEME_RULES`] changes (reload, param change, or mode
 /// flip).
 static THEME_GENERATION: AtomicU64 = AtomicU64::new(0);
-/// The latest `wanted` of [`sync`] (UI plugins) and [`sync_theme`] (theme
-/// element rules). Hooks attach only when at least one is `true`.
+/// The latest `wanted` of [`sync`] (UI plugins), [`sync_theme`] (theme element
+/// rules) and [`sync_backdrop`] (wallpaper). Hooks attach only when at least
+/// one is `true`.
 static WANTED_PLUGINS: AtomicBool = AtomicBool::new(false);
 static WANTED_THEME: AtomicBool = AtomicBool::new(false);
+static WANTED_BACKDROP: AtomicBool = AtomicBool::new(false);
 /// Patching waits for the UI thread: a message for [`on_ui_thread`] is posted,
 /// or is posted once the UI thread has a window to take it
 /// ([`host_window_changed`]).
@@ -196,7 +210,7 @@ pub(crate) fn has_allocator() -> bool {
 pub unsafe fn init(base_live: usize, sigs: &GpuiSigs) {
    // The loader boots on Discord's main thread, before its entry point.
    crate::native_input::remember_boot_thread();
-   let Some(t) = sigs.ui_tap else {
+   let Some(t) = sigs.ui_tap.as_ref() else {
       log::info!("ui_tap: not available in this Discord build, UI plugins stay inactive");
       return;
    };
@@ -254,6 +268,21 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs) {
       style_font_family_off.unwrap_or(usize::MAX),
       Ordering::Release,
    );
+   MOUSE_MOVE_VEC_OFF.store(
+      enable_listeners
+         .then_some(t.mouse_move_vec_off)
+         .flatten()
+         .unwrap_or(usize::MAX),
+      Ordering::Release,
+   );
+   MOUSE_EXIT_VEC_OFF.store(
+      enable_listeners
+         .then_some(t.mouse_exit_vec_off)
+         .flatten()
+         .unwrap_or(usize::MAX),
+      Ordering::Release,
+   );
+   keep_boxes::init(base_live, t.keep_boxes_patch.clone());
    let _ = SYMS.set(TapSyms {
       div_layout: at(t.div_layout_rva),
       text_model: t.text_model_rva.map(at),
@@ -281,6 +310,18 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs) {
 /// Returns the validated `StyleRefinement::font_family` offset when available.
 pub(super) fn style_font_family_off() -> Option<usize> {
    let off = STYLE_FONT_FAMILY_OFF.load(Ordering::Acquire);
+   (off != usize::MAX).then_some(off)
+}
+
+/// Returns the proven `Interactivity::mouse_move_listeners` offset when live.
+pub(super) fn mouse_move_vec_off() -> Option<usize> {
+   let off = MOUSE_MOVE_VEC_OFF.load(Ordering::Acquire);
+   (off != usize::MAX).then_some(off)
+}
+
+/// Returns the proven `Interactivity::mouse_exit_listeners` offset when live.
+pub(super) fn mouse_exit_vec_off() -> Option<usize> {
+   let off = MOUSE_EXIT_VEC_OFF.load(Ordering::Acquire);
    (off != usize::MAX).then_some(off)
 }
 
@@ -384,6 +425,17 @@ fn attach_waits_for_ui_thread() -> bool {
    needs_attach() && crate::native_input::off_ui_thread()
 }
 
+/// Whether patching `keep_boxes` has to wait for Discord's UI thread (same
+/// reason as [`attach_waits_for_ui_thread`]: Windows patches code without
+/// stopping threads).
+fn keep_boxes_waits_for_ui_thread() -> bool {
+   #[cfg(test)]
+   if let Some(waits) = tests::fake_attach_waits() {
+      return waits;
+   }
+   crate::native_input::off_ui_thread()
+}
+
 /// Leaves patching to the UI thread, where [`on_ui_thread`] syncs again. A
 /// message that cannot be posted yet goes with the next sync or the next host
 /// window.
@@ -410,6 +462,15 @@ pub fn sync(wanted: bool) {
    let _guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
    WANTED_PLUGINS.store(wanted, Ordering::Release);
    apply_wanted_locked(false);
+}
+
+/// Keeps the hooks attached while a wallpaper shows, so that the lists end
+/// above the panel with the user's name (`under_panel`).
+pub(crate) fn sync_backdrop(wanted: bool) {
+   let _guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+   if WANTED_BACKDROP.swap(wanted, Ordering::AcqRel) != wanted {
+      apply_wanted_locked(false);
+   }
 }
 
 /// Syncs compiled Sunbird element rules from `ThemeEngine` into `theme_paint`,
@@ -458,6 +519,8 @@ pub fn sync_theme() {
                || (r.needs_text_hook() && !crate::theme_paint::paint_glyph_handled())
          });
       let ui_rules = needs_div.then_some(active_rules).flatten();
+      let has_snow_rules = ui_rules.as_ref().is_some_and(|r| r.has_snow_effect());
+      crate::lying_snow::on_theme_rules_changed(has_snow_rules);
       let changed = set_theme_rules_locked(ui_rules);
       WANTED_THEME.store(needs_div, Ordering::Release);
       apply_wanted_locked(changed);
@@ -497,7 +560,7 @@ pub(crate) fn on_theme_mode_changed() {
                   loop {
                      while THEME_SYNC_PENDING.swap(false, Ordering::SeqCst) {
                         sync_theme();
-                        crate::bootstrap::reapply_backdrop_for_active_mode();
+                        crate::wallpaper::reapply_for_active_mode();
                      }
                      LINUX_SYNC_RUNNING.store(false, Ordering::SeqCst);
                      if !THEME_SYNC_PENDING.load(Ordering::SeqCst)
@@ -519,9 +582,12 @@ pub(crate) fn draws_main_window() -> bool {
    ACTIVE.load(Ordering::Acquire) && refresh::MAIN_WINDOW.load(Ordering::Acquire) != 0
 }
 
-fn apply_wanted_locked(theme_changed: bool) {
-   let wanted_plugins = WANTED_PLUGINS.load(Ordering::Acquire);
-   let wanted_wasm_ui = crate::wasm_v2_io::has_any_ui_hook()
+fn wanted_wasm_ui() -> bool {
+   #[cfg(test)]
+   if let Some(wanted) = tests::fake_wasm_ui() {
+      return wanted;
+   }
+   crate::wasm_v2_io::has_any_ui_hook()
       || crate::gpui::voice_timer::is_shown()
       || crate::gpui::old_edits::is_any()
       || crate::gpui::member_count::is_on()
@@ -530,9 +596,15 @@ fn apply_wanted_locked(theme_changed: bool) {
       || crate::gpui::mutual_groups::is_on()
       || crate::gpui::notices::is_any()
       // Needs to know which server is open.
-      || crate::plugin_bus::server_hints::shows_crowns();
+      || crate::plugin_bus::server_hints::shows_crowns()
+}
+
+fn apply_wanted_locked(theme_changed: bool) {
+   let wanted_plugins = WANTED_PLUGINS.load(Ordering::Acquire);
+   let wanted_wasm_ui = wanted_wasm_ui();
    let wanted_theme = WANTED_THEME.load(Ordering::Acquire) && !element_rules_poisoned();
-   let wanted = wanted_plugins || wanted_theme || wanted_wasm_ui;
+   let wanted_backdrop = WANTED_BACKDROP.load(Ordering::Acquire);
+   let wanted = wanted_plugins || wanted_theme || wanted_wasm_ui || wanted_backdrop;
    let was_live = ACTIVE.load(Ordering::Acquire);
    let live = wanted
       && if attach_waits_for_ui_thread() {
@@ -541,6 +613,17 @@ fn apply_wanted_locked(theme_changed: bool) {
       } else {
          attach()
       };
+   let want_boxes = live && (wanted_plugins || wanted_wasm_ui || wanted_theme);
+   let boxes_changed = if keep_boxes::needs_sync(want_boxes) {
+      if keep_boxes_waits_for_ui_thread() {
+         defer_attach();
+         false
+      } else {
+         keep_boxes::sync(want_boxes)
+      }
+   } else {
+      false
+   };
    let plugins_live = live && wanted_plugins;
    let (plugins, config) = if plugins_live {
       ui_plugins()
@@ -556,7 +639,7 @@ fn apply_wanted_locked(theme_changed: bool) {
       }
       relayout
    };
-   let relayout = plugin_relayout || (live && theme_changed) || (was_live != live);
+   let relayout = plugin_relayout || (live && theme_changed) || (was_live != live) || boxes_changed;
    ACTIVE.store(live, Ordering::SeqCst);
    if !live {
       refresh::tap_off(relayout);
@@ -612,7 +695,7 @@ pub fn on_ui_thread() {
    repainted |= crate::theme_node::on_ui_thread();
    if theme_pending {
       sync_theme();
-      crate::bootstrap::reapply_backdrop_for_active_mode();
+      crate::wallpaper::reapply_for_active_mode();
       repainted = true;
    } else if sync_deferred {
       let _guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
@@ -652,4 +735,5 @@ pub fn host_window_changed() {
    refresh::host_window_changed();
 }
 
+#[cfg(test)] mod keep_boxes_tests;
 #[cfg(test)] mod tests;

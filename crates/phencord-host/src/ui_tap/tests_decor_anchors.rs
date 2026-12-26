@@ -424,6 +424,17 @@ fn node_and_text_resolve_ancestor_infos_message_id_member_id_and_legacy_fallback
       ),
       Some(140_000_000_000_000_011)
    );
+   // Only what stands in a line of text is a word.
+   assert!(anchors::is_word("chat-row-42.2.0.0.0.r1"));
+   assert!(anchors::is_word("chat-row-42.2.0.0.kembed-0.1.0.r12"));
+   for other in [
+      "chat-row-42",
+      "chat-row-42.3.0.ktext-0.1",
+      "chat-row-42.r",
+      "row-42.1.r0",
+   ] {
+      assert!(!anchors::is_word(other), "{other}");
+   }
    let mut msg_content_auto =
       make_inter(None, None, Some("message-content-140000000000000011"), None);
    let content_ancestors = [msg_content_auto.as_mut_ptr()];

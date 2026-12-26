@@ -1,6 +1,7 @@
 //! Sunbird-compatible element rules compiler, limits enforcement, and runtime
 //! matcher.
 
+mod images;
 mod matcher;
 mod props;
 mod rule_index;
@@ -8,10 +9,17 @@ mod selector;
 #[cfg(test)] mod tests;
 
 use std::{
-   collections::BTreeMap,
+   collections::{
+      BTreeMap,
+      HashMap,
+   },
    fmt,
 };
 
+pub use images::{
+   resolve_pseudo_image_path,
+   validate_pseudo_image_rel,
+};
 pub use matcher::{
    MatchedDivStyles,
    PathNode,
@@ -25,6 +33,7 @@ use matcher::{
    match_part_style,
    match_text_color,
 };
+use phencord_common::PhencordPaths;
 use props::apply_declaration;
 pub use props::{
    AlignVal,
@@ -36,8 +45,10 @@ pub use props::{
    JustifyVal,
    LengthVal,
    MAX_CONTENT_BYTES,
+   ObjectFitVal,
    OverflowVal,
    PositionVal,
+   PseudoEffect,
 };
 use rule_index::RuleIndex;
 pub use selector::{
@@ -140,6 +151,22 @@ pub struct ElementRules {
 }
 
 impl ElementRules {
+   /// Resolves and validates all `content: url(...)` paths in this rule set
+   /// once against `paths`, populating `content_image_path` and updating
+   /// `has_before_content` / `has_after_content`.
+   pub fn resolve_content_images(&mut self, paths: &PhencordPaths) {
+      let mut cache = HashMap::new();
+      images::resolve_rules_images(self, paths, &mut cache);
+   }
+
+   pub(crate) fn resolve_content_images_with_cache(
+      &mut self,
+      paths: &PhencordPaths,
+      cache: &mut HashMap<String, Option<String>>,
+   ) {
+      images::resolve_rules_images(self, paths, cache);
+   }
+
    /// Returns `true` when there are zero compiled rules in this mode.
    pub fn is_empty(&self) -> bool {
       self.rules.is_empty()
@@ -149,6 +176,16 @@ impl ElementRules {
    /// surface.
    pub fn has_any_rules(&self) -> bool {
       !self.rules.is_empty()
+   }
+
+   /// Returns `true` when at least one `::before` / `::after` rule uses
+   /// `-phencord-effect: snow` with a renderable image.
+   pub fn has_snow_effect(&self) -> bool {
+      self.rules.iter().any(|r| {
+         matches!(r.selector.target, RuleTarget::Before | RuleTarget::After)
+            && r.style.effect == Some(PseudoEffect::Snow)
+            && (r.style.content_image_path.is_some() || !r.style.content_pick_paths.is_empty())
+      })
    }
 
    /// Returns `true` when at least one container, hover, or
@@ -288,13 +325,13 @@ impl ElementRules {
          RuleTarget::Container => self.container_index.insert(idx, &rule.selector),
          RuleTarget::ContainerHover => self.hover_index.insert(idx, &rule.selector),
          RuleTarget::Before => {
-            if rule.style.content.is_some() {
+            if rule.style.has_renderable_content() {
                self.has_before_content = true;
             }
             self.before_index.insert(idx, &rule.selector);
          },
          RuleTarget::After => {
-            if rule.style.content.is_some() {
+            if rule.style.has_renderable_content() {
                self.has_after_content = true;
             }
             self.after_index.insert(idx, &rule.selector);
@@ -378,6 +415,24 @@ pub(crate) fn compile_element_rules(
                Ok(()) => total_props += 1,
                Err(why) => out.push_problem(&block.file, decl.line, why),
             }
+         }
+
+         if style.effect.is_some() && style.content_image.is_none() {
+            out.push_problem(
+               &block.file,
+               block.line,
+               "-phencord-effect requires content: url(...) in the same rule",
+            );
+            style.effect = None;
+         }
+         if !style.content_picks.is_empty() && style.content_image.is_none() {
+            out.push_problem(
+               &block.file,
+               block.line,
+               "-phencord-pick requires content: url(...) in the same rule",
+            );
+            style.content_picks.clear();
+            style.content_pick_paths.clear();
          }
 
          if style.is_empty() {

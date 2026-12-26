@@ -108,17 +108,14 @@ fn resolve_login_keychain() -> Result<PathBuf> {
          }
       }
    }
-   let home = env::var_os("HOME")
-      .filter(|v| !v.is_empty())
-      .context("HOME environment variable is not set")?;
-   let fallback = PathBuf::from(home)
-      .join("Library")
-      .join("Keychains")
-      .join("login.keychain-db");
-   if fallback.is_file() {
-      return Ok(fallback);
-   }
-   bail!("user login keychain not found at {}", fallback.display())
+   usual_keychain().context("user login keychain not found")
+}
+
+/// The keychain every account has, whatever its default one is today.
+fn usual_keychain() -> Option<PathBuf> {
+   let home = env::var_os("HOME").filter(|v| !v.is_empty())?;
+   let path = PathBuf::from(home).join("Library/Keychains/login.keychain-db");
+   path.is_file().then_some(path)
 }
 
 pub(super) fn reject_symlink(path: &Path, label: &str) -> Result<()> {
@@ -176,14 +173,26 @@ fn read_regular_text(path: &Path, label: &str) -> Result<String> {
    Ok(raw.trim().to_owned())
 }
 
-pub(super) fn verify_identity_in_keychain(id: &LocalSignerIdentity) -> Result<()> {
+/// Whether this keychain holds the identity, or without one any keychain macOS
+/// searches. A locked keychain lists what is in it too.
+fn is_listed(sha1: &str, keychain: Option<&Path>) -> Result<bool> {
    let found = run_cmd_checked(
       Command::new("/usr/bin/security")
          .args(["find-identity", "-p", "codesigning"])
-         .arg(&id.keychain_path),
+         .args(keychain),
       "security find-identity",
    )?;
-   if !found.to_ascii_uppercase().contains(&id.sha1) {
+   Ok(found.to_ascii_uppercase().contains(sha1))
+}
+
+/// Whether another keychain has the identity. The usual one is asked by its
+/// name too, because it can be missing among those macOS searches.
+fn is_elsewhere(sha1: &str, usual: Option<&Path>) -> Result<bool> {
+   Ok(is_listed(sha1, None)? || (usual.is_some() && is_listed(sha1, usual)?))
+}
+
+pub(super) fn verify_identity_in_keychain(id: &LocalSignerIdentity) -> Result<()> {
+   if !is_listed(&id.sha1, Some(&id.keychain_path))? {
       bail!(
          "signing identity {} not found in {}",
          id.sha1,
@@ -193,6 +202,9 @@ pub(super) fn verify_identity_in_keychain(id: &LocalSignerIdentity) -> Result<()
    Ok(())
 }
 
+/// The recorded identity, or `None` when there is none any more. Somebody can
+/// delete the key in Keychain Access, and then nothing brings it back: the next
+/// signature needs a new one, and macOS asks for its permissions again.
 fn load_existing_identity_locked(
    signing_dir: &Path,
    target_keychain: &Path,
@@ -212,19 +224,20 @@ fn load_existing_identity_locked(
    }
    let sha1_raw = read_regular_text(&sha_path, "signing identity")?;
    let sha1 = validate_sha1_hex(&sha1_raw)?;
-   let id = LocalSignerIdentity {
-      keychain_path: target_keychain.to_path_buf(),
-      sha1,
-   };
-   verify_identity_in_keychain(&id).with_context(|| {
-      format!(
-         "recorded signing identity {} is missing from {}; \
+   if is_listed(&sha1, Some(target_keychain))? {
+      return Ok(Some(LocalSignerIdentity {
+         keychain_path: target_keychain.to_path_buf(),
+         sha1,
+      }));
+   }
+   if is_elsewhere(&sha1, usual_keychain().as_deref())? {
+      bail!(
+         "recorded signing identity {sha1} is missing from {}, another keychain has it; \
           refusing to rotate certificate automatically so macOS permissions are not reset",
-         id.sha1,
-         id.keychain_path.display()
-      )
-   })?;
-   Ok(Some(id))
+         target_keychain.display()
+      );
+   }
+   Ok(None)
 }
 
 pub(crate) fn ensure_local_signer_in(
@@ -291,10 +304,14 @@ fn codesign_adhoc(target: &Path, deep: bool) -> Result<()> {
 /// and stored in `target_keychain`.
 ///
 /// When `create_if_missing` is `true`, provisions the local signer once if no
-/// `identity.sha1` exists yet. If `identity.sha1` ALREADY exists on disk but
-/// the certificate is missing or unreadable in `target_keychain`, fails closed
-/// rather than silently downgrading to ad-hoc signing (which would reset macOS
-/// TCC permissions).
+/// `identity.sha1` exists yet or its key was deleted. If `identity.sha1`
+/// exists and the keychain cannot be read, or another keychain holds the key,
+/// fails closed rather than silently downgrading to ad-hoc signing (which would
+/// reset macOS TCC permissions).
+///
+/// Otherwise Phencord has just been taken out, and without a signature macOS
+/// does not start Discord any more. A key that cannot be used, because somebody
+/// denied it for example, does not stop that.
 pub(crate) fn sign_macos_target_in(
    target: &Path,
    deep: bool,
@@ -304,24 +321,31 @@ pub(crate) fn sign_macos_target_in(
    preauthorize_codesign_for_test: Option<&str>,
 ) -> Result<MacosSignMode> {
    let id_exists = fs::symlink_metadata(signing_dir.join(IDENTITY_SHA1_FILE)).is_ok();
-   let identity = if create_if_missing {
-      match ensure_local_signer_in(signing_dir, target_keychain, preauthorize_codesign_for_test) {
-         Ok(id) => Some(id),
-         Err(err) if id_exists => return Err(err),
-         Err(err) => {
-            eprintln!(
-               "Warning: persistent macOS signer unavailable ({err:#}); falling back to ad-hoc signing"
-            );
-            None
-         },
-      }
-   } else {
-      load_existing_signer_in(signing_dir, target_keychain)?
+   let sign_with_key = || {
+      let identity = if create_if_missing {
+         match ensure_local_signer_in(signing_dir, target_keychain, preauthorize_codesign_for_test)
+         {
+            Ok(id) => Some(id),
+            Err(err) if id_exists => return Err(err),
+            Err(err) => {
+               eprintln!(
+                  "Warning: persistent macOS signer unavailable ({err:#}); falling back to ad-hoc signing"
+               );
+               None
+            },
+         }
+      } else {
+         load_existing_signer_in(signing_dir, target_keychain)?
+      };
+      identity
+         .map(|id| codesign_with_identity(target, deep, &id).map(|()| id.sha1))
+         .transpose()
    };
-
-   if let Some(id) = identity {
-      codesign_with_identity(target, deep, &id)?;
-      return Ok(MacosSignMode::PersistentIdentity(id.sha1));
+   match sign_with_key() {
+      Ok(Some(sha1)) => return Ok(MacosSignMode::PersistentIdentity(sha1)),
+      Ok(None) => {},
+      Err(err) if create_if_missing => return Err(err),
+      Err(err) => eprintln!("Warning: {err:#}; falling back to ad-hoc signing"),
    }
 
    codesign_adhoc(target, deep)?;

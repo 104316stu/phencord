@@ -8,6 +8,7 @@ use phencord_sdk::{
    CxV2,
    HostApiV2,
    NoSettings,
+   ParentTarget,
    Plugin,
    PluginError,
    PluginManifest,
@@ -15,6 +16,16 @@ use phencord_sdk::{
    PluginV2,
    PresenceFilterPolicy,
    UiActionEvent,
+   UiBoxSpec,
+   UiColor,
+   UiElement,
+   UiIconButtonSpec,
+   UiInsert,
+   UiLeafElement,
+   UiLeafTarget,
+   UiNodeSnapshot,
+   UiOp,
+   UiTarget,
 };
 use serde_json::{
    Value,
@@ -23,6 +34,7 @@ use serde_json::{
 
 pub const STORE_KEY: &str = "state";
 pub const PANEL_ID: &str = "gameActivityToggle";
+pub const ACTION_TOGGLE_GAME: &str = "toggle_game";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameActivityState {
@@ -78,17 +90,52 @@ fn policy_for(st: GameActivityState) -> Option<PresenceFilterPolicy> {
    })
 }
 
+/// The row beside the own name with the microphone, headphones and settings.
+fn user_panel_targets() -> Vec<UiTarget> {
+   vec![UiTarget::ParentOf(ParentTarget {
+      child: UiLeafTarget::IdOrAutomation("user-panel-settings".to_owned()),
+      depth: 1,
+   })]
+}
+
+/// The red of a muted microphone.
+const RED: UiColor = UiColor::Rgba(0xDA3E44FF);
+
+/// As quiet as its neighbors, and red while the game is hidden.
+fn game_button(shown: bool) -> UiElement {
+   let (tooltip, color) = if shown {
+      ("Hide Game Activity", None)
+   } else {
+      ("Show Game Activity", Some(RED))
+   };
+   let button = UiLeafElement::IconButton(UiIconButtonSpec {
+      action_id: ACTION_TOGGLE_GAME.to_owned(),
+      icon_name: "GameController".to_owned(),
+      tooltip: Some(tooltip.to_owned()),
+      target_id: None,
+      payload_json: None,
+      color,
+      active: !shown,
+   });
+   // A row puts it in the middle, level with its neighbors.
+   UiElement::Row(UiBoxSpec {
+      gap_px:     None,
+      padding_px: None,
+      children:   vec![button],
+   })
+}
+
 #[phencord_sdk::plugin_v2(
     id = "gameActivityToggle",
     name = "GameActivityToggle",
-    description = "Hides your game, and with the second switch your Spotify activity, from other people. The switches are in Settings > Phencord > Phencord Toolbox and are remembered across restarts.",
+    description = "Puts a button beside your microphone that hides the game you are playing",
     authors = ["aerosstube"],
     tags = ["Activity", "Shortcuts"],
     default_enabled = false,
     requires_restart = false,
     needs = [LocalStore, UiSurface],
-    needs_v2 = [PresenceControl, SettingsPanelSnapshot],
-    hooks = [UiAction],
+    needs_v2 = [PresenceControl, SettingsPanelSnapshot, UiTapLayout],
+    hooks = [UiAction, UiLayout],
 )]
 #[derive(Debug, Default)]
 pub struct GameActivityToggle {
@@ -192,6 +239,7 @@ impl PluginV2 for GameActivityToggle {
    }
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      cx.ui_tap().set_ui_targets(&user_panel_targets())?;
       let saved = cx
          .store()
          .get(STORE_KEY)
@@ -213,9 +261,20 @@ impl PluginV2 for GameActivityToggle {
 
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.enabled = false;
+      let _ = cx.ui_tap().set_ui_targets(&[]);
       let _ = cx.ui_tap().clear_panel_snapshot(PANEL_ID);
       let _ = cx.presence().set_presence_filter(None);
       let _ = cx.presence().request_presence_publish();
+   }
+
+   fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+      if !self.enabled || node.matched_target_idx != 0 {
+         return Vec::new();
+      }
+      vec![UiOp::InsertElement(UiInsert {
+         index:   0,
+         element: game_button(self.state.show_current_game),
+      })]
    }
 
    fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
@@ -237,6 +296,7 @@ impl PluginV2 for GameActivityToggle {
       let _ = cx.presence().set_presence_filter(policy.as_ref());
       let _ = cx.ui_tap().publish_panel_snapshot(PANEL_ID, &encoded);
       let _ = cx.presence().request_presence_publish();
+      let _ = cx.ui().request_refresh();
    }
 }
 

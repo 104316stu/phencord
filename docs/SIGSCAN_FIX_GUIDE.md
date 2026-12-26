@@ -59,6 +59,8 @@ cargo build --release --bin phencord
 
 Вся тяжёлая линейная работа по поиску ссылок на строки и константы сосредоточена в одном проходе `locate_all` в [`crates/phencord-sigscan/src/locate/batch.rs`](../crates/phencord-sigscan/src/locate/batch.rs). Сначала собираются наборы целевых адресов (`rodata_set`, слоты `&str`, таблицы локаций `.rs`), затем вызывается один общий `find_code_refs(img, &all_targets)`, и уже из найденных функций строятся графы вызовов (`func_decode::find_callers`, `func_decode::func_calls`).
 
+Сам код и данные `locate_all` обходит один раз, в начале. Временный индекс из [`crates/phencord-sigscan/src/index/`](../crates/phencord-sigscan/src/index/mod.rs) запоминает все вызовы, ссылки, указатели и `core::panic::Location`, а `find_callers`, `find_code_refs`, `index::data_pointers` и остальные поиски отвечают из него. Окно Discord не появляется, пока поиск не закончен, поэтому новый локатор спрашивает индекс, а не обходит `img.text` или `img.data` ещё раз.
+
 ---
 
 ## 3. Инструменты разбора бинарников

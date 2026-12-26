@@ -149,13 +149,14 @@ fn spoofed_capabilities_never_become_the_real_account() {
 
 #[test]
 fn each_switch_spoofs_only_its_own_capabilities() {
-   let spoofed = |flags: SpoofFlags| {
+   let spoofed_at = |stream_t1_off: usize, flags: SpoofFlags| {
       let mut caps = [0u8; USER_CAPS_SIZE];
-      spoof_user_caps(&mut caps, flags, 0x4F);
+      spoof_user_caps(&mut caps, flags, stream_t1_off);
       (0..USER_CAPS_SIZE)
          .filter(|&i| caps[i] != 0)
          .collect::<Vec<_>>()
    };
+   let spoofed = |flags| spoofed_at(0x4F, flags);
    let none = SpoofFlags {
       master:        true,
       client_themes: false,
@@ -193,16 +194,16 @@ fn each_switch_spoofs_only_its_own_capabilities() {
       [0x4F, 0x50]
    );
 
-   let mut caps_new = [0u8; USER_CAPS_SIZE];
-   spoof_user_caps(&mut caps_new, ALL_ON, 0x50);
-   assert_eq!((caps_new[0x4F], caps_new[0x50], caps_new[0x51]), (0, 1, 1));
-   assert_eq!(
-      spoofed(SpoofFlags {
-         client_themes: true,
-         ..none
-      }),
-      [0x40, 0x4A, 0x4B, 0x4C]
-   );
+   let themes = SpoofFlags {
+      client_themes: true,
+      ..none
+   };
+   assert_eq!(spoofed(themes), [0x40, 0x4A, 0x4B, 0x4C]);
+   // 2.0.101686 put one more feature before them.
+   assert_eq!(spoofed_at(0x50, themes), [0x40, 0x4B, 0x4C, 0x4D]);
+   assert_eq!(spoofed_at(0x50, ALL_ON), [
+      0x40, 0x42, 0x43, 0x44, 0x45, 0x4B, 0x4C, 0x4D, 0x50, 0x51,
+   ]);
 }
 
 // Discord's sticker check answers and `format_type` values.

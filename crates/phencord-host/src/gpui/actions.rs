@@ -46,6 +46,8 @@ pub(super) enum Action {
    // Switches
    ToggleCustomCss,
    ToggleBackdrop,
+   ToggleSnow,
+   ToggleLyingSnow,
    ToggleStartupTimings,
    ToggleSafeMode,
    ToggleAutoUpdate,
@@ -62,7 +64,12 @@ pub(super) enum Action {
    ToggleFakeNitroDisableEmbedCheck,
    TogglePlugin(String),
    TogglePluginSettingBool(String, String),
-   ToggleTheme(String),
+   /// Puts a theme on, or takes it off when it is the one that is on.
+   WearTheme(String),
+   /// Makes a theme of a picture in the backgrounds folder and puts it on.
+   WearPicture(String),
+   /// The same with a picture from anywhere.
+   AddPicture,
    ToggleThemeParamBool(String, String),
    // Navigation / filters / selects / native inputs / plugin modal
    SetThemesSubTab(u8),
@@ -91,6 +98,8 @@ pub(super) enum Action {
    SelectWallpaperFit,
    SelectUpdateChannel,
    SetUpdateChannel(u8),
+   SelectCheckEvery,
+   SetCheckEvery(u32),
    SetFakeNitroEmojiSize(u32),
    SetFakeNitroStickerSize(u32),
    ResetFakeNitroDefaults,
@@ -99,7 +108,6 @@ pub(super) enum Action {
    ResetThemeParams(String),
    // Native Wallpaper controls
    ChooseWallpaperImage,
-   ClearWallpaperImage,
    SetWallpaperBlur(u16),
    SetWallpaperDim(u16),
    SetWallpaperOpacity(u16),

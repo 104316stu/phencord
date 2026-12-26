@@ -16,6 +16,9 @@ SCHEMA_V49 = 49
 SCHEMA_V50 = 50
 SCHEMA_V51 = 51
 SCHEMA_V52 = 52
+SCHEMA_V53 = 53
+SCHEMA_V54 = 54
+SCHEMA_V55 = 55
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -74,6 +77,11 @@ ACTIONS_OPS_FIELDS = (
     "mark_guilds_read_spawn_rva", "mark_guilds_read_detach_rva",
     "mark_guilds_read_fut_size", "pick_status_rva", "status_label_rva",
 )
+ACTIONS_OPS_MARK_GUILDS_LEGACY_FIELDS = (
+    "mark_guilds_read_spawn_rva", "mark_guilds_read_detach_rva",
+    "mark_guilds_read_fut_size",
+)
+ACTIONS_OPS_V54_OPTIONAL_FIELDS = ("mark_guilds_read_fn_rva",)
 
 MENU_FIELDS = (
     "convert_app_menu_rva", "msg_menu_items_rva", "guild_menu_items_rva",
@@ -127,6 +135,13 @@ GPUI_REQUIRED_INTS = (
     "select_selected_off",
 )
 
+# Only there Phencord can call into Discord's window. Windows has a solid layer to hide as well.
+_WINDOW_SWITCH_FIELDS = ("window_vtable_rva", "set_background_rva")
+WINDOW_BACKGROUND_V53_FIELDS = {
+    ("macho", "arm64"): _WINDOW_SWITCH_FIELDS,
+    ("pe", "x64"): (*_WINDOW_SWITCH_FIELDS, "hwnd_off", "hide_base_layer_rva"),
+}
+
 PLUGIN_HOOKS_REQUIRED_INTS = (
     "sound_cmd_send_rva", "call_idle_poll_rva", "gateway_dispatch_rva",
     "voice_join_guard_rva", "experiments_page_vis_rva", "presence_update_rva",
@@ -144,6 +159,7 @@ PLUGIN_HOOKS_ELF_OPTIONAL_PATCHES = frozenset({
 })
 
 PH_PRESENCE_LOOP_FIELDS = ("idle_task_poll_rva", "presence_publish_rva")
+PH_PRESENCE_LOOP_V54_FIELDS = ("idle_threshold_off",)
 PH_CLIENT_FIELDS = (
     "message_alert_rva", "afk_move_rva", "afk_disconnect_rva", "remote_volume_rva",
     "select_channel_rva", "voice_tick_rva", "streamer_set_rva", "streamer_get_rva",
@@ -156,6 +172,7 @@ PH_COMPOSER_FIELDS = (
     "chat_pane_intention_off", "chat_pane_burst_off", "quick_reactions_take_rva",
     "hover_bar_shift_rva",
 )
+PH_COMPOSER_V54_FIELDS = ("sticker_picked_rva",)
 PH_MESSAGE_GATE_FIELDS = (
     "jump_alert_rva", "jump_gate_rva", "jump_confirm_defer_rva",
     "forum_post_to_value_rva", "upload_filename_off", "upload_map_insert_rva",
@@ -211,6 +228,14 @@ PH_WAVE4E_REQUIRED_FIELDS = (
     "user_mention_vtable_rva",
     "role_mention_vtable_rva",
 )
+# Nobody looks for them since schema 54.
+PH_WAVE4E_UNTIL_V53_FIELDS = frozenset({
+    "mention_bounds_overlay_rva",
+    "mention_div_children_rva",
+    "bind_user_mention_rva",
+    "user_mention_vtable_rva",
+    "role_mention_vtable_rva",
+})
 PH_WAVE4E_MACOS_ARM64_ONLY_FIELDS = frozenset({
     "nav_upload_file_typeid_rva",
     "nav_upload_file_handler_rva",
@@ -247,6 +272,32 @@ PH_CHANNEL_LIST_V52_REQUIRED_FIELDS = (
 PH_CHANNEL_LIST_V52_NOT_ON_WIN_ARM64_FIELDS = frozenset({
     "channel_list_update_rva",
     "announce_games_rva",
+})
+PH_SCHEMA_V54_WAVE3_REQUIRED_FIELDS = (
+    "media_pip_settings_rva",
+    "gif_view_new_rva",
+    "gif_view_load_rva",
+    "gif_view_struct_len",
+    "gif_view_page_off",
+    "emoji_view_new_rva",
+    "emoji_view_sends_burst_rva",
+    "emoji_view_struct_len",
+    "emoji_view_intention_off",
+    "emoji_view_burst_off",
+    "relative_time_rva",
+    "relative_time_next_rva",
+    "mosaic_targets_rva",
+    "lossy_preview_rva",
+    "avatar_render_rva",
+    "avatar_mobile_off",
+    "avatar_status_off",
+    "avatar_color_off",
+)
+# Not yet resolved on Windows ARM64 2.0.102043.
+PH_SCHEMA_V54_NOT_ON_WIN_ARM64_FIELDS = frozenset({
+    "media_pip_settings_rva",
+    "relative_time_rva",
+    "relative_time_next_rva",
 })
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}

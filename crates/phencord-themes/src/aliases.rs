@@ -267,6 +267,50 @@ fn expand_text(vars: &BTreeMap<String, String>, tokens: &mut BTreeMap<String, Co
    }
 }
 
+/// What Discord fills with its own blue to say that it is on, chosen or done.
+const CHOSEN: &[&str] = &[
+   "switch-background-selected-default",
+   "radio-background-selected-default",
+   "checkbox-background-selected-default",
+   "slider-indicator-background",
+   "progressbar-indicator-background",
+   "input-border-active",
+   "reaction-border-reacted-default",
+   "reaction-text-reacted-default",
+   "togglebutton-border-selected",
+   "chat-input-send-button-active-background",
+   "switch-thumb-icon-active",
+];
+const CHOSEN_UNDER_THE_MOUSE: &[&str] = &[
+   "switch-background-selected-hover",
+   "switch-background-active",
+   "radio-background-selected-hover",
+   "radio-background-active",
+   "checkbox-background-selected-hover",
+   "checkbox-background-active",
+];
+/// The same blue, but one can see through it.
+const TINTED: &[&str] = &[
+   "reaction-background-reacted-default",
+   "reaction-background-reacted-hover",
+   "togglebutton-background-selected",
+   "togglebutton-background-selected-hover",
+];
+/// Words and signs on all of these. Discord has them in white, which nobody can
+/// read on a light accent.
+const ON_ACCENT: &[&str] = &[
+   "control-primary-text-default",
+   "control-primary-text-hover",
+   "control-primary-text-active",
+   "control-primary-icon-default",
+   "control-primary-icon-hover",
+   "control-primary-icon-active",
+   "switch-thumb-background-selected-default",
+   "checkbox-icon-active",
+   "radio-thumb-background-active",
+   "chat-input-send-button-icon-active-tint",
+];
+
 fn expand_accents_and_borders(
    vars: &BTreeMap<String, String>,
    mode: ThemeMode,
@@ -299,6 +343,8 @@ fn expand_accents_and_borders(
          ],
          accent,
       );
+      set_many(tokens, CHOSEN, accent);
+      set_many(tokens, TINTED, accent.with_alpha(0x3D));
       let hover =
          pick_color(vars, &["--accent-2"]).unwrap_or_else(|| accent.shift_lightness(0.06 * dir));
       set_many(
@@ -310,10 +356,8 @@ fn expand_accents_and_borders(
          ],
          hover,
       );
-      tokens.insert(
-         "control-primary-text-default".to_owned(),
-         accent.contrasting_foreground(),
-      );
+      set_many(tokens, CHOSEN_UNDER_THE_MOUSE, hover);
+      set_many(tokens, ON_ACCENT, accent.contrasting_foreground());
    } else if let Some(accent2) = pick_color(vars, &["--accent-2"]) {
       set_many(
          tokens,
@@ -447,4 +491,72 @@ pub fn map_var_to_phoenix_tokens(var_name: &str) -> Vec<String> {
       _ => return vec![stripped.to_owned()],
    };
    mapped.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   fn colors(vars: &[(&str, &str)], mode: ThemeMode) -> BTreeMap<String, Color> {
+      let vars = vars
+         .iter()
+         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+         .collect();
+      expand_semantic_colors(&vars, mode)
+   }
+
+   #[test]
+   fn whatever_is_chosen_has_the_accent_and_can_be_read() {
+      for (hex, mode) in [("#f2b84b", ThemeMode::Dark), ("#bd352a", ThemeMode::Light)] {
+         let accent = parse_css_color(hex).expect("color");
+         let tokens = colors(&[("--accent", hex)], mode);
+         for name in CHOSEN {
+            assert_eq!(tokens[*name], accent, "{name}");
+         }
+         for name in TINTED {
+            assert_eq!(tokens[*name], accent.with_alpha(0x3D), "{name}");
+         }
+         for on in ON_ACCENT {
+            for under in ["control-primary-background-default"]
+               .iter()
+               .chain(CHOSEN_UNDER_THE_MOUSE)
+            {
+               let contrast = tokens[*on].contrast_ratio(tokens[*under]);
+               assert!(contrast >= 4.0, "{hex}: {on} on {under} is {contrast}");
+            }
+         }
+      }
+   }
+
+   #[test]
+   fn a_theme_can_name_these_colors_itself() {
+      let tokens = colors(
+         &[
+            ("--accent", "#f2b84b"),
+            ("--switch-background-selected-default", "#00ff00"),
+         ],
+         ThemeMode::Dark,
+      );
+      assert_eq!(
+         tokens["switch-background-selected-default"],
+         Color::rgba(0, 255, 0, 255)
+      );
+      assert_eq!(
+         tokens["radio-background-selected-default"],
+         tokens["text-brand"]
+      );
+   }
+
+   #[test]
+   fn without_an_accent_they_stay_as_they_are_in_discord() {
+      let tokens = colors(&[("--background-primary", "#101010")], ThemeMode::Dark);
+      for name in CHOSEN
+         .iter()
+         .chain(CHOSEN_UNDER_THE_MOUSE)
+         .chain(TINTED)
+         .chain(ON_ACCENT)
+      {
+         assert!(!tokens.contains_key(*name), "{name}");
+      }
+   }
 }

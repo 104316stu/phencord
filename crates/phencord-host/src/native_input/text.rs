@@ -1,4 +1,10 @@
-//! Bounds and cleans the text that reaches an input.
+//! UTF-8 bounds, text sanitization, and Windows UTF-16 surrogate decoding for
+//! native in-Discord inputs.
+#![forbid(unsafe_code)]
+
+/// Maximum UTF-8 byte length accepted by any native Phencord text input
+/// (prevents OOM / huge `config.json`).
+pub const MAX_INPUT_BYTES: usize = 16_384;
 
 pub(super) fn truncate_utf8_to_max(s: &str, max_bytes: usize) -> String {
    if s.len() <= max_bytes {

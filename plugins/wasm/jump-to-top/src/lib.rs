@@ -95,7 +95,7 @@ pub fn build_top_route(guild_id: Option<&str>, channel_id: &str) -> Option<NavRo
 #[phencord_sdk::plugin_v2(
     id = "jumpToTop",
     name = "JumpToTop",
-    description = "Adds a button to jump to the first message in a channel",
+    description = "Puts a button in the channel header that opens the oldest message",
     authors = ["aerosstube"],
     tags = ["Chat", "Utility"],
     default_enabled = false,

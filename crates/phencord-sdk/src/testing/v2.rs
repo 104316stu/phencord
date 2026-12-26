@@ -119,6 +119,8 @@ pub struct MockHostV2 {
    pub open_urls:               Vec<String>,
    pub composer_replaces:       Vec<String>,
    pub http_requests:           Vec<(u64, HttpRequest)>,
+   /// How many more requests pass before the limit. `None` lets all pass.
+   pub http_left:               Option<usize>,
    pub cancelled_http:          Vec<u64>,
    pub sent_messages:           Vec<SentMessageRecord>,
    pub edited_messages:         Vec<EditedMessageRecord>,

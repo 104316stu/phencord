@@ -1,4 +1,7 @@
-use std::collections::HashSet;
+use std::{
+   collections::HashSet,
+   ops::Range,
+};
 
 use crate::image::{
    CodeRef,
@@ -131,23 +134,102 @@ pub fn decode_insn(pc: u64, word: u32) -> Arm64Insn {
 /// Scans `code` for `ADRP+ADD`, `ADRP+LDR`, and `ADR` references to any address
 /// in `targets`.
 pub fn find_references(code: &Section<'_>, targets: &HashSet<u64>) -> Vec<CodeRef> {
+   find_references_with(code, targets, crate::index::workers_for(code.bytes.len()))
+}
+
+pub(crate) fn find_references_with(
+   code: &Section<'_>,
+   targets: &HashSet<u64>,
+   workers: usize,
+) -> Vec<CodeRef> {
    if targets.is_empty() {
       return Vec::new();
    }
 
-   let mut target_pages = HashSet::with_capacity(targets.len());
-   for &t in targets {
-      target_pages.insert(t & !0xFFF);
+   let words = code.bytes.as_chunks::<4>().0;
+   if words.is_empty() {
+      return Vec::new();
    }
 
+   let mut target_pages = HashSet::with_capacity(targets.len());
+   let mut min_t = u64::MAX;
+   let mut max_t = 0u64;
+   for &t in targets {
+      min_t = min_t.min(t);
+      max_t = max_t.max(t);
+      target_pages.insert(t & !0xFFF);
+   }
+   let min_page = min_t & !0xFFF;
+   let max_page = max_t & !0xFFF;
+
+   let base_va = code.va;
+   let parts = crate::index::split_work_with(words.len(), workers, |range: Range<usize>| {
+      scan_arm64_refs_range(
+         base_va,
+         words,
+         range,
+         targets,
+         &target_pages,
+         min_t,
+         max_t,
+         min_page,
+         max_page,
+      )
+   });
+   parts.into_iter().flatten().collect()
+}
+
+/// Finds the earliest word index `<= start` whose `ADRP` state could still be
+/// live at `start`.
+///
+/// Every non-`ADRP`/`ADR` instruction either resets `active_mask = 0`
+/// (`B`/`BL`/`RET`) or decays every active register's TTL by 1 (from at most
+/// 12). Therefore, walking back past a `B`/`BL`/`RET` or past 12
+/// non-`ADRP`/`ADR` instructions guarantees an identical register state at
+/// `start` to scanning sequentially from word 0.
+fn find_warmup_start(words: &[[u8; 4]], start: usize) -> usize {
+   let mut non_adr = 0u8;
+   let mut idx = start;
+   while idx > 0 {
+      idx -= 1;
+      let word = u32::from_le_bytes(words[idx]);
+      if (word & 0x1F00_0000) == 0x1000_0000 {
+         continue;
+      }
+      if (word & 0x7C00_0000) == 0x1400_0000 || word == 0xD65F_03C0 {
+         return idx + 1;
+      }
+      non_adr += 1;
+      if non_adr >= 12 {
+         return idx + 1;
+      }
+   }
+   0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_arm64_refs_range(
+   base_va: u64,
+   words: &[[u8; 4]],
+   range: Range<usize>,
+   targets: &HashSet<u64>,
+   target_pages: &HashSet<u64>,
+   min_t: u64,
+   max_t: u64,
+   min_page: u64,
+   max_page: u64,
+) -> Vec<CodeRef> {
    let mut refs = Vec::new();
    // Track last ADRP page per register (x0..x30) + remaining window (in insns).
    let mut reg_page = [0u64; 32];
    let mut reg_ttl = [0u8; 32];
    let mut active_mask: u32 = 0;
 
-   let base_va = code.va;
-   for (idx, chunk) in code.bytes.as_chunks::<4>().0.iter().enumerate() {
+   let emit_from = range.start;
+   let warmup_start = find_warmup_start(words, emit_from);
+
+   for (off, chunk) in words[warmup_start..range.end].iter().enumerate() {
+      let idx = warmup_start + off;
       let word = u32::from_le_bytes(*chunk);
       let pc = base_va + (idx as u64) * 4;
 
@@ -159,7 +241,7 @@ pub fn find_references(code: &Section<'_>, targets: &HashSet<u64>) -> Vec<CodeRe
          let imm = sign_extend((immhi << 2) | immlo, 21);
          if (word >> 31) != 0 {
             let page = ((pc & !0xFFF) as i64).wrapping_add(imm << 12) as u64;
-            if target_pages.contains(&page) {
+            if page >= min_page && page <= max_page && target_pages.contains(&page) {
                reg_page[rd] = page;
                reg_ttl[rd] = 12;
                active_mask |= 1u32 << rd;
@@ -167,9 +249,9 @@ pub fn find_references(code: &Section<'_>, targets: &HashSet<u64>) -> Vec<CodeRe
                reg_ttl[rd] = 0;
                active_mask &= !(1u32 << rd);
             }
-         } else {
+         } else if idx >= emit_from {
             let target = (pc as i64).wrapping_add(imm) as u64;
-            if targets.contains(&target) {
+            if target >= min_t && target <= max_t && targets.contains(&target) {
                refs.push(CodeRef {
                   insn_va:   pc,
                   target_va: target,
@@ -187,11 +269,11 @@ pub fn find_references(code: &Section<'_>, targets: &HashSet<u64>) -> Vec<CodeRe
       if (word & 0xFF80_0000) == 0x9100_0000 {
          let rn = ((word >> 5) & 0x1F) as usize;
          let rd = (word & 0x1F) as usize;
-         if (active_mask & (1u32 << rn)) != 0 {
+         if idx >= emit_from && (active_mask & (1u32 << rn)) != 0 {
             let shift = ((word >> 22) & 1) * 12;
             let imm12 = ((word >> 10) & 0xFFF) as u64;
             let cand = reg_page[rn].wrapping_add(imm12 << shift);
-            if targets.contains(&cand) {
+            if cand >= min_t && cand <= max_t && targets.contains(&cand) {
                refs.push(CodeRef {
                   insn_va:   pc,
                   target_va: cand,
@@ -206,11 +288,11 @@ pub fn find_references(code: &Section<'_>, targets: &HashSet<u64>) -> Vec<CodeRe
          // LDR unsigned immediate (1/2/4/8 byte)
          let rn = ((word >> 5) & 0x1F) as usize;
          let rt = (word & 0x1F) as usize;
-         if (active_mask & (1u32 << rn)) != 0 {
+         if idx >= emit_from && (active_mask & (1u32 << rn)) != 0 {
             let size_code = (word >> 30) & 3;
             let imm12 = ((word >> 10) & 0xFFF) as u64;
             let cand = reg_page[rn].wrapping_add(imm12 << size_code);
-            if targets.contains(&cand) {
+            if cand >= min_t && cand <= max_t && targets.contains(&cand) {
                refs.push(CodeRef {
                   insn_va:   pc,
                   target_va: cand,

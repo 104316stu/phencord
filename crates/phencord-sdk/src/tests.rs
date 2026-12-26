@@ -12,6 +12,7 @@ use crate::{
       filter_url_query_params,
       json_id_str,
       normalize_whitespace,
+      note_on_name,
    },
    plugin::{
       Plugin,
@@ -178,6 +179,21 @@ fn pure_helpers_behave_as_expected() {
    );
 
    assert_eq!(normalize_whitespace("  hello\t\n world  "), "hello world");
+
+   // Twenty letters fill the first line of a tooltip, and wider ones sooner.
+   let full = "N".repeat(20);
+   assert_eq!(
+      note_on_name(&full, "3 members"),
+      format!("{full} (3 members)")
+   );
+   assert_eq!(
+      note_on_name(&format!("{full}N"), "3 members"),
+      format!("(3 members) {full}N")
+   );
+   assert_eq!(
+      note_on_name("Клуб любителей", "note"),
+      "(note) Клуб любителей"
+   );
 
    let mut cache = BoundedCache::new(2);
    cache.insert("a".to_owned(), 1);

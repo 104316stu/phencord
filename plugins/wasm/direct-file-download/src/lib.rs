@@ -51,7 +51,7 @@ const MAX_CONCURRENT_DOWNLOADS: usize = 2;
 #[phencord_sdk::plugin_v2(
     id = "directFileDownload.desktop",
     name = "DirectFileDownload",
-    description = "Directly download files from Discord instead of opening them in the browser",
+    description = "Saves attachments straight to your Downloads folder, without a browser tab",
     authors = ["aerosstube"],
     tags = [],
     default_enabled = false,

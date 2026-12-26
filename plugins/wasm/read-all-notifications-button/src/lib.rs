@@ -20,25 +20,33 @@ use phencord_sdk::{
    StoreSnapshotEntry,
    ToastKind,
    UiActionEvent,
-   UiButtonSpec,
+   UiBoxSpec,
    UiElement,
+   UiIconButtonSpec,
+   UiInsert,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
    UiTarget,
+   UiTextSpec,
 };
 
 pub const ACTION_READ_ALL: &str = "read_all_notifications";
 pub const MAX_MARK_GUILDS_CHUNK: usize = 256;
 pub const MAX_TOOLTIP_BYTES: usize = 256;
-const TARGET_RAIL_HOME: u16 = 0;
+/// The column with Home and the servers. Home itself has no room for a button.
+const RAIL_ID: &str = "rail";
+const RAIL_WIDTH_PX: f32 = 72.0;
+/// Width of the icon button the host draws.
+const BUTTON_PX: f32 = 28.0;
 
-/// Verified single target selector matching the server rail home button.
 pub fn read_all_targets() -> Vec<UiTarget> {
-   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-      "rail-home".to_owned(),
-   ))]
+   vec![UiTarget::Leaf(UiLeafTarget::Id(RAIL_ID.to_owned()))]
+}
+
+fn is_rail(node: &UiNodeSnapshot) -> bool {
+   node.matched_target_idx == 0 && node.id_name.as_deref() == Some(RAIL_ID)
 }
 
 fn clamp_utf8(s: &str, max_bytes: usize) -> String {
@@ -52,20 +60,37 @@ fn clamp_utf8(s: &str, max_bytes: usize) -> String {
    s[..end].to_owned()
 }
 
+/// A check mark in the middle of the rail. Nothing can be centred there, so an
+/// empty text and the gap behind it take up the space on the left.
 pub fn read_all_button_element() -> UiElement {
-   UiElement::Leaf(UiLeafElement::Button(UiButtonSpec {
-      action_id:    ACTION_READ_ALL.to_owned(),
-      label:        "Read All".to_owned(),
-      tooltip:      Some(clamp_utf8("Mark all servers as read", MAX_TOOLTIP_BYTES)),
-      target_id:    None,
-      payload_json: None,
-   }))
+   UiElement::Row(UiBoxSpec {
+      gap_px:     Some((RAIL_WIDTH_PX - BUTTON_PX) / 2.0),
+      padding_px: None,
+      children:   vec![
+         UiLeafElement::Text(UiTextSpec {
+            text:         String::new(),
+            color:        None,
+            font_size_px: Some(10.0),
+            bold:         false,
+            tooltip:      None,
+         }),
+         UiLeafElement::IconButton(UiIconButtonSpec {
+            action_id:    ACTION_READ_ALL.to_owned(),
+            icon_name:    "CheckmarkSmall".to_owned(),
+            tooltip:      Some("Mark all servers as read".to_owned()),
+            target_id:    None,
+            payload_json: None,
+            color:        None,
+            active:       false,
+         }),
+      ],
+   })
 }
 
 #[phencord_sdk::plugin_v2(
     id = "readAllNotificationsButton",
     name = "ReadAllNotificationsButton",
-    description = "Read all server notifications with a single button click!",
+    description = "Puts a check mark above the Home button that marks every server as read",
     authors = ["aerosstube"],
     tags = ["Notifications", "Shortcuts"],
     default_enabled = false,
@@ -169,10 +194,13 @@ impl PluginV2 for ReadAllNotificationsButton {
    }
 
    fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.enabled || node.matched_target_idx != TARGET_RAIL_HOME {
+      if !self.enabled || !is_rail(node) {
          return Vec::new();
       }
-      vec![UiOp::PushElement(read_all_button_element())]
+      vec![UiOp::InsertElement(UiInsert {
+         index:   0,
+         element: read_all_button_element(),
+      })]
    }
 
    fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {

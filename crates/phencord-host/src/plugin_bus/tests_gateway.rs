@@ -4,7 +4,9 @@
 
 use std::{
    cell::Cell,
+   ffi::c_void,
    fs,
+   ptr,
    sync::{
       MutexGuard,
       PoisonError,
@@ -16,16 +18,24 @@ use phencord_common::{
    PhencordConfig,
    PhencordPaths,
 };
+use phencord_hook::memory::TrampolinePage;
+use phencord_sigscan::FakeNitroSigs;
 
 use super::{
    ACTIVE_ACCOUNTS,
    ACTIVE_GATEWAY,
+   ATTACHED_CAPS,
+   KEEPS_MESSAGES,
+   ORIG_FROM_STR_MESSAGE,
    ORIG_GATEWAY_DISPATCH,
+   TARGETS,
    install::{
       attach_caps_for,
       ensure_caps,
       hooks_for,
+      tests::RELOCATABLE_BUSY_STUB,
    },
+   messages::detour_from_str_message,
    presence::{
       detour_gateway_dispatch,
       ready_account,
@@ -78,6 +88,16 @@ impl Drop for Env {
    }
 }
 
+struct ForgetTargets;
+
+impl Drop for ForgetTargets {
+   fn drop(&mut self) {
+      *TARGETS.lock().unwrap_or_else(PoisonError::into_inner) = None;
+      ORIG_FROM_STR_MESSAGE.store(0, Ordering::Release);
+      ATTACHED_CAPS.store(0, Ordering::Release);
+   }
+}
+
 /// Shows an event of `connection` to the Gateway observer as Discord would,
 /// with the flags `ensure_caps` raises for the plugins that are on. The caller
 /// holds the plugin test lock.
@@ -111,6 +131,29 @@ fn deliver(state: usize, event: &str, payload: &str) {
          0,
       );
    }
+}
+
+/// Has Discord read a message as it would while no plugin that is on listens to
+/// messages. The caller holds the plugin test lock.
+pub fn read_message_for_tests(payload: &str) {
+   unsafe extern "C" fn fake_from_str(
+      sret: *mut c_void,
+      _: *const u8,
+      _: usize,
+      _: usize,
+      _: usize,
+      _: usize,
+   ) -> *mut c_void {
+      sret
+   }
+   ensure_caps(HookCaps::NONE);
+   ORIG_FROM_STR_MESSAGE.store(fake_from_str as *const () as usize, Ordering::Release);
+   // SAFETY: `payload` outlives the call, and the fake original touches
+   // nothing.
+   unsafe {
+      detour_from_str_message(ptr::null_mut(), payload.as_ptr(), payload.len(), 0, 0, 0);
+   }
+   ORIG_FROM_STR_MESSAGE.store(0, Ordering::Release);
 }
 
 #[test]
@@ -148,6 +191,19 @@ fn observer_is_attached_at_boot_once_plugins_may_be_switched_on() {
    cfg.fake_nitro.enabled = false;
    crate::plugins::init_at_boot(&cfg);
    assert!(!ACTIVE_ACCOUNTS.load(Ordering::Acquire));
+   assert!(!KEEPS_MESSAGES.load(Ordering::Acquire));
+
+   // Stands for the function with which Discord reads a message.
+   let reads_message = TrampolinePage::from_code(&RELOCATABLE_BUSY_STUB).expect("alloc page");
+   let sigs = FakeNitroSigs {
+      from_str_message_rva: Some(reads_message.as_ptr() as u64),
+      ..FakeNitroSigs::default()
+   };
+   // SAFETY: the only address is the one of a live function.
+   unsafe { super::init(0, &sigs) };
+   let _reset = ForgetTargets;
+   crate::plugins::init_at_boot(&cfg);
+   assert_eq!(ORIG_FROM_STR_MESSAGE.load(Ordering::Acquire), 0);
 
    let root = std::env::temp_dir().join(format!("phencord-observer-{}", std::process::id()));
    fs::create_dir_all(root.join("plugins")).unwrap();
@@ -156,9 +212,16 @@ fn observer_is_attached_at_boot_once_plugins_may_be_switched_on() {
    fs::remove_dir_all(&root).unwrap();
    crate::plugins::init_at_boot(&cfg);
    assert!(ACTIVE_ACCOUNTS.load(Ordering::Acquire));
-   assert!(
-      attach_caps_for(HookCaps::NONE, true, false).contains(HookCaps::GATEWAY),
-      "that is the hook it needs"
+   assert!(KEEPS_MESSAGES.load(Ordering::Acquire));
+   assert_eq!(
+      attach_caps_for(HookCaps::NONE, true, true),
+      HookCaps::GATEWAY.union(HookCaps::INCOMING_MESSAGE),
+      "these are the hooks it needs"
+   );
+   assert_ne!(
+      ORIG_FROM_STR_MESSAGE.load(Ordering::Acquire),
+      0,
+      "messages are heard while every plugin is off"
    );
    assert!(
       !ACTIVE_GATEWAY.load(Ordering::Acquire),

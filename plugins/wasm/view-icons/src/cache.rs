@@ -273,7 +273,10 @@ pub(crate) struct AssetCache {
    guild_order:   VecDeque<String>,
    channels:      HashMap<String, ChannelAssets>,
    channel_order: VecDeque<String>,
-   last_profile:  Option<(Option<String>, String)>,
+   /// The server in which the profile of somebody was opened last, for
+   /// everybody whose profile has been read.
+   profiles:      HashMap<String, Option<String>>,
+   profile_order: VecDeque<String>,
 }
 
 impl AssetCache {
@@ -477,15 +480,26 @@ impl AssetCache {
       }
       if let Some(valid_uid) = uid.and_then(validate_snowflake) {
          let valid_gid = ev_guild_id.and_then(validate_snowflake).map(str::to_owned);
-         self.last_profile = Some((valid_gid, valid_uid.to_owned()));
+         self.know_profile(valid_uid, valid_gid);
       }
    }
 
-   pub(crate) fn last_profile(&self) -> Option<(Option<&str>, &str)> {
-      self
-         .last_profile
-         .as_ref()
-         .map(|(gid, uid)| (gid.as_deref(), uid.as_str()))
+   pub(crate) fn know_profile(&mut self, user_id: &str, guild_id: Option<String>) {
+      insert_bounded(
+         &mut self.profiles,
+         &mut self.profile_order,
+         MAX_USERS,
+         user_id.to_owned(),
+         guild_id,
+      );
+   }
+
+   pub(crate) fn knows_profile(&self, user_id: &str) -> bool {
+      self.profiles.contains_key(user_id)
+   }
+
+   pub(crate) fn profile_guild(&self, user_id: &str) -> Option<&str> {
+      self.profiles.get(user_id)?.as_deref()
    }
 
    pub(crate) fn user(&self, id: &str) -> Option<&UserAssets> {
@@ -523,7 +537,8 @@ impl AssetCache {
       self.guild_order.clear();
       self.channels.clear();
       self.channel_order.clear();
-      self.last_profile = None;
+      self.profiles.clear();
+      self.profile_order.clear();
    }
 
    #[cfg(test)]

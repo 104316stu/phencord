@@ -58,6 +58,8 @@ use crate::{
    },
 };
 
+/// The gear beside the own name.
+const SETTINGS_BUTTON: &str = "user-panel-settings";
 const MAX_MATCH_ANCESTORS: usize = 64;
 /// Virtualized GPUI list rows run back-to-back within one frame as
 /// independent `stack_len == 0` roots; only reset `WASM_FRAME_OPS` on the
@@ -601,6 +603,12 @@ pub(super) unsafe fn call_wasm_ui_hits(
          )
       };
       let snap = build_node_snapshot(&node, hit.target_idx);
+      if crate::wasm_bridge::is_toolbox_plugin(plugin_id)
+         && snap.automation_id.as_deref() == Some(SETTINGS_BUTTON)
+      {
+         // SAFETY: `inter` is live and not laid out yet.
+         unsafe { super::super::listen::keep_settings_click(inter, syms) };
+      }
       let mut frame_ops = WASM_FRAME_OPS.with(Cell::get);
       let res = catch_unwind(AssertUnwindSafe(|| {
          let ops = wasm_v2_io::dispatch_on_ui(plugin_id, &snap, &mut frame_ops);

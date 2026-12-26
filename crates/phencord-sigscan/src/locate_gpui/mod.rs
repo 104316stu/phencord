@@ -4,13 +4,18 @@
 
 mod button;
 mod div_switch;
+mod img_file_kind;
+mod img_object_fit;
 mod interactivity;
 mod select_img;
 mod style;
 mod ui_tap;
+mod window_background;
 
 use std::collections::HashSet;
 
+pub use img_object_fit::ImgObjectFitSigs;
+pub(crate) use img_object_fit::locate_img_object_fit;
 use serde::{
    Deserialize,
    Serialize,
@@ -22,6 +27,8 @@ pub use ui_tap::{
    ThemePaintSigs,
    UiTapSigs,
 };
+pub(crate) use window_background::WindowBackgroundAnchors;
+pub use window_background::WindowBackgroundSigs;
 
 use crate::{
    func_decode::{
@@ -115,6 +122,13 @@ pub struct GpuiSigs {
    pub img_into_element_rva:      Option<u64>,
    #[serde(default)]
    pub div_child_img_rva:         Option<u64>,
+   /// What `ImageSource` calls a picture from a file on this computer.
+   #[serde(default)]
+   pub img_file_kind:             Option<u64>,
+   /// Proven `object-fit` byte offset and discriminants inside the `Image`
+   /// handle returned by `img_from_url`.
+   #[serde(default)]
+   pub img_object_fit:            Option<ImgObjectFitSigs>,
    pub div_into_any_rva:          u64,
    pub stateful_into_any_rva:     Option<u64>,
    pub div_push_any_rva:          Option<u64>,
@@ -185,6 +199,8 @@ pub struct GpuiSigs {
    pub ui_tap:                    Option<UiTapSigs>,
    #[serde(default)]
    pub theme_p2:                  Option<ThemeP2Sigs>,
+   #[serde(default)]
+   pub window_background:         WindowBackgroundSigs,
 }
 
 /// Checks if a function is a tiny block copy or glue thunk (`<= 32` bytes).
@@ -318,6 +334,7 @@ pub fn locate_gpui_from_refs(
    add_game_select_vas: &HashSet<u64>,
    div_rs_slots: &HashSet<u64>,
    invalidation_rs_slots: &HashSet<u64>,
+   gpui_backend_rs_slots: &HashSet<u64>,
    theme_p2_anchors: &ThemeP2Anchors<'_>,
    refs: &[CodeRef],
 ) -> Result<GpuiSigs, String> {
@@ -398,6 +415,7 @@ pub fn locate_gpui_from_refs(
       hitbox_is_hovered_rva,
       div_rs_slots,
       invalidation_rs_slots,
+      gpui_backend_rs_slots,
       refs,
    });
 
@@ -419,9 +437,13 @@ pub fn locate_gpui_from_refs(
       taffy_rs_slots: theme_p2_anchors.taffy_rs_slots,
       refs,
       paint_svg_rva: paint.paint_svg_rva,
-      div_layout_va: ui_tap.map(|t| img.base_va.wrapping_add(t.div_layout_rva)),
-      style_off: ui_tap.map(|t| t.style_off),
-      dealloc_va: ui_tap.map(|t| img.base_va.wrapping_add(t.dealloc_rva)),
+      div_layout_va: ui_tap
+         .as_ref()
+         .map(|t| img.base_va.wrapping_add(t.div_layout_rva)),
+      style_off: ui_tap.as_ref().map(|t| t.style_off),
+      dealloc_va: ui_tap
+         .as_ref()
+         .map(|t| img.base_va.wrapping_add(t.dealloc_rva)),
       style_offsets: style.as_ref(),
    });
    let node_opt = node.any_found().then_some(node);
@@ -447,6 +469,8 @@ pub fn locate_gpui_from_refs(
       img_from_url_rva,
       img_into_element_rva,
       div_child_img_rva,
+      img_file_kind: img_file_kind::locate_img_file_kind(img, theme_p2_anchors.img_rs_slots, refs),
+      img_object_fit: None,
       div_into_any_rva: img.va_to_rva(ar.div_into_any_va),
       stateful_into_any_rva: stateful_into_any_va.map(|v| img.va_to_rva(v)),
       div_push_any_rva: ar.div_push_any_va.map(|v| img.va_to_rva(v)),
@@ -489,5 +513,6 @@ pub fn locate_gpui_from_refs(
       style,
       ui_tap,
       theme_p2,
+      window_background: WindowBackgroundSigs::default(),
    })
 }

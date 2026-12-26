@@ -309,16 +309,15 @@ fn expand_dependencies_skips_non_native_dependencies_and_registry_has_none() {
       match id {
          "gameActivityToggle" => {
             &[
-               "themeAttributes", // UnsupportedOnPhoenix
-               "pinDms",          // BuiltIntoDiscord
-               "vcDoubleClick",   // UnavailableOnPlatform (missing voice_join_guard)
+               "unknownPlugin",
+               "vcDoubleClick", // UnavailableOnPlatform (missing voice_join_guard)
             ]
          },
          _ => &[],
       }
    });
    assert!(expanded.contains("gameActivityToggle"));
-   for blocked in ["themeAttributes", "pinDms", "vcDoubleClick"] {
+   for blocked in ["unknownPlugin", "vcDoubleClick"] {
       assert!(
          !expanded.contains(blocked),
          "expand_dependencies must never activate non-Native dependency '{blocked}'"
@@ -381,6 +380,64 @@ fn wasm_availability_ids_resolve_through_cached_support() {
          "{id}"
       );
    }
+}
+
+/// Takes a hook out of a complete scan.
+type Lose = fn(&mut ScanAvailability);
+
+/// The rules count for a plugin of the bundle only when it is on the list of
+/// the ones that have rules.
+#[test]
+fn plugins_of_the_bundle_say_that_their_hook_is_missing() {
+   let _env = TestEnvGuard::acquire();
+   set_platform_for_tests(Some(TargetPlatform::WINDOWS_X64));
+   let without: [(&str, Lose); 10] = [
+      ("betterGifPicker", |s| s.gif_picker_new = false),
+      ("colorSighted", |s| s.avatar_dot = false),
+      ("customIdle", |s| s.idle_task_poll = false),
+      ("dontRoundMyTimestamps", |s| s.relative_time = false),
+      ("fixImagesQuality", |s| {
+         s.incoming_message = false;
+         s.lossy_preview = false;
+      }),
+      ("moreQuickReactions", |s| s.quick_reactions_take = false),
+      ("noMosaic", |s| s.mosaic_layout = false),
+      ("pictureInPicture", |s| s.media_pip = false),
+      ("stickerPaste", |s| {
+         s.sticker_picked = false;
+         s.sticker_picker_send = false;
+      }),
+      ("superReactionTweaks", |s| {
+         s.burst_playing_count = false;
+         s.super_react_default = false;
+      }),
+   ];
+   for (id, lose) in without {
+      let mut scan = ScanAvailability::all_present();
+      set_runtime_scan_for_tests(Some(scan));
+      assert_eq!(plugin_support(id), PluginSupport::Native, "{id}");
+      assert!(plugin_modal_notice(id).is_none(), "{id}");
+      lose(&mut scan);
+      set_runtime_scan_for_tests(Some(scan));
+      assert!(plugin_support(id).is_unavailable_on_platform(), "{id}");
+      assert!(plugin_modal_notice(id).is_some(), "{id}");
+   }
+}
+
+#[test]
+fn picture_plugins_tell_what_they_cannot_do_without_the_preview_hooks() {
+   let _env = TestEnvGuard::acquire();
+   set_platform_for_tests(Some(TargetPlatform::WINDOWS_X64));
+   let told = |id: &str, lose: Lose| {
+      let mut scan = ScanAvailability::all_present();
+      lose(&mut scan);
+      set_runtime_scan_for_tests(Some(scan));
+      assert_eq!(plugin_support(id), PluginSupport::Native, "{id}");
+      plugin_partial_notice(id).map_or_else(String::new, |(_, body)| body.to_string())
+   };
+   assert!(told("noMosaic", |s| s.mosaic_targets = false).contains("cropped"));
+   assert!(told("fixImagesQuality", |s| s.lossy_preview = false).contains("still load compressed"));
+   assert!(told("fixImagesQuality", |s| s.incoming_message = false).contains("only previews"));
 }
 
 #[test]

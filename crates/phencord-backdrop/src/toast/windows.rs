@@ -33,11 +33,9 @@ use super::{
       TOAST_HEIGHT,
       TOAST_WIDTH,
    },
-   style::{
-      CARD_BORDER,
-      CARD_RADIUS,
-   },
-   windows_gdi::WinRenderMode,
+   skin,
+   style::CARD_RADIUS,
+   win_card::WinRenderMode,
    windows_proc::wnd_proc,
 };
 use crate::windows::win32::{
@@ -391,24 +389,40 @@ unsafe fn apply_win_anim(
 }
 
 pub(super) unsafe fn show_on_worker(hwnd: *mut c_void) {
-   // SAFETY: Queries host/monitor DPI and updates layered window geometry on
-   // worker thread.
-   let (interactive, x, y, w, h, dpi, alpha, slide) = unsafe {
+   let Some((lw, lh)) = session_lock()
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .map(|sess| {
+         if sess.is_interactive() {
+            (PROMPT_WIDTH, PROMPT_HEIGHT)
+         } else {
+            (TOAST_WIDTH, TOAST_HEIGHT)
+         }
+      })
+   else {
+      return;
+   };
+   // SAFETY: Queries the DPI of Discord's window, or of ours.
+   let dpi = unsafe {
       let host = find_discord_host_hwnd(hwnd);
-      let dpi = window_dpi(if !host.is_null() { host } else { hwnd });
+      window_dpi(if !host.is_null() { host } else { hwnd })
+   };
+   let (w, h) = (scale_px(lw as i32, dpi), scale_px(lh as i32, dpi));
+   skin::dress([w as usize, h as usize]);
+   if DWM_ROUNDED.load(Ordering::Acquire) {
+      let palette = skin::worn().palette;
+      // SAFETY: `hwnd` is ours.
+      unsafe { set_dwm_border_color(hwnd, palette.border.colorref_over(palette.card)) };
+   }
+   // SAFETY: Updates layered window geometry on worker thread.
+   let (interactive, x, y, alpha, slide) = unsafe {
       let mut g = session_lock()
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
       let Some(sess) = g.as_mut() else {
          return;
       };
-      let (lw, lh) = if sess.is_interactive() {
-         (PROMPT_WIDTH as i32, PROMPT_HEIGHT as i32)
-      } else {
-         (TOAST_WIDTH as i32, TOAST_HEIGHT as i32)
-      };
-      let w = scale_px(lw, dpi);
-      let h = scale_px(lh, dpi);
       let (x, y) = compute_anchor_pos(hwnd, w, h, dpi);
       sess.resting_x = x;
       sess.resting_y = y;
@@ -424,9 +438,6 @@ pub(super) unsafe fn show_on_worker(hwnd: *mut c_void) {
          sess.is_interactive(),
          x,
          y,
-         w,
-         h,
-         dpi,
          sess.anim.alpha,
          sess.anim.y_slide_down,
       )
@@ -560,9 +571,6 @@ fn worker_main() {
    unsafe {
       let dwm_ok = apply_rounded_corners(hwnd);
       DWM_ROUNDED.store(dwm_ok, Ordering::Release);
-      if dwm_ok {
-         set_dwm_border_color(hwnd, CARD_BORDER.colorref_over_card());
-      }
       TOAST_HWND.store(hwnd as usize, Ordering::Release);
       show_on_worker(hwnd);
       let mut msg: Msg = std::mem::zeroed();

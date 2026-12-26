@@ -253,6 +253,28 @@ pub(super) fn apply_favorites_default(out: &mut [u8], layout: GifPickerLayout) -
    false
 }
 
+/// Whether [`install_gif_picker_hook`] has a detour for this system and knows
+/// enough of the picker for it.
+pub(crate) fn has_gif_picker_hook(sigs: &Wave3HookSigs) -> bool {
+   #[cfg(any(
+      all(target_os = "macos", target_arch = "aarch64"),
+      all(target_os = "windows", target_arch = "x86_64"),
+      all(target_os = "linux", target_arch = "x86_64")
+   ))]
+   {
+      sigs.gif_picker_new_rva.is_some() && GifPickerLayout::from_sigs(sigs).is_some()
+   }
+   #[cfg(not(any(
+      all(target_os = "macos", target_arch = "aarch64"),
+      all(target_os = "windows", target_arch = "x86_64"),
+      all(target_os = "linux", target_arch = "x86_64")
+   )))]
+   {
+      let _ = sigs;
+      false
+   }
+}
+
 /// Lazily installs the cross-OS `GifPicker::new` `sret` detour (`aarch64`
 /// `x8`, Win64 `rcx`, SysV `rdi`) on verified targets only (`macos/aarch64`,
 /// `windows/x86_64`, `linux/x86_64`) when `sigs` supplies a validated

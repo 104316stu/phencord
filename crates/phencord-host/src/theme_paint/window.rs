@@ -11,9 +11,12 @@ use std::ffi::c_void;
 
 use phencord_themes::PathNode;
 
-use super::quad::{
-   self,
-   PaintSyms,
+use super::{
+   backdrop::Place,
+   quad::{
+      self,
+      PaintSyms,
+   },
 };
 use crate::ui_tap::IdPath;
 
@@ -112,6 +115,23 @@ pub(super) unsafe fn resolve_rem(window: *const c_void, syms: &PaintSyms, need_r
    }
    // SAFETY: forwarded contract.
    unsafe { read_rem_size(window, syms.window_rem_size_off, syms.window_rem_stack_off) }
+}
+
+/// Tells where on the screen Discord paints now. Without a path nothing tells
+/// the main screen from a menu, so the answer is [`Place::Above`].
+///
+/// # Safety
+/// `window` must be null or point at a live `gpui::Window` whose
+/// `element_id_stack` sits at `id_stack_off`.
+pub(super) unsafe fn place(window: *const c_void, id_stack_off: usize) -> Place {
+   // SAFETY: forwarded contract.
+   let Some(path) = (unsafe { IdPath::from_window_stack(window.cast(), id_stack_off) }) else {
+      return Place::Above;
+   };
+   Place::from_ids((0..path.len()).map(|i| {
+      // SAFETY: `path` stays live for the detour call frame and `i < len`.
+      unsafe { path.get(i) }.map(|id| id.name)
+   }))
 }
 
 /// Reads `Window::element_id_stack` into a stack-local slice (heap fallback

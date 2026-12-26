@@ -161,6 +161,7 @@ fn progress_callback_reports_monotonic_bytes_and_extracts_verified_archive() {
       MAX_DECOMPRESSED_BYTES,
       MAX_ARCHIVE_ENTRIES,
       &mut |done, total| events.push((done, total)),
+      || Ok(()),
    )
    .unwrap();
 

@@ -14,44 +14,45 @@ pub(super) fn locate_mana_icons(img: &BinaryImage<'_>) -> Option<SettingsIcons> 
       return None;
    }
 
-   for sec in &img.data {
-      let bytes = sec.bytes;
-      if bytes.len() < 32 {
+   let mut candidates: Vec<(usize, u64)> = crate::index::data_pointers(img, &anchor_vas)
+      .into_iter()
+      .map(|s| (s.sec_idx, s.va))
+      .collect();
+   for rel_va in crate::index::relocated_pointers(img, &anchor_vas) {
+      if let Some(sec_idx) = img
+         .data
+         .iter()
+         .position(|s| s.slice_at(rel_va, 8).is_some())
+      {
+         candidates.push((sec_idx, rel_va));
+      }
+   }
+   candidates.sort_unstable();
+   candidates.dedup();
+   candidates.retain(|&(_, slot_va)| {
+      img.read_ptr(slot_va)
+         .is_some_and(|ptr| anchor_vas.contains(&ptr))
+   });
+
+   for &(sec_idx, slot_va) in &candidates {
+      let sec = &img.data[sec_idx];
+      if sec.bytes.len() < 32 {
          continue;
       }
-      let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let mut off = align_pad;
-      while off + 16 <= bytes.len() {
-         let len_val = u64::from_le_bytes(bytes[off + 8..off + 16].try_into().unwrap());
-         if len_val == ANCHOR.len() as u64 {
-            let slot_va = sec.va + off as u64;
-            if let Some(ptr) = img.read_ptr(slot_va) {
-               if anchor_vas.contains(&ptr) {
-                  if let Some(icons) = scan_icon_table_from(img, sec.va, sec.end_va(), slot_va) {
-                     return Some(icons);
-                  }
-               }
+      if let Some(len_bytes) = sec.slice_at(slot_va + 8, 8) {
+         if u64::from_le_bytes(len_bytes.try_into().unwrap()) == ANCHOR.len() as u64 {
+            if let Some(icons) = scan_icon_table_from(img, sec.va, sec.end_va(), slot_va) {
+               return Some(icons);
             }
          }
-         off += 8;
       }
    }
 
    // Fallback for split pointer/length tables (Windows PE).
-   for sec in &img.data {
-      let bytes = sec.bytes;
-      let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let mut off = align_pad;
-      while off + 8 <= bytes.len() {
-         let slot_va = sec.va + off as u64;
-         if let Some(ptr) = img.read_ptr(slot_va) {
-            if anchor_vas.contains(&ptr) {
-               if let Some(icons) = scan_split_icon_table(img, sec.va, sec.end_va(), slot_va) {
-                  return Some(icons);
-               }
-            }
-         }
-         off += 8;
+   for &(sec_idx, slot_va) in &candidates {
+      let sec = &img.data[sec_idx];
+      if let Some(icons) = scan_split_icon_table(img, sec.va, sec.end_va(), slot_va) {
+         return Some(icons);
       }
    }
 

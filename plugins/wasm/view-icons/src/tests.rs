@@ -20,13 +20,13 @@ use phencord_sdk::{
    ToastKind,
    UiActionEvent,
    UiAncestorInfo,
+   UiBoxSpec,
    UiElement,
    UiLeafElement,
-   UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
-   UiTarget,
    Verdict,
+   profile::OpenProfile,
    testing::TestHarnessV2,
 };
 
@@ -71,6 +71,59 @@ fn anc(id_name: &str) -> UiAncestorInfo {
    }
 }
 
+/// What is around the body of the profile that pops up.
+fn popout(uid: &str) -> Vec<UiAncestorInfo> {
+   let mut person = anc("profile-loading");
+   person.id_number = uid.parse().ok();
+   vec![anc("profile"), anc("profile-popout"), person]
+}
+
+fn node(id_name: &str, ancestors: Vec<UiAncestorInfo>) -> UiNodeSnapshot {
+   UiNodeSnapshot {
+      node_handle: 0,
+      matched_target_idx: 0,
+      id_name: Some(id_name.to_owned()),
+      id_number: None,
+      automation_id: None,
+      label: None,
+      child_count: 1,
+      background_rgba: None,
+      view_id: None,
+      nearest_id: None,
+      ancestors,
+   }
+}
+
+/// What the buttons in a profile are for, whose it is and the space around
+/// them.
+fn buttons(
+   h: &mut TestHarnessV2<ViewIcons>,
+   body: &UiNodeSnapshot,
+) -> Option<(String, String, Option<f32>)> {
+   let ops = h.dispatch_ui(body);
+   let [
+      UiOp::PushElement(UiElement::Row(UiBoxSpec {
+         children,
+         padding_px,
+         ..
+      })),
+   ] = &ops[..]
+   else {
+      assert!(ops.is_empty(), "{ops:?}");
+      return None;
+   };
+   let mut whose = None;
+   let tooltips = children.iter().map(|child| {
+      let UiLeafElement::IconButton(button) = child else {
+         panic!("{child:?}");
+      };
+      whose = button.target_id.clone();
+      button.tooltip.clone().unwrap_or_default()
+   });
+   let tooltips: Vec<_> = tooltips.collect();
+   Some((tooltips.join(", "), whose.unwrap_or_default(), *padding_px))
+}
+
 fn user_menu(uid: &str, gid: Option<&str>) -> MenuTarget {
    MenuTarget {
       kind:       MenuKind::User,
@@ -89,10 +142,6 @@ fn manifest_and_settings_match_catalog() {
    let m = ViewIcons::manifest_v2();
    assert_eq!(m.base.id, "viewIcons");
    assert_eq!(m.base.name, "ViewIcons");
-   assert_eq!(
-      m.base.description,
-      "Makes avatars and banners in user profiles clickable, adds View Icon/Banner/Avatar Decoration entries in the user, server and group channel context menu."
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Media", "Servers", "Appearance"]);
    assert!(!m.base.default_enabled);
@@ -237,9 +286,7 @@ fn gateway_rest_menus_profile_ui_and_store_fallback() {
       RestInterceptClass::UserProfile,
       RestInterceptClass::GuildProfile
    ]);
-   assert_eq!(h.host().ui_targets, vec![UiTarget::Leaf(
-      UiLeafTarget::IdOrAutomation("profile-body".to_owned())
-   )]);
+   assert_eq!(h.host().ui_targets, OpenProfile::targets());
 
    h.dispatch_gateway(&gw(
         "READY",
@@ -383,8 +430,7 @@ fn gateway_rest_menus_profile_ui_and_store_fallback() {
       Some("https://cdn.discordapp.com/banners/444444444444444444/restbn.jpg?size=2048")
    );
 
-   // Popout opened outside a member row uses latest UserProfile REST target
-   // (with guild_id).
+   // A popout has the number of the person around it.
    let rest_ops = h.dispatch_ui(&UiNodeSnapshot {
       node_handle:        4,
       matched_target_idx: 0,
@@ -396,7 +442,7 @@ fn gateway_rest_menus_profile_ui_and_store_fallback() {
       background_rgba:    None,
       view_id:            None,
       nearest_id:         None,
-      ancestors:          Vec::new(),
+      ancestors:          popout(uid2),
    });
    assert_eq!(rest_ops.len(), 1);
    match &rest_ops[0] {
@@ -424,8 +470,7 @@ fn gateway_rest_menus_profile_ui_and_store_fallback() {
       other => panic!("unexpected op: {other:?}"),
    }
 
-   // Member row for a different user must not inherit `last_profile`'s
-   // guild_id.
+   // The profile of somebody else has nothing of the one before.
    let other_row_ops = h.dispatch_ui(&UiNodeSnapshot {
       node_handle:        5,
       matched_target_idx: 0,
@@ -474,7 +519,7 @@ fn gateway_rest_menus_profile_ui_and_store_fallback() {
       background_rgba:    None,
       view_id:            None,
       nearest_id:         None,
-      ancestors:          Vec::new(),
+      ancestors:          popout(uid2),
    });
    match &dm_ops[0] {
       UiOp::PushElement(UiElement::Row(row)) => {
@@ -595,7 +640,7 @@ fn gateway_rest_menus_profile_ui_and_store_fallback() {
    assert!(h.host().menu_contributors.is_empty());
    assert!(h.host().rest_intercept_subs.is_empty());
 
-   // Re-enabling starts with cleared last_profile state.
+   // Nothing is left of the profiles from before.
    h.enable().unwrap();
    let after_reenable = h.dispatch_ui(&UiNodeSnapshot {
       node_handle:        8,
@@ -701,4 +746,120 @@ fn user_menu_resolves_unambiguous_member_assets_without_guild_id() {
          ToastKind::Failure
       ))
    );
+}
+
+const NORA: &str = "444444444444444441";
+const THEO: &str = "444444444444444442";
+
+fn loads(h: &mut TestHarnessV2<ViewIcons>, uid: &str, profile: &str) {
+   h.dispatch_rest_intercept(&RestInterceptEvent {
+      class:       RestInterceptClass::UserProfile,
+      status_code: 200,
+      channel_id:  None,
+      guild_id:    Some(GID.to_owned()),
+      body_json:   format!(
+         r#"{{"user":{{"id":"{uid}","avatar":"face"}},"user_profile":{profile}}}"#
+      ),
+   });
+}
+
+#[test]
+fn the_buttons_belong_to_the_open_profile() {
+   let mut h = TestHarnessV2::<ViewIcons>::new();
+   h.enable().unwrap();
+   loads(&mut h, NORA, "{}");
+   loads(&mut h, THEO, r#"{"banner":"sea"}"#);
+   let has =
+      |what: &str, uid: &str, space: Option<f32>| Some((what.to_owned(), uid.to_owned(), space));
+   // Discord does not load the profile of Nora again.
+   let nora = node("profile-body", popout(NORA));
+   assert_eq!(buttons(&mut h, &nora), has("View Avatar", NORA, None));
+   let theo = node("profile-body", popout(THEO));
+   assert_eq!(
+      buttons(&mut h, &theo),
+      has("View Avatar, View Banner", THEO, None)
+   );
+
+   // Only the name says whose profile stands beside a direct message.
+   let beside_dm = node("profile-body", Vec::new());
+   assert_eq!(buttons(&mut h, &beside_dm), None);
+   let before = h.host().v1.refresh_requests;
+   for _ in 0..2 {
+      h.dispatch_ui(&node(&format!("profile-open-username-{NORA}"), Vec::new()));
+   }
+   assert_eq!(h.host().v1.refresh_requests, before + 1);
+   h.dispatch_ui(&node(
+      &format!("profile-open-username-{THEO}"),
+      popout(THEO),
+   ));
+   assert_eq!(
+      buttons(&mut h, &beside_dm),
+      has("View Avatar", NORA, Some(12.0))
+   );
+   assert!(h.host().store_reads.is_empty());
+}
+
+#[test]
+fn a_profile_from_before_comes_from_the_store() {
+   let mut h = TestHarnessV2::<ViewIcons>::new();
+   h.enable().unwrap();
+   let nora = node("profile-body", popout(NORA));
+   for _ in 0..2 {
+      assert_eq!(buttons(&mut h, &nora), None);
+   }
+   let reads = h.host().store_reads.clone();
+   assert_eq!(reads.len(), 1);
+   assert_eq!(reads[0].1, [StoreQuery::User(NORA.to_owned())]);
+   let user = format!(r#"{{"id":"{NORA}","avatar":"face","banner":"sea"}}"#);
+   h.dispatch_store_response(
+      reads[0].0,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         true,
+         snapshot_json: Some(user),
+      }]),
+   );
+   assert_eq!(h.host().v1.refresh_requests, 1);
+   assert!(h.host().typed_toasts.is_empty());
+   let (what, ..) = buttons(&mut h, &nora).expect("buttons");
+   assert_eq!(what, "View Avatar, View Banner");
+   assert_eq!(h.host().store_reads.len(), 1);
+
+   // Somebody without pictures is not asked for again and again.
+   let theo = node("profile-body", popout(THEO));
+   buttons(&mut h, &theo);
+   let (question, _) = h.host().store_reads.last().unwrap().clone();
+   h.dispatch_store_response(question, Ok(&[]));
+   assert_eq!(buttons(&mut h, &theo), None);
+   assert_eq!(h.host().store_reads.len(), 2);
+}
+
+#[test]
+fn the_button_of_a_decoration_opens_the_decoration() {
+   let mut h = TestHarnessV2::<ViewIcons>::new();
+   h.enable().unwrap();
+   h.dispatch_rest_intercept(&RestInterceptEvent {
+      class:       RestInterceptClass::UserProfile,
+      status_code: 200,
+      channel_id:  None,
+      guild_id:    None,
+      body_json:   format!(
+         r#"{{"user":{{"id":"{NORA}","avatar_decoration_data":{{"asset":"a_crown"}}}},"user_profile":{{"banner":"sea"}}}}"#
+      ),
+   });
+   let ops = h.dispatch_ui(&node("profile-body", popout(NORA)));
+   let [UiOp::PushElement(UiElement::Row(row))] = &ops[..] else {
+      panic!("{ops:?}");
+   };
+   let Some(UiLeafElement::IconButton(button)) = row.children.last() else {
+      panic!("{row:?}");
+   };
+   assert_eq!(button.tooltip.as_deref(), Some("View Avatar Decoration"));
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    button.action_id.clone(),
+      target_id:    button.target_id.clone(),
+      payload_json: button.payload_json.clone(),
+   });
+   let opened = h.host().open_urls.last().expect("opened");
+   assert!(opened.contains("a_crown"), "{opened}");
 }

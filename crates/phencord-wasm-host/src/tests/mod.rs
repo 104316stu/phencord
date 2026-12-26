@@ -91,7 +91,7 @@ fn temp_dir(label: &str) -> PathBuf {
    dir
 }
 
-fn sample_manifest(id: &str) -> PluginManifest {
+pub(crate) fn sample_manifest(id: &str) -> PluginManifest {
    PluginManifest {
       abi_version:      ABI_VERSION,
       id:               id.to_owned(),

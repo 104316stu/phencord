@@ -42,6 +42,7 @@ use super::{
       HeapBytes,
    },
    hand_over::Handed,
+   heard::Heard,
    inbox::Waiting,
    slot::{
       InstanceGuard,
@@ -81,6 +82,7 @@ pub struct LivePlugins {
    state_revision:                            Arc<AtomicU64>,
    /// What plugins that start later have to know.
    pub(super) session:                        Session,
+   pub(super) heard:                          Mutex<Heard>,
    /// See [`Self::take_wake_up`].
    pub(super) wake_up:                        AtomicBool,
    pub(super) last_oversized_gateway_warn_ms: Mutex<[Option<u64>; 3]>,
@@ -102,6 +104,7 @@ impl LivePlugins {
          slots: RwLock::default(),
          state_revision: Arc::new(AtomicU64::new(0)),
          session: Session::default(),
+         heard: Mutex::default(),
          wake_up: AtomicBool::new(false),
          last_oversized_gateway_warn_ms: Mutex::new([None; 3]),
       }
@@ -271,7 +274,9 @@ impl LivePlugins {
       if !slot.status().starting {
          return Ok(());
       }
-      self.launch(slot, &mut instance, compiled)
+      self.launch(slot, &mut instance, compiled)?;
+      self.tell_messages(slot);
+      Ok(())
    }
 
    /// Creates the instance of `slot` and calls `enable()`.
@@ -405,9 +410,9 @@ impl LivePlugins {
          .record_trap(self.backend.now_ms(), reason.clone());
       status.drop_messages();
       // What it failed on would only stop it for good.
-      let starts_over = !status.reads_ready;
+      let starts_over = !status.reads_past;
       drop(status);
-      if starts_over && outcome == BreakerOutcome::NeedsRestart && slot.reads_session() {
+      if starts_over && outcome == BreakerOutcome::NeedsRestart && slot.reads_past() {
          // Discord may wait for this call, so another thread tells it.
          slot.want_accounts();
          self.wake_up.store(true, Ordering::Release);
@@ -502,7 +507,7 @@ impl LivePlugins {
       let mut caught_up = false;
       while slot.waiting() == Some(Waiting::Short) {
          match self.hand_over_next(slot, &mut instance) {
-            Some(handed) => caught_up |= handed == Handed::Session,
+            Some(handed) => caught_up |= handed == Handed::Past,
             None => break,
          }
       }

@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::{
    MusicRpcSnapshot,
    MusicTypedConfig,
+   to_ipc_activity_payload,
 };
 use crate::plugins::permissions_rpc_dev::MusicTrackInfo;
 
@@ -257,6 +258,20 @@ pub fn music_activity_from_typed(
    Some(Value::Object(activity))
 }
 
+/// What Discord gets for a polled track, in the format of its local RPC.
+pub(super) fn now_playing_payload(
+   cfg: &MusicRpcSnapshot,
+   typed: Option<&MusicTypedConfig>,
+   track: &MusicTrackInfo,
+   now_playing: bool,
+) -> Option<Value> {
+   let activity = match typed {
+      Some(t) => music_activity_from_typed(t, track, now_playing),
+      None => music_activity_for(cfg, track, now_playing),
+   };
+   activity.as_ref().map(to_ipc_activity_payload)
+}
+
 #[cfg(not(test))]
 pub(super) fn poll_music_now_playing(
    cfg: &MusicRpcSnapshot,
@@ -288,10 +303,7 @@ pub(super) fn poll_music_now_playing(
          )
       },
    };
-   match typed {
-      Some(t) => music_activity_from_typed(t, &track, now_playing),
-      None => music_activity_for(cfg, &track, now_playing),
-   }
+   now_playing_payload(cfg, typed, &track, now_playing)
 }
 
 #[cfg(not(test))]

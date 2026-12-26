@@ -33,7 +33,7 @@ const DYNAMIC_CSS: &str = ".vc-custom-commands-tag-list { display: flex; flex-di
 #[phencord_sdk::plugin(
     id = "customCommands",
     name = "CustomCommands",
-    description = "Allows you to create custom slash commands / tags",
+    description = "Turns short commands like /hello into text you saved, even when you edit a message",
     authors = ["aerosstube"],
     tags = ["Commands", "Customisation", "Utility"],
     default_enabled = false,

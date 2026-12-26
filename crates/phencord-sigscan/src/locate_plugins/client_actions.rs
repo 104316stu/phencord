@@ -324,35 +324,25 @@ fn locate_streamer_mode(img: &BinaryImage<'_>, event: Option<(Func, u64)>) -> Op
 /// vtable_base -> track`.
 fn locate_vtable_event_tracker(img: &BinaryImage<'_>, event_va: u64) -> Option<Func> {
    let mut vt_bases = HashSet::new();
-   for sec in &img.data {
-      let pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let bytes = sec.bytes;
-      let mut off = pad;
-      while off + 8 <= bytes.len() {
-         let raw = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-         if img.decode_pointer(raw) == Some(event_va) {
-            let slot_va = sec.va + off as u64;
-            for delta in [0x18u64, 0x20, 0x28] {
-               let Some(vt_va) = slot_va.checked_sub(delta) else {
-                  continue;
-               };
-               let (Some(drop_fn), Some(sz), Some(align)) = (
-                  img.read_ptr(vt_va),
-                  img.read_u64(vt_va + 8),
-                  img.read_u64(vt_va + 16),
-               ) else {
-                  continue;
-               };
-               if img.text.contains_va(drop_fn)
-                  && (1..=0x100).contains(&sz)
-                  && align.is_power_of_two()
-                  && align <= 16
-               {
-                  vt_bases.insert(vt_va);
-               }
-            }
+   for slot in crate::index::data_pointers(img, &HashSet::from([event_va])) {
+      for delta in [0x18u64, 0x20, 0x28] {
+         let Some(vt_va) = slot.va.checked_sub(delta) else {
+            continue;
+         };
+         let (Some(drop_fn), Some(sz), Some(align)) = (
+            img.read_ptr(vt_va),
+            img.read_u64(vt_va + 8),
+            img.read_u64(vt_va + 16),
+         ) else {
+            continue;
+         };
+         if img.text.contains_va(drop_fn)
+            && (1..=0x100).contains(&sz)
+            && align.is_power_of_two()
+            && align <= 16
+         {
+            vt_bases.insert(vt_va);
          }
-         off += 8;
       }
    }
    if vt_bases.is_empty() {

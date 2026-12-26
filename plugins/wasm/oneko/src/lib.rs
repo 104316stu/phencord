@@ -21,7 +21,7 @@ pub const DEFAULT_SPEED: f32 = 10.0;
 #[phencord_sdk::plugin_v2(
     id = "oneko",
     name = "oneko",
-    description = "cat follow mouse (real)",
+    description = "Adds a small cat that runs after your mouse pointer in the Discord window",
     authors = ["aerosstube"],
     tags = ["Fun", "Appearance"],
     default_enabled = false,

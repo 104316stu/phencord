@@ -99,8 +99,9 @@ pub fn validate_decoration_target(raw: &str) -> Option<String> {
 }
 
 /// Builds the Decor user decoration lookup URL for a validated snowflake.
+/// Decor wants a list, `["<id>"]`, and answers a bare number with an error.
 pub fn user_decoration_url(user_id: &str) -> Option<String> {
-   is_snowflake(user_id).then(|| format!("{DECOR_USERS_BASE}?ids={user_id}"))
+   is_snowflake(user_id).then(|| format!("{DECOR_USERS_BASE}?ids=%5B%22{user_id}%22%5D"))
 }
 
 /// Parsed preset decoration metadata (bounded).

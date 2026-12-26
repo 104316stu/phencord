@@ -35,9 +35,11 @@ use crate::{
       telemetry,
    },
    plugins::{
+      TargetPlatform,
       api::current_user_id,
       fakenitro,
       needs_restart,
+      set_platform_for_tests,
    },
 };
 
@@ -147,10 +149,11 @@ fn plugin_or_setting_that_says_so_asks_for_a_restart() {
       settings: vec![setting("live", false), setting("early", true)],
       ..manifest("memberCount")
    });
-   // Phoenix has nothing for this one to work on.
+   // Not available on Linux.
+   set_platform_for_tests(Some(TargetPlatform::LINUX_X64));
    add_plugin(&paths, &PluginManifest {
       requires_restart: true,
-      ..manifest("consoleJanitor")
+      ..manifest("readAllNotificationsButton")
    });
    pre_scan_for_boot(&paths);
 
@@ -169,7 +172,7 @@ fn plugin_or_setting_that_says_so_asks_for_a_restart() {
    };
    assert!(with(&switch("callTimer", false)));
    assert!(!with(&switch("memberCount", false)));
-   assert!(!with(&switch("consoleJanitor", true)));
+   assert!(!with(&switch("readAllNotificationsButton", true)));
    let set = |key: &'static str, value: bool| {
       move |cfg: &mut PhencordConfig| cfg.set_plugin_setting("memberCount", key, json!(value))
    };

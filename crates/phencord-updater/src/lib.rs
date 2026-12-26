@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod archive;
+mod build_stamp;
 pub mod compat;
 pub mod github;
 pub mod phoenix;
@@ -20,6 +21,11 @@ pub use archive::{
    extract_release_archive,
    extract_release_archive_for_target,
    validate_binary_magic,
+};
+pub use build_stamp::{
+   BUILD_STAMP,
+   find_build_stamp,
+   stamp_version,
 };
 pub use compat::{
    PhoenixCompatInfo,
@@ -65,6 +71,7 @@ pub use phoenix::{
    download_and_extract_phoenix,
    download_and_extract_phoenix_with_progress,
    download_and_install_phoenix,
+   download_and_install_phoenix_with_progress,
    is_cross_device,
 };
 use serde::{
@@ -75,6 +82,7 @@ pub use wasm_bundle::{
    BUNDLE_SHA256_STAMP_FILE,
    BuiltinPluginEntry,
    BuiltinPluginManifest,
+   BuiltinPluginsCheck,
    MAX_WASM_BUNDLE_BYTES,
    MAX_WASM_COMPONENT_BYTES,
    MAX_WASM_ENTRIES,
@@ -86,6 +94,7 @@ pub use wasm_bundle::{
    WASM_COMPONENT_MAGIC,
    WASM_MANIFEST_ASSET_NAME,
    WASM_MANIFEST_SCHEMA_VERSION,
+   check_builtin_plugins,
    cleanup_stale_builtin_plugin_temps,
    parse_and_validate_manifest,
    read_builtin_plugins,
@@ -95,7 +104,7 @@ pub use wasm_bundle::{
    validate_wasm_component_magic,
 };
 
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CURRENT_VERSION: &str = env!("PHENCORD_BUILD_VERSION");
 pub const BUILD_CHANNEL: &str = env!("PHENCORD_BUILD_CHANNEL");
 pub const BUILD_COMMIT: &str = env!("PHENCORD_BUILD_COMMIT");
 pub const SUPPORTED_PHOENIX_VERSION: &str = env!("PHENCORD_PHOENIX_VERSION");

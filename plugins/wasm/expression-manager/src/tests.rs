@@ -118,6 +118,7 @@ fn manifest_and_settings_are_honest_and_allowlisted() {
    assert!(m.base.dependencies.is_empty());
    assert_eq!(m.base.needs, vec![
       Grant::Gateway,
+      Grant::IncomingMessage,
       Grant::Notifications,
       Grant::Time
    ]);
@@ -144,6 +145,7 @@ fn manifest_and_settings_are_honest_and_allowlisted() {
    assert_eq!(
       m.hooks,
       ImplementedHooks::GATEWAY_EVENT
+         | ImplementedHooks::INCOMING_MESSAGE
          | ImplementedHooks::MENU_CONTRIBUTOR
          | ImplementedHooks::ASYNC_CALLBACKS
          | ImplementedHooks::KEYBIND
@@ -262,8 +264,10 @@ fn copy_open_download_and_dynamic_guild_clone_work_with_dev_mode_off() {
    let mut host = MockHostV2::for_plugin::<ExpressionManager>();
    let mut plugin = ExpressionManager::default();
    plugin.enable_v2(&mut CxV2::new(&mut host)).expect("enable");
-   // Registers only `ExpressionPicker` (never dead `MenuKind::Message`).
-   assert_eq!(host.menu_contributors, vec![MenuKind::ExpressionPicker]);
+   assert_eq!(host.menu_contributors, vec![
+      MenuKind::Message,
+      MenuKind::ExpressionPicker
+   ]);
    assert!(plugin.pending_visible_req.is_none());
 
    // ExpressionPicker menu with Dev Mode OFF (`message_id = None`, `url =
@@ -278,7 +282,7 @@ fn copy_open_download_and_dynamic_guild_clone_work_with_dev_mode_off() {
       ITEM_DOWNLOAD,
       ITEM_CLONE_EMOJI,
    ]);
-   // Message menu yields no items.
+   // A message nobody has read yields no items.
    let msg_menu = target(MenuKind::Message, None, Some(&emoji_url), None);
    assert!(
       plugin

@@ -1,0 +1,48 @@
+title: Does Vencord or BetterDiscord work on Discord Phoenix?
+description: No. Vencord and BetterDiscord change a web page, and the new native Discord is not one. What works instead, what you can bring along, and how to keep both.
+sources: docs/PLUGINS.md docs/site/pages/vencord.html
+
+<section class="part first">
+<h1>Does Vencord or BetterDiscord work on Discord Phoenix?</h1>
+<p class="lead">No. Vencord's author <a href="https://github.com/Vendicated/Vencord/issues/4890">has no plans for it</a>, and BetterDiscord does not start there either. The regular Discord is a web page inside a browser window, and both change that page. <a href="/phoenix/">Discord Phoenix</a> is a native program written in Rust with the GPUI toolkit. The app itself is not a web page, so there is nothing for them to change. Phencord is made for it.</p>
+<div class="both">{{get}}{{tag Source code | {github}}}</div>
+</section>
+
+<figure class="compare">
+<div class="frame">
+{{compare discord-phoenix-with-phencord | discord-phoenix | Discord Phoenix with Phencord. A mountain wallpaper shows through the chat, the list includes channels you cannot open, and names appear next to the reactions | The same window in plain Discord Phoenix}}
+</div>
+<figcaption>Drag the cord. On the left is Discord Phoenix with Phencord. On the right is the same window without it. The people and the server are made up.</figcaption>
+</figure>
+
+<section class="part">
+<div class="sheet">
+<h2>What about the others?</h2>
+<div class="notes three">
+<div><h3>BetterDiscord</h3><p>It works the same way as Vencord and does not start on Phoenix either. There is <a href="https://github.com/BetterDiscord/BetterDiscord/issues/2335">an open request</a>, but no word yet on any plans.</p></div>
+<div><h3>Equicord</h3><p>The current version changes the web page too. Its team has said that it <a href="https://equicord.org/news/phoenix-status-update">is building its own version for Phoenix</a>.</p></div>
+<div><h3>Phencord</h3><p>Made for Phoenix from the start. It runs inside the native program and puts its pages into Discord's own settings, laid out the way you know from Vencord.</p></div>
+</div>
+</div>
+</section>
+
+<section class="part questions">
+<h2>Coming from Vencord</h2>
+<div>
+<h3>Are my plugins there?</h3>
+<p>Phencord has {{counted}} plugins, all under names from Vencord's list. {{windows}} of them work, fully or partly, on Windows, {{apple}} on Macs with Apple Silicon, {{intel}} on Intel Macs and {{linux}} on Linux. Some do less than the original. <a href="/plugins/">Look yours up</a></p>
+<h3>Can I bring my settings?</h3>
+<p>No. You have to turn your plugins on and set them up again.</p>
+<h3>Can I bring my themes?</h3>
+<p>Yes, their colors. A .theme.css file works as it is, but parts that change the layout of the web-based Discord have no effect, and fonts have to be on your computer. <a href="/themes/">More about themes</a></p>
+<h3>Can I keep Vencord?</h3>
+<p>Yes, in your regular Discord. Phencord uses a separate copy called Discord Development and does not touch the other one.</p>
+<h3>Is Phencord made by the same people?</h3>
+<p>No. Phencord is an independent project. The plugin names and ideas come from Vencord and its contributors. The plugins themselves are written from scratch in Rust.</p>
+</div>
+</section>
+
+<section class="part end">
+<h2>Keep your Discord and try this one</h2>
+<div class="both">{{get}}{{tag Source code | {github}}}</div>
+</section>

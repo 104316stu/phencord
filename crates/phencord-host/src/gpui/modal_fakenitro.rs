@@ -7,42 +7,28 @@ use phencord_common::PhencordConfig;
 use super::{
    actions::Action,
    builder::Builder,
+   builder_page::ROW_GAP,
+   modal_plugin::is_favorite_id,
+   modal_window::Head,
    raw_div::RawDiv,
    state::{
       OPEN_SELECT,
       OpenSelect,
    },
-   style::{
-      BtnSize,
-      BtnVariant,
-      OVERFLOW_HIDDEN,
-      POSITION_RELATIVE,
-      gpui_frac,
-      gpui_px,
-   },
 };
 use crate::native_input::InputField;
 
-fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordConfig) -> RawDiv {
+fn settings(b: &Builder, cfg: &PhencordConfig) -> RawDiv {
+   let mut body = b.v_stack(ROW_GAP);
    let open_sel = *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner);
    let fn_cfg = &cfg.fake_nitro;
-   body = b.push_plugin_modal_notice(body, crate::plugins::FAKENITRO_SPEC.id);
-
-   // Authors section (1-to-1 Vencord PluginModal: no divider line between
-   // Authors and Settings).
-   body = b.push_div(body, b.authors_section("pc-fn"));
-
-   // Full Vencord Settings section (all 11 official Vencord options + Client
-   // Themes).
-   body = b.push_div(body, b.section_heading("Settings"));
-
    // 1. Enable Emoji Bypass
    body = b.push_div(
       body,
       b.switch_row(
          "pc-fn-emoji",
          "Enable Emoji Bypass",
-         "Allows sending fake emojis (also bypasses missing permission to use custom emojis)",
+         "Send emoji that need Nitro, even where custom emoji are not allowed",
          fn_cfg.enable_emoji_bypass,
          Action::ToggleFakeNitroEmoji,
       ),
@@ -51,9 +37,6 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
    // 2. Emoji Size native Discord Mana::Select dropdown (all 11 Vencord
    //    mediaSizes: 16..=1024)
    {
-      let mut sec = b.v_stack(6.0);
-      sec = b.push_div(sec, b.card_title("Emoji Size"));
-      sec = b.push_div(sec, b.muted_text("Size of the emojis when sending"));
       let native_opts: Vec<(String, String)> = crate::fakenitro::MEDIA_SIZES
          .iter()
          .map(|&sz| (sz.to_string(), format!("{sz}px")))
@@ -85,8 +68,14 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
                opts,
             )
          });
-      sec = b.push_div(sec, sel_el);
-      body = b.push_div(body, sec);
+      body = b.push_div(
+         body,
+         b.setting(
+            "Emoji Size",
+            "How large the emoji you send are",
+            Some(sel_el),
+         ),
+      );
    }
 
    // 3. Transform Emojis
@@ -95,7 +84,7 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
       b.switch_row(
          "pc-fn-tr-emoji",
          "Transform Emojis",
-         "Whether to transform fake emojis into real ones",
+         "Show emoji sent this way like real ones, only on your screen",
          fn_cfg.transform_emojis,
          Action::ToggleFakeNitroTransformEmojis,
       ),
@@ -107,7 +96,7 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
       b.switch_row(
          "pc-fn-sticker",
          "Enable Sticker Bypass",
-         "Allows sending fake stickers (also bypasses missing permission to use stickers)",
+         "Send stickers that need Nitro as pictures, where the channel allows them. Some of Discord's own stay locked.",
          fn_cfg.enable_sticker_bypass,
          Action::ToggleFakeNitroSticker,
       ),
@@ -116,9 +105,6 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
    // 5. Sticker Size native Discord Mana::Select dropdown (all 11 Vencord
    //    mediaSizes: 16..=1024)
    {
-      let mut sec = b.v_stack(6.0);
-      sec = b.push_div(sec, b.card_title("Sticker Size"));
-      sec = b.push_div(sec, b.muted_text("Size of the stickers when sending"));
       let native_opts: Vec<(String, String)> = crate::fakenitro::MEDIA_SIZES
          .iter()
          .map(|&sz| (sz.to_string(), format!("{sz}px")))
@@ -150,8 +136,14 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
                opts,
             )
          });
-      sec = b.push_div(sec, sel_el);
-      body = b.push_div(body, sec);
+      body = b.push_div(
+         body,
+         b.setting(
+            "Sticker Size",
+            "How large the stickers you send are",
+            Some(sel_el),
+         ),
+      );
    }
 
    // 6. Transform Stickers
@@ -160,7 +152,7 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
       b.switch_row(
          "pc-fn-tr-sticker",
          "Transform Stickers",
-         "Whether to transform fake stickers into real ones",
+         "Show stickers sent this way like real ones, only on your screen",
          fn_cfg.transform_stickers,
          Action::ToggleFakeNitroTransformStickers,
       ),
@@ -168,15 +160,15 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
 
    // 7. Transform Compound Sentence
    body = b.push_div(
-        body,
-        b.switch_row(
-            "pc-fn-compound",
-            "Transform Compound Sentence",
-            "Whether to transform fake stickers and emojis in compound sentences (sentences with more content than just the fake emoji or sticker link)",
-            fn_cfg.transform_compound_sentence,
-            Action::ToggleFakeNitroCompound,
-        ),
-    );
+      body,
+      b.switch_row(
+         "pc-fn-compound",
+         "Transform Compound Sentence",
+         "Show emoji and stickers sent this way like real ones in messages with other text too",
+         fn_cfg.transform_compound_sentence,
+         Action::ToggleFakeNitroCompound,
+      ),
+   );
 
    // 8. Enable Stream Quality Bypass
    body = b.push_div(
@@ -184,7 +176,7 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
       b.switch_row(
          "pc-fn-stream",
          "Enable Stream Quality Bypass",
-         "Allow streaming in nitro quality",
+         "Share your screen in the quality that needs Nitro",
          fn_cfg.enable_stream_quality_bypass,
          Action::ToggleFakeNitroStream,
       ),
@@ -196,7 +188,7 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
       b.switch_row(
          "pc-fn-hyper",
          "Use Hyper Links",
-         "Whether to use hyperlinks when sending fake emojis and stickers",
+         "Hide the long address of the picture behind a short text",
          fn_cfg.use_hyperlinks,
          Action::ToggleFakeNitroHyperlinks,
       ),
@@ -205,23 +197,19 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
    // 10. Hyper Link Text — 100% native in-Discord text input (click to
    //     type/paste directly!)
    {
-      let mut sec = b.v_stack(6.0);
-      sec = b.push_div(sec, b.card_title("Hyper Link Text"));
-      sec = b.push_div(
-            sec,
-            b.muted_text(
-                "What text the hyperlink should use. {{NAME}} will be replaced with the emoji/sticker name.",
-            ),
-        );
-      sec = b.push_div(
-         sec,
-         b.text_input(
-            InputField::FakeNitroHyperlinkText,
-            &fn_cfg.hyperlink_text,
-            "{{NAME}}",
+      let input = b.text_input(
+         InputField::FakeNitroHyperlinkText,
+         &fn_cfg.hyperlink_text,
+         "{{NAME}}",
+      );
+      body = b.push_div(
+         body,
+         b.setting(
+            "Hyper Link Text",
+            "The short text for Use Hyper Links. {{NAME}} becomes the name of the emoji, or the word sticker.",
+            Some(input),
          ),
       );
-      body = b.push_div(body, sec);
    }
 
    // 11. Disable Embed Permission Check
@@ -230,151 +218,51 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
       b.switch_row(
          "pc-fn-embed-chk",
          "Disable Embed Permission Check",
-         "Whether to disable the embed permission check when sending fake emojis and stickers",
+         "Skip the warning you get in channels that show links without a picture",
          fn_cfg.disable_embed_permission_check,
          Action::ToggleFakeNitroDisableEmbedCheck,
       ),
    );
 
-   // 12. Enable Client Themes & App Icons
+   // 12. Enable Client Themes
    body = b.push_div(
       body,
       b.switch_row(
          "pc-fn-themes",
-         "Enable Client Themes & App Icons",
-         "Unlock Nitro Client Themes, Custom Themes, and Custom App Icons locally",
+         "Enable Client Themes",
+         "Unlock Nitro themes, only on your computer",
          fn_cfg.enable_client_themes,
          Action::ToggleFakeNitroThemes,
       ),
    );
 
-   // Subtle Reset button at the end of the scrollable settings list (no bulky
-   // sticky footer bar, matching Vencord's PluginModal 1-to-1).
-   body = b.push_div(body, b.divider());
-   let mut reset_row = b.h_row(10.0, true, false);
-   reset_row = b.push_button(
-      reset_row,
-      b.button(
-         "pc-fn-reset",
-         "Reset to Defaults",
-         BtnVariant::CriticalPrimary,
-         BtnSize::Sm,
-         Action::ResetFakeNitroDefaults,
-      ),
-   );
-   body = b.push_div(body, reset_row);
-
-   body
+   b.push_div(
+      body,
+      b.reset_button("pc-fn-reset", Action::ResetFakeNitroDefaults),
+   )
 }
 
 pub(super) fn build_fakenitro_popup_card(b: &Builder, cfg: &PhencordConfig) -> RawDiv {
-   // 1-to-1 Vencord PluginModal dimensions & layout: 680px wide, 86% viewport
-   // height, clean sticky header with subtle bottom divider, full-height
-   // scrollable settings body (no sticky footer bar).
-   let mut modal = b.flex_col(b.flex(b.raw_div()));
-   modal = b.style_div(modal, |s| {
-      s.position(POSITION_RELATIVE);
-      s.size(gpui_px(680.0), gpui_frac(0.86));
-      s.max_size(gpui_frac(0.92), gpui_px(840.0));
-      s.border_widths(1.0, 1.0, 1.0, 1.0);
-      s.corner_radii(12.0, 12.0, 12.0, 12.0);
-      s.bg(b.pal.modal_bg);
-      s.border_color(b.pal.modal_border);
-      s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
-   });
-   modal = b.occlude(modal);
-
-   // Sticky Header (matches Vencord PluginModal.css 1-to-1)
-   let mut header = b.v_stack(8.0);
-   header = b.style_div(header, |s| {
-      s.flex_shrink(0.0);
-      s.padding(20.0, 24.0, 16.0, 24.0);
-      s.border_widths(0.0, 0.0, 1.0, 0.0);
-      s.border_color(b.pal.divider);
-   });
-   let is_fav = cfg.favorite_plugins.iter().any(|id| id == "fakenitro");
-   let mut hdr = b.h_row(12.0, true, false);
-   hdr = b.push_div(
-      hdr,
-      b.text_line("FakeNitro", 20.0, Some(700.0), b.pal.text_strong),
-   );
-   hdr = b.push_div(hdr, b.modal_header_actions("fakenitro", is_fav));
-   header = b.push_div(header, hdr);
-   header = b.push_div(
-      header,
-      b.body_text(
-         "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality",
-      ),
-   );
-   let mut tags = b.h_row_auto(6.0, true);
-   tags = b.style_div(tags, |s| {
-      s.margin(4.0, 0.0, 0.0, 0.0);
-   });
-   for tag in ["Emotes", "Appearance", "Customisation", "Chat"] {
-      tags = b.push_div(tags, b.tag_pill(tag));
-   }
-   header = b.push_div(header, tags);
-   modal = b.push_div(modal, header);
-
-   // Scrollable settings body filling the rest of the modal (matching Vencord
-   // 1-to-1).
-   let mut body = b.scroll_v_stack("pc-fn-modal-scroll", 14.0, 18.0, 24.0);
-   body = append_fakenitro_settings_body(b, body, cfg);
-   modal = b.push_stateful_div(modal, body);
-   modal
+   let spec = &crate::plugins::FAKENITRO_SPEC;
+   let tags = ["Emotes", "Appearance", "Customisation", "Chat"];
+   let head = Head {
+      title: "FakeNitro",
+      note:  spec.description,
+      icons: b.modal_header_actions("fakenitro", is_favorite_id(cfg, "fakenitro")),
+      pills: tags.iter().map(|tag| b.tag_pill(tag)).collect(),
+   };
+   let mut sections = Vec::new();
+   sections.extend(b.plugin_modal_notice(spec.id));
+   sections.push(b.page_section("Settings", "", settings(b, cfg)));
+   let about = b.facts([("Made by", "aerosstube")]);
+   sections.push(b.page_section("About", "", about));
+   b.window("pc-fn-modal-scroll", head, sections)
 }
 
 pub(super) fn render_fakenitro_modal_inline(
    b: &Builder,
-   mut root: RawDiv,
+   root: RawDiv,
    cfg: &PhencordConfig,
 ) -> RawDiv {
-   let is_fav = cfg.favorite_plugins.iter().any(|id| id == "fakenitro");
-   let mut modal = b.modal_card(14.0);
-   let mut hdr = b.h_row(12.0, true, false);
-   hdr = b.push_div(
-      hdr,
-      b.text_line("FakeNitro", 20.0, Some(700.0), b.pal.text_strong),
-   );
-   hdr = b.push_div(hdr, b.modal_header_actions("fakenitro", is_fav));
-   modal = b.push_div(modal, hdr);
-   modal = b.push_div(
-      modal,
-      b.muted_text(
-         "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality",
-      ),
-   );
-   let mut tags = b.h_row_auto(8.0, true);
-   for tag in ["Emotes", "Appearance", "Customisation", "Chat"] {
-      tags = b.push_div(tags, b.tag_pill(tag));
-   }
-   modal = b.push_div(modal, tags);
-   modal = b.push_div(modal, b.divider());
-   modal = append_fakenitro_settings_body(b, modal, cfg);
-   modal = b.push_div(modal, b.divider());
-
-   let mut footer = b.h_row(10.0, true, true);
-   footer = b.push_button(
-      footer,
-      b.button(
-         "pc-fn-reset-inline",
-         "Reset to Defaults",
-         BtnVariant::CriticalPrimary,
-         BtnSize::Md,
-         Action::ResetFakeNitroDefaults,
-      ),
-   );
-   footer = b.push_button(
-      footer,
-      b.button(
-         "pc-fn-close-btn",
-         "Close",
-         BtnVariant::Primary,
-         BtnSize::Md,
-         Action::ClosePluginModal,
-      ),
-   );
-   modal = b.push_div(modal, footer);
-   root = b.push_div(root, modal);
-   root
+   b.push_div(root, build_fakenitro_popup_card(b, cfg))
 }

@@ -284,6 +284,10 @@ impl HostApiV2 for MockHostV2 {
    }
    fn set_timer(&mut self, ms: u64, rep: bool) -> Result<u64, HostError> {
       self.require_v2(GrantV2::Timers, "set_timer")?;
+      // Phencord refuses the same ones.
+      if !(1_000..=86_400_000).contains(&ms) {
+         return Err(HostError::InvalidArgument);
+      }
       let id = self.alloc_timer_id();
       self.active_timers.insert(id, (ms, rep));
       Ok(id)
@@ -349,6 +353,7 @@ impl HostApiV2 for MockHostV2 {
    }
    fn http_fetch(&mut self, req: &HttpRequest) -> Result<u64, HostError> {
       self.require_v2(GrantV2::HttpFetch, "http_fetch")?;
+      super::take_one(&mut self.http_left)?;
       let id = self.alloc_req_id();
       self.http_requests.push((id, req.clone()));
       Ok(id)

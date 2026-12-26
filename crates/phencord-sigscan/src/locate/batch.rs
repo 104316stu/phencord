@@ -32,8 +32,8 @@ fn rodata_set(img: &BinaryImage<'_>, needle: &[u8]) -> HashSet<u64> {
    img.find_bytes_in_rodata(needle).into_iter().collect()
 }
 
-fn gpui_location_slots(img: &BinaryImage<'_>, segs: &[&[u8]]) -> HashSet<u64> {
-   let mut paths = vec![b"gpui".to_vec()];
+fn crate_location_slots(img: &BinaryImage<'_>, root: &[u8], segs: &[&[u8]]) -> HashSet<u64> {
+   let mut paths = vec![root.to_vec()];
    for seg in segs {
       let mut next = Vec::with_capacity(paths.len() * 2);
       for prefix in &paths {
@@ -71,9 +71,23 @@ fn gpui_location_slots(img: &BinaryImage<'_>, segs: &[&[u8]]) -> HashSet<u64> {
    out
 }
 
+fn gpui_location_slots(img: &BinaryImage<'_>, segs: &[&[u8]]) -> HashSet<u64> {
+   crate_location_slots(img, b"gpui", segs)
+}
+
+fn gpui_backend_location_slots(img: &BinaryImage<'_>) -> HashSet<u64> {
+   let mut out = crate_location_slots(img, b"leyline", &[b"src", b"gpui_backend.rs"]);
+   out.extend(crate_location_slots(img, b"mana-html", &[
+      b"src",
+      b"gpui_backend.rs",
+   ]));
+   out
+}
+
 /// Runs all Phoenix locators in a single batched pass over `__TEXT,__text` for
 /// maximum speed.
 pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
+   let _index_guard = crate::index::enter(img);
    // Collect ALL target addresses up front so we only scan the 140MB text
    // section ONCE!
    let mut access_direct_slots = HashSet::new();
@@ -164,14 +178,18 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
    }
    let gpui_svg_rs_slots = gpui_location_slots(img, &[b"src", b"elements", b"svg.rs"]);
    let gpui_img_rs_slots = gpui_location_slots(img, &[b"src", b"elements", b"img.rs"]);
+   let layout_image_rs_slots =
+      crate_location_slots(img, b"mana-gpui", &[b"src", b"media", b"layout_image.rs"]);
    let gpui_taffy_rs_slots = gpui_location_slots(img, &[b"src", b"taffy.rs"]);
    let gpui_text_system_rs_slots = gpui_location_slots(img, &[b"src", b"text_system.rs"]);
+   let gpui_backend_rs_slots = gpui_backend_location_slots(img);
    let failed_register_font_vas = rodata_set(img, b"mana-gpui: failed to register a font");
    let pl_select_panic_vas: HashSet<u64> = img
       .find_bytes_in_rodata(b"all branches are disabled and there is no else branch")
       .into_iter()
       .collect();
    let pl_client_anchors = locate_plugins::ClientActionAnchors::collect(img);
+   let window_background_anchors = locate_gpui::WindowBackgroundAnchors::collect(img);
 
    let mut all_targets = HashSet::new();
    all_targets.extend(&access_direct_slots);
@@ -224,11 +242,14 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
    all_targets.extend(&gpui_invalidation_rs_slots);
    all_targets.extend(&gpui_svg_rs_slots);
    all_targets.extend(&gpui_img_rs_slots);
+   all_targets.extend(&layout_image_rs_slots);
    all_targets.extend(&gpui_taffy_rs_slots);
    all_targets.extend(&gpui_text_system_rs_slots);
+   all_targets.extend(&gpui_backend_rs_slots);
    all_targets.extend(&failed_register_font_vas);
    all_targets.extend(&pl_select_panic_vas);
    pl_client_anchors.extend_targets(&mut all_targets);
+   window_background_anchors.extend_targets(&mut all_targets);
 
    let pl_telemetry = locate_plugins::TelemetryAnchors::collect(img);
    all_targets.extend(pl_telemetry.vas());
@@ -392,9 +413,15 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
       &add_game_select_vas,
       &gpui_div_rs_slots,
       &gpui_invalidation_rs_slots,
+      &gpui_backend_rs_slots,
       &theme_p2_anchors,
       &refs,
-   );
+   )
+   .map(|mut gpui| {
+      gpui.window_background = window_background_anchors.locate(img, &refs);
+      gpui.img_object_fit = locate_gpui::locate_img_object_fit(img, &layout_image_rs_slots, &refs);
+      gpui
+   });
 
    let fake_nitro = locate_fakenitro::locate_fakenitro_from_refs(
       img,
@@ -445,7 +472,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
    );
 
    let app_notify_rva = settings.as_ref().ok().and_then(|s| s.app_notify_rva);
-   let ui_tap_sigs = gpui.as_ref().ok().and_then(|g| g.ui_tap);
+   let ui_tap_sigs = gpui.as_ref().ok().and_then(|g| g.ui_tap.as_ref());
    let fn_sigs_ok = fake_nitro.as_ref().ok();
    let parse_json_value_rva = fn_sigs_ok.and_then(|f| f.parse_json_value_rva);
    let create_message_to_value_rva = fn_sigs_ok.and_then(|f| f.create_message_to_value_rva);
@@ -804,5 +831,66 @@ mod tests {
          .expect("settings resolved without privacy-loading");
       assert_eq!(settings.section_rva, Some(0));
       assert_eq!(settings.page_offset, Some(0x3C8));
+   }
+
+   #[test]
+   fn gpui_backend_location_slots_matches_leyline_and_mana_html_separators() {
+      let cases: &[(&[u8], bool)] = &[
+         (b"desktop/leyline/src/gpui_backend.rs", true),
+         (b"desktop/leyline/src\\gpui_backend.rs", true),
+         (b"desktop\\leyline\\src\\gpui_backend.rs", true),
+         (b"desktop/mana-html/src/gpui_backend.rs", true),
+         (b"desktop/mana-html/src\\gpui_backend.rs", true),
+         (b"leyline/src/gpui_backend.rs", true),
+         (b"desktop/not_leyline/src/gpui_backend.rs", false),
+         (b"desktop/mana_html/src/gpui_backend.rs", false),
+      ];
+      let mut rodata = Vec::new();
+      let mut data = Vec::new();
+      let mut expected = Vec::new();
+      let ro_va = 0x2000u64;
+      let data_va = 0x3000u64;
+      for (path, want) in cases {
+         let ptr = ro_va + rodata.len() as u64;
+         rodata.extend_from_slice(path);
+         let slot = data_va + data.len() as u64;
+         data.extend_from_slice(&ptr.to_le_bytes());
+         data.extend_from_slice(&(path.len() as u64).to_le_bytes());
+         data.extend_from_slice(&10936u32.to_le_bytes());
+         data.extend_from_slice(&1u32.to_le_bytes());
+         if *want {
+            expected.push(slot);
+         }
+      }
+      let img = BinaryImage {
+         format:          BinaryFormat::Elf,
+         arch:            Arch::X64,
+         base_va:         0,
+         slide:           0,
+         text:            Section {
+            name:       ".text".to_owned(),
+            va:         0x1000,
+            bytes:      &[0xC3],
+            executable: true,
+         },
+         rodata:          vec![Section {
+            name:       ".rodata".to_owned(),
+            va:         ro_va,
+            bytes:      &rodata,
+            executable: false,
+         }],
+         data:            vec![Section {
+            name:       ".data".to_owned(),
+            va:         data_va,
+            bytes:      &data,
+            executable: false,
+         }],
+         function_starts: vec![0x1000],
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+         build_id:        None,
+      };
+      let found = super::gpui_backend_location_slots(&img);
+      assert_eq!(found, expected.into_iter().collect());
    }
 }

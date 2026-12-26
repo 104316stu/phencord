@@ -25,6 +25,7 @@ use super::{
    ACTIVE_ACCOUNTS,
    ATTACH_LOCK,
    ATTACHED_CAPS,
+   KEEPS_MESSAGES,
    LOADING_QUOTE_BRANCH_PATCHED,
    ORIG_CREATE_MSG_TO_VALUE,
    ORIG_EDIT_MSG_POLL,
@@ -144,18 +145,19 @@ pub(super) fn hooks_for(needed: HookCaps, wants_accounts: bool) -> HookCaps {
    }
 }
 
-/// Attach-only capability mask for `sync_caps_locked`. When
-/// `POLICY_REVEAL_ALL_SPOILERS` is enabled, both `GATEWAY` and
-/// `INCOMING_MESSAGE` are attached so Gateway events and REST-fetched history
-/// populate `spoiler_reveal`'s `msg_id -> channel_id` map without enabling
-/// `ACTIVE_INCOMING` or `ACTIVE_ACCOUNTS`.
+/// Attach-only capability mask for `sync_caps_locked`. Whoever only
+/// `reads_messages` gets the hooks of both `GATEWAY` and `INCOMING_MESSAGE`
+/// without enabling `ACTIVE_INCOMING` or `ACTIVE_ACCOUNTS`:
+/// `POLICY_REVEAL_ALL_SPOILERS` fills `spoiler_reveal`'s `msg_id -> channel_id`
+/// map from Gateway events and REST-fetched history, and WASM plugins switched
+/// on later hear what Discord has read by then.
 pub(super) fn attach_caps_for(
    needed: HookCaps,
    wants_accounts: bool,
-   want_spoiler_tracking: bool,
+   reads_messages: bool,
 ) -> HookCaps {
-   let desired = hooks_for(needed, wants_accounts || want_spoiler_tracking);
-   if want_spoiler_tracking {
+   let desired = hooks_for(needed, wants_accounts || reads_messages);
+   if reads_messages {
       desired.union(HookCaps::INCOMING_MESSAGE)
    } else {
       desired
@@ -211,9 +213,11 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
    // `needed` also carries `FakeNitro`'s message caps; only native incoming
    // plugins need accounts. WASM plugins may be switched on later and need them
    // then.
-   let wants_accounts = crate::plugins::has_active_cap(HookCaps::INCOMING_MESSAGE)
-      || crate::wasm_bridge::may_start_plugins();
+   let may_start_plugins = crate::wasm_bridge::may_start_plugins();
+   let wants_accounts =
+      crate::plugins::has_active_cap(HookCaps::INCOMING_MESSAGE) || may_start_plugins;
    ACTIVE_ACCOUNTS.store(wants_accounts, Ordering::Release);
+   KEEPS_MESSAGES.store(may_start_plugins, Ordering::Release);
    let want_system_badge = crate::plugins::notifications_state::should_suppress_system_badge()
       || crate::wasm_bridge::should_suppress_system_badge();
    let (badge_busy, badge_failed) =
@@ -352,12 +356,11 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
    }
 
    let already = HookCaps(ATTACHED_CAPS.load(Ordering::Acquire));
-   let want_message_tracking =
-      super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_REVEAL_ALL_SPOILERS)
-         || super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_KEEP_DELETED);
-   let missing = HookCaps(
-      attach_caps_for(effective_needed, wants_accounts, want_message_tracking).0 & !already.0,
-   );
+   let reads_messages = may_start_plugins
+      || super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_REVEAL_ALL_SPOILERS)
+      || super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_KEEP_DELETED);
+   let missing =
+      HookCaps(attach_caps_for(effective_needed, wants_accounts, reads_messages).0 & !already.0);
    let want_jump_gate = effective_needed.contains(HookCaps::CLIENT_GATES)
       && (crate::wasm_bridge::is_no_unblock_to_jump_active()
          || crate::plugins::message_pipeline::is_no_unblock_to_jump_active());

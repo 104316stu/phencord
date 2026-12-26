@@ -1,8 +1,12 @@
+mod build_version;
+
 use std::{
    fs,
    path::Path,
    process::Command,
 };
+
+use build_version::build_version;
 
 fn parse_workspace_phoenix_version(raw: &str) -> Option<String> {
    let mut in_section = false;
@@ -46,6 +50,7 @@ fn is_valid_phoenix_version(s: &str) -> bool {
 fn main() {
    println!("cargo:rerun-if-env-changed=PHENCORD_BUILD_CHANNEL");
    println!("cargo:rerun-if-env-changed=PHENCORD_BUILD_COMMIT");
+   println!("cargo:rerun-if-env-changed=PHENCORD_BUILD_VERSION");
    println!("cargo:rerun-if-env-changed=PHENCORD_PHOENIX_VERSION");
    println!("cargo:rerun-if-changed=../../Cargo.toml");
 
@@ -76,6 +81,11 @@ fn main() {
       })
       .unwrap_or_default();
 
+   let version = build_version(
+      std::env::var("PHENCORD_BUILD_VERSION").ok(),
+      env!("CARGO_PKG_VERSION"),
+   );
+
    let phoenix_version = std::env::var("PHENCORD_PHOENIX_VERSION")
       .ok()
       .map(|s| s.trim().to_owned())
@@ -89,5 +99,6 @@ fn main() {
 
    println!("cargo:rustc-env=PHENCORD_BUILD_CHANNEL={channel}");
    println!("cargo:rustc-env=PHENCORD_BUILD_COMMIT={commit}");
+   println!("cargo:rustc-env=PHENCORD_BUILD_VERSION={version}");
    println!("cargo:rustc-env=PHENCORD_PHOENIX_VERSION={phoenix_version}");
 }

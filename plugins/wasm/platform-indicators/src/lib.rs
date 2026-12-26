@@ -11,26 +11,57 @@ use std::collections::{
 };
 
 use gateway::{
+   GuildPayload,
+   MemberListUpdatePayload,
+   MessagePayload,
    PresencePayload,
+   PresenceUserPayload,
    ReadyPayload,
    ReadySupplementalPayload,
 };
 use phencord_sdk::{
    BoundedCache,
    Cx,
+   CxV2,
    GatewayEvent,
+   ParentTarget,
    Plugin,
    PluginError,
    PluginManifest,
+   PluginManifestV2,
+   PluginV2,
    SettingValue,
    Settings,
+   TextContext,
+   UiBoxSpec,
+   UiColor,
+   UiElement,
+   UiIconSpec,
+   UiLeafElement,
+   UiLeafTarget,
+   UiNodeSnapshot,
+   UiOp,
+   UiTarget,
+   UiTextOp,
+   UiTextSnapshot,
+   UiTextSpec,
    Verdict,
-   json_id_str,
 };
-use serde_json::Value;
 
 /// Maximum cached presence records per signed-in account.
 pub const MAX_CACHE_ENTRIES: usize = 4096;
+/// Messages whose author is remembered.
+pub const MAX_MSG_AUTHORS: usize = 2048;
+/// A person in the member list, its number is the person.
+const MEMBER_ID: &str = "member";
+/// The name on a profile, two levels inside the line it stands in.
+const PROFILE_NAME_ID: &str = "profile-open-name";
+/// Around the whole profile, its number is the person.
+const PROFILE_ID: &str = "profile-loading";
+/// A message, with the name of its author in it.
+const MESSAGE_ID: &str = "msg";
+const MESSAGE_AUTHOR_PREFIX: &str = "message-author-";
+const ICON_PX: f32 = 14.0;
 /// `type` of a friend in `READY.relationships`.
 const FRIEND: u64 = 1;
 
@@ -40,7 +71,7 @@ pub struct PlatformIndicatorsSettings {
    #[setting(
       key = "list",
       label = "List",
-      description = "Show indicators in the member list",
+      description = "Show in the member list if people use a computer, a phone or a browser",
       default = true,
       requires_restart = false
    )]
@@ -48,7 +79,7 @@ pub struct PlatformIndicatorsSettings {
    #[setting(
       key = "badges",
       label = "Badges",
-      description = "Show indicators in user profiles, as badges",
+      description = "Show icons for a computer, a phone or a browser next to the name on profiles",
       default = true,
       requires_restart = false
    )]
@@ -56,7 +87,7 @@ pub struct PlatformIndicatorsSettings {
    #[setting(
       key = "messages",
       label = "Messages",
-      description = "Show indicators inside messages. Applies to messages loaded from now on.",
+      description = "Add emoji for a computer, a phone or a browser after names in chat",
       default = true,
       requires_restart = false
    )]
@@ -64,115 +95,182 @@ pub struct PlatformIndicatorsSettings {
    #[setting(
       key = "colorMobileIndicator",
       label = "Color Mobile Indicator",
-      description = "Whether to make the mobile indicator match the color of the user status.",
+      description = "Color the phone icon by status, yellow for Idle and red for Do Not Disturb. Off keeps it green.",
       default = true,
       requires_restart = false
    )]
    pub color_mobile_indicator: bool,
 }
 
-/// Active client platforms for a single Discord user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+   Online,
+   Idle,
+   DoNotDisturb,
+}
+
+impl Status {
+   fn parse(status: Option<&str>) -> Option<Self> {
+      match status? {
+         "" | "offline" => None,
+         "idle" => Some(Self::Idle),
+         "dnd" => Some(Self::DoNotDisturb),
+         _ => Some(Self::Online),
+      }
+   }
+
+   fn color(self) -> UiColor {
+      UiColor::Rgba(match self {
+         Self::Online => 0x23A5_5AFF,
+         Self::Idle => 0xF0B2_32FF,
+         Self::DoNotDisturb => 0xF23F_43FF,
+      })
+   }
+}
+
+/// Where somebody uses Discord right now, and their status there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UserClientPlatforms {
-   pub desktop: bool,
-   pub mobile:  bool,
-   pub web:     bool,
+   pub desktop: Option<Status>,
+   pub mobile:  Option<Status>,
+   pub web:     Option<Status>,
 }
 
 impl UserClientPlatforms {
    fn is_online(&self) -> bool {
-      self.desktop || self.mobile || self.web
+      self.desktop.or(self.mobile).or(self.web).is_some()
    }
 
-   pub fn badge_text(&self) -> Option<String> {
-      let mut icons = String::new();
-      if self.desktop {
-         icons.push('🖥');
-      }
-      if self.mobile {
-         icons.push('📱');
-      }
-      if self.web {
-         icons.push('🌐');
-      }
-      if icons.is_empty() {
-         None
-      } else {
-         Some(format!(" [{icons}]"))
-      }
+   /// Nothing but text can be added to a name in chat.
+   fn emoji(&self) -> String {
+      [(self.desktop, '💻'), (self.mobile, '📱'), (self.web, '🌐')]
+         .into_iter()
+         .filter_map(|(status, emoji)| status.map(|_| emoji))
+         .collect()
    }
-}
 
-/// Returns the CSS color value for a mobile indicator given Discord presence
-/// `status`.
-pub fn platform_indicator_color(status: &str, color_mobile: bool) -> &'static str {
-   if !color_mobile {
-      return "var(--status-positive, #23a55a)";
-   }
-   match status {
-      "online" => "var(--status-positive, #23a55a)",
-      "idle" => "var(--status-warning, #f0b232)",
-      "dnd" => "var(--status-danger, #f23f43)",
-      _ => "var(--interactive-muted, #80848e)",
+   fn icons(&self, color_mobile: bool) -> Vec<UiLeafElement> {
+      let mobile = self
+         .mobile
+         .map(|status| if color_mobile { status } else { Status::Online });
+      [
+         (self.desktop, "Screen"),
+         (mobile, "MobilePhone"),
+         (self.web, "Browser"),
+      ]
+      .into_iter()
+      .filter_map(|(status, icon)| {
+         Some(UiLeafElement::Icon(UiIconSpec {
+            icon_name: icon.to_owned(),
+            size_px:   Some(ICON_PX),
+            color:     Some(status?.color()),
+            tooltip:   None,
+         }))
+      })
+      .collect()
    }
 }
 
-fn build_css(settings: PlatformIndicatorsSettings) -> String {
-   let disp = |on: bool| if on { "inline-flex" } else { "none" };
-   let mobile_idle = platform_indicator_color("idle", settings.color_mobile_indicator);
-   let mobile_dnd = platform_indicator_color("dnd", settings.color_mobile_indicator);
+fn row(gap_px: f32, children: Vec<UiLeafElement>) -> UiOp {
+   UiOp::PushElement(UiElement::Row(UiBoxSpec {
+      gap_px: Some(gap_px),
+      padding_px: None,
+      children,
+   }))
+}
 
-   format!(
-      ":root {{\n\
-           --phencord-platform-list: {};\n\
-           --phencord-platform-badges: {};\n\
-           --phencord-platform-messages: {};\n\
-           --phencord-platform-color-mobile: {};\n\
-         }}\n\
-         .vc-platform-indicator {{ align-items: center; gap: 3px; margin-left: 4px; }}\n\
-         .vc-platform-indicator-list {{ display: {} !important; }}\n\
-         .vc-platform-indicator-badge {{ display: {} !important; }}\n\
-         .vc-platform-indicator-message {{ display: {} !important; }}\n\
-         .vc-platform-indicator-mobile[data-status=\"idle\"] {{ color: {mobile_idle}; }}\n\
-         .vc-platform-indicator-mobile[data-status=\"dnd\"] {{ color: {mobile_dnd}; }}\n",
-      u8::from(settings.list),
-      u8::from(settings.badges),
-      u8::from(settings.messages),
-      u8::from(settings.color_mobile_indicator),
-      disp(settings.list),
-      disp(settings.badges),
-      disp(settings.messages),
-   )
+/// Nothing to see, but the gap behind it keeps the rest off the name.
+fn space() -> UiLeafElement {
+   UiLeafElement::Text(UiTextSpec {
+      text:         String::new(),
+      color:        None,
+      font_size_px: None,
+      bold:         false,
+      tooltip:      None,
+   })
+}
+
+fn places(settings: PlatformIndicatorsSettings) -> Vec<UiTarget> {
+   let id = |id: &str| UiLeafTarget::Id(id.to_owned());
+   let mut places = Vec::new();
+   if settings.list {
+      places.push(UiTarget::Leaf(id(MEMBER_ID)));
+   }
+   if settings.badges {
+      places.push(UiTarget::ParentOf(ParentTarget {
+         child: id(PROFILE_NAME_ID),
+         depth: 2,
+      }));
+   }
+   places
+}
+
+fn text_places(settings: PlatformIndicatorsSettings) -> Vec<UiTarget> {
+   settings
+      .messages
+      .then(|| UiTarget::Leaf(UiLeafTarget::Id(MESSAGE_ID.to_owned())))
+      .into_iter()
+      .collect()
+}
+
+/// The person whose name on a profile `node` is around.
+fn person_on_profile(node: &UiNodeSnapshot) -> Option<u64> {
+   node
+      .ancestors
+      .iter()
+      .find(|around| around.id_name.as_deref() == Some(PROFILE_ID))?
+      .id_number
 }
 
 fn parse_client_platforms(presence: PresencePayload) -> Option<(String, UserClientPlatforms)> {
    let uid = presence.user_id.or_else(|| presence.user?.id)?;
    let cs = presence.client_status?;
-   let active = |val: Option<&str>| val.is_some_and(|s| !s.is_empty() && s != "offline");
    Some((uid, UserClientPlatforms {
-      desktop: active(cs.desktop.as_deref()),
-      mobile:  active(cs.mobile.as_deref()),
-      web:     active(cs.web.as_deref()),
+      desktop: Status::parse(cs.desktop.as_deref()),
+      mobile:  Status::parse(cs.mobile.as_deref()),
+      web:     Status::parse(cs.web.as_deref()),
    }))
 }
 
-#[phencord_sdk::plugin(
+#[phencord_sdk::plugin_v2(
     id = "platformIndicators",
     name = "PlatformIndicators",
-    description = "Adds platform indicators (Desktop, Mobile, Web...) to users",
+    description = "Shows whether people use Discord on a computer, a phone or in a browser, in the member list, on profiles and after names in chat",
     authors = ["aerosstube"],
     tags = ["Appearance"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, IncomingMessage, DynamicTheme],
+    needs = [Gateway, IncomingMessage],
+    needs_v2 = [UiTapLayout, UiTapText],
+    gateway_events = [
+        "READY",
+        "READY_SUPPLEMENTAL",
+        "GUILD_CREATE",
+        "GUILD_MEMBER_LIST_UPDATE",
+        "PRESENCE_UPDATE",
+    ],
+    hooks = [GatewayEvent, IncomingMessage, UiLayout, UiText],
 )]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PlatformIndicators {
-   enabled:   bool,
+   enabled:     bool,
    /// Who is online for each signed-in account.
-   presences: BTreeMap<Option<String>, BoundedCache<UserClientPlatforms>>,
+   presences:   BTreeMap<Option<String>, BoundedCache<UserClientPlatforms>>,
    /// The friends of each account. Discord tells it every change of them.
-   friends:   BTreeMap<Option<String>, BTreeSet<String>>,
+   friends:     BTreeMap<Option<String>, BTreeSet<String>>,
+   /// Who wrote which message.
+   msg_authors: BoundedCache<String>,
+}
+
+impl Default for PlatformIndicators {
+   fn default() -> Self {
+      Self {
+         enabled:     false,
+         presences:   BTreeMap::new(),
+         friends:     BTreeMap::new(),
+         msg_authors: BoundedCache::new(MAX_MSG_AUTHORS),
+      }
+   }
 }
 
 impl PlatformIndicators {
@@ -198,6 +296,43 @@ impl PlatformIndicators {
       let online = self.presences.entry(account);
       online.or_insert_with(|| BoundedCache::new(MAX_CACHE_ENTRIES))
    }
+
+   /// Works in the newest word about somebody. `false` if nothing is to be
+   /// drawn differently, as when they start a game.
+   fn change(&mut self, event: &GatewayEvent, uid: String, plats: UserClientPlatforms) -> bool {
+      let before = self.platforms_for_user(&uid).cloned();
+      // The other accounts may not hear of it, and what they were told before
+      // must not win.
+      for (account, online) in &mut self.presences {
+         let friends = self.friends.get(account);
+         let is_friend = friends.is_some_and(|friends| friends.contains(&uid));
+         if !plats.is_online() {
+            online.remove(&uid);
+         } else if is_friend || online.contains_key(&uid) {
+            online.insert(uid.clone(), plats.clone());
+         }
+      }
+      if plats.is_online() {
+         self.online(event).insert(uid.clone(), plats);
+      }
+      self.platforms_for_user(&uid) != before.as_ref()
+   }
+
+   /// What a server says about people. It may be old when it is about a friend.
+   fn learn_from_server(
+      &mut self,
+      event: &GatewayEvent,
+      presences: impl IntoIterator<Item = PresencePayload>,
+   ) -> bool {
+      let mut changed = false;
+      let people = presences.into_iter().filter_map(parse_client_platforms);
+      for (uid, plats) in people.take(MAX_CACHE_ENTRIES) {
+         if !self.friends.values().any(|friends| friends.contains(&uid)) {
+            changed |= self.change(event, uid, plats);
+         }
+      }
+      changed
+   }
 }
 
 fn who_is_online(
@@ -216,40 +351,52 @@ impl Plugin for PlatformIndicators {
       PlatformIndicators::manifest()
    }
 
-   fn enable(&mut self, cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+   fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+      Ok(())
+   }
+}
+
+impl PluginV2 for PlatformIndicators {
+   fn manifest_v2() -> PluginManifestV2 {
+      PlatformIndicators::manifest_v2()
+   }
+
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       self.enabled = true;
-      self.presences.clear();
-      self.friends.clear();
-      let css = build_css(*cx.settings());
-      cx.ui().set_css(&css)?;
+      let settings = *cx.settings();
+      cx.ui_tap().set_ui_targets(&places(settings))?;
+      cx.ui_tap().set_ui_text_scopes(&text_places(settings))?;
       Ok(())
    }
 
-   fn disable(&mut self, cx: &mut Cx<'_, Self::Settings>) {
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.enabled = false;
       self.presences.clear();
       self.friends.clear();
-      let _ = cx.ui().clear_css();
-      let _ = cx.ui().clear_semantic_tokens();
+      self.msg_authors.clear();
+      let _ = cx.ui_tap().set_ui_targets(&[]);
+      let _ = cx.ui_tap().set_ui_text_scopes(&[]);
    }
 
-   fn on_setting_changed(
+   fn on_setting_changed_v2(
       &mut self,
-      cx: &mut Cx<'_, Self::Settings>,
+      cx: &mut CxV2<'_, Self::Settings>,
       _key: &str,
       _value: &SettingValue,
    ) {
       if self.enabled {
-         let css = build_css(*cx.settings());
-         let _ = cx.ui().set_css(&css);
+         let settings = *cx.settings();
+         let _ = cx.ui_tap().set_ui_targets(&places(settings));
+         let _ = cx.ui_tap().set_ui_text_scopes(&text_places(settings));
+         let _ = cx.ui().request_refresh();
       }
    }
 
-   fn on_gateway_event(&mut self, _cx: &mut Cx<'_, Self::Settings>, event: &GatewayEvent) {
+   fn on_gateway_event_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
       if !self.enabled {
          return;
       }
-      match event.name.as_str() {
+      let changed = match event.name.as_str() {
          "READY" => {
             let Ok(ready) = serde_json::from_str::<ReadyPayload>(&event.payload_json) else {
                return;
@@ -264,6 +411,7 @@ impl Plugin for PlatformIndicators {
             for (uid, plats) in people.take(MAX_CACHE_ENTRIES) {
                online.insert(uid, plats);
             }
+            true
          },
          // Who was online when Discord connected.
          "READY_SUPPLEMENTAL" => {
@@ -289,74 +437,93 @@ impl Plugin for PlatformIndicators {
             for (uid, plats) in others.into_iter().chain(friends) {
                online.insert(uid, plats);
             }
+            true
+         },
+         "GUILD_CREATE" => {
+            let Ok(guild) = serde_json::from_str::<GuildPayload>(&event.payload_json) else {
+               return;
+            };
+            self.learn_from_server(event, guild.presences.into_iter().flatten())
+         },
+         // The people one can see. Big servers tell nothing about the others.
+         "GUILD_MEMBER_LIST_UPDATE" => {
+            let Ok(list) = serde_json::from_str::<MemberListUpdatePayload>(&event.payload_json)
+            else {
+               return;
+            };
+            self.learn_from_server(event, list.presences())
          },
          "PRESENCE_UPDATE" => {
             let Ok(presence) = serde_json::from_str::<PresencePayload>(&event.payload_json) else {
                return;
             };
-            if let Some((uid, plats)) = parse_client_platforms(presence) {
-               // The other accounts may not hear of it, and what they were told
-               // before must not win.
-               for (account, online) in &mut self.presences {
-                  let friends = self.friends.get(account);
-                  let is_friend = friends.is_some_and(|friends| friends.contains(&uid));
-                  if !plats.is_online() {
-                     online.remove(&uid);
-                  } else if is_friend || online.contains_key(&uid) {
-                     online.insert(uid.clone(), plats.clone());
-                  }
-               }
-               if plats.is_online() {
-                  self.online(event).insert(uid, plats);
-               }
-            }
+            parse_client_platforms(presence)
+               .is_some_and(|(uid, plats)| self.change(event, uid, plats))
          },
-         _ => {},
+         _ => return,
+      };
+      if changed {
+         let _ = cx.ui().request_refresh();
       }
    }
 
-   fn on_incoming_message(
+   fn on_incoming_message_v2(
       &mut self,
-      cx: &mut Cx<'_, Self::Settings>,
+      _cx: &mut CxV2<'_, Self::Settings>,
       payload_json: &str,
    ) -> Verdict {
-      if !self.enabled || !cx.settings().messages || self.presences.is_empty() {
-         return Verdict::Pass;
-      }
-      let Ok(mut msg) = serde_json::from_str::<Value>(payload_json) else {
-         return Verdict::Pass;
-      };
-      let Some(uid) = msg.get("author").and_then(|a| json_id_str(a.get("id"))) else {
-         return Verdict::Pass;
-      };
-      let Some(badge) = self
-         .platforms_for_user(&uid)
-         .and_then(UserClientPlatforms::badge_text)
-      else {
-         return Verdict::Pass;
-      };
-      let Some(author) = msg.get_mut("author").and_then(Value::as_object_mut) else {
-         return Verdict::Pass;
-      };
-      if let Some(gn) = author.get("global_name").and_then(Value::as_str) {
-         if !gn.is_empty() {
-            if !gn.contains(&badge) {
-               author.insert(
-                  "global_name".to_owned(),
-                  Value::String(format!("{gn}{badge}")),
-               );
-               return serde_json::to_string(&msg).map_or(Verdict::Pass, Verdict::Modified);
-            }
-            return Verdict::Pass;
-         }
-      }
-      if let Some(un) = author.get("username").and_then(Value::as_str) {
-         if !un.is_empty() && !un.contains(&badge) {
-            author.insert("username".to_owned(), Value::String(format!("{un}{badge}")));
-            return serde_json::to_string(&msg).map_or(Verdict::Pass, Verdict::Modified);
+      if self.enabled {
+         if let Ok(MessagePayload {
+            id: Some(id),
+            author: Some(PresenceUserPayload { id: Some(author) }),
+         }) = serde_json::from_str(payload_json)
+         {
+            self.msg_authors.insert(id, author);
          }
       }
       Verdict::Pass
+   }
+
+   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+      if !self.enabled || self.presences.is_empty() {
+         return Vec::new();
+      }
+      let is_member = node.id_name.as_deref() == Some(MEMBER_ID);
+      let person = if is_member {
+         node.id_number
+      } else {
+         person_on_profile(node)
+      };
+      let platforms = person.and_then(|person| self.platforms_for_user(&person.to_string()));
+      let Some(platforms) = platforms else {
+         return Vec::new();
+      };
+      let mut icons = platforms.icons(cx.settings().color_mobile_indicator);
+      vec![if is_member {
+         row(2.0, icons)
+      } else {
+         icons.insert(0, space());
+         row(4.0, icons)
+      }]
+   }
+
+   fn on_ui_text(
+      &mut self,
+      _cx: &mut CxV2<'_, Self::Settings>,
+      snap: &UiTextSnapshot,
+   ) -> Vec<UiTextOp> {
+      if !self.enabled || snap.context != TextContext::MessageAuthor {
+         return Vec::new();
+      }
+      snap
+         .id_path
+         .last()
+         .and_then(|name| name.strip_prefix(MESSAGE_AUTHOR_PREFIX))
+         .and_then(|message| self.msg_authors.get(message))
+         .and_then(|author| self.platforms_for_user(author))
+         .map(|platforms| UiTextOp::SetText(format!("{} {}", snap.text, platforms.emoji())))
+         .into_iter()
+         .collect()
    }
 }
 

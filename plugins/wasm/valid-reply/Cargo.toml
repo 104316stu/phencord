@@ -9,5 +9,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 phencord-sdk = { workspace = true, features = ["abi-v2"] }
-serde = { workspace = true }
 serde_json = { workspace = true }

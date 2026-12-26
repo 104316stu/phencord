@@ -382,3 +382,74 @@ fn apply_update_rejects_invalid_magic_and_preserves_original_file() {
 
    let _ = fs::remove_dir_all(&root);
 }
+
+/// An ELF program with some code and nothing else. It is searched in no time,
+/// and on every system.
+fn small_program() -> Vec<u8> {
+   const NAMES: &[u8] = b"\0.text\0.shstrtab\0";
+   const CODE: usize = 0x100;
+   const CODE_LEN: usize = 0x40;
+   const NAMES_AT: usize = CODE + CODE_LEN;
+   const SECTIONS: usize = 0x180;
+   let mut elf = vec![0u8; SECTIONS + 3 * 64];
+   let mut put = |at: usize, bytes: &[u8]| elf[at..at + bytes.len()].copy_from_slice(bytes);
+   put(0, b"\x7fELF\x02\x01\x01");
+   put(18, &0x3Eu16.to_le_bytes()); // x86-64
+   put(40, &(SECTIONS as u64).to_le_bytes());
+   put(58, &[64, 0, 3, 0, 2, 0]); // section size, count and the one with the names
+   put(CODE, &[0x90; CODE_LEN]);
+   put(NAMES_AT, NAMES);
+   let sections = [
+      (1u32, 1u32, 6u64, 0x40_1000u64, CODE, CODE_LEN),
+      (7, 3, 0, 0, NAMES_AT, NAMES.len()),
+   ];
+   for (n, (name, kind, flags, va, at, len)) in sections.into_iter().enumerate() {
+      let header = SECTIONS + (n + 1) * 64;
+      put(header, &name.to_le_bytes());
+      put(header + 4, &kind.to_le_bytes());
+      put(header + 8, &flags.to_le_bytes());
+      put(header + 16, &va.to_le_bytes());
+      put(header + 24, &(at as u64).to_le_bytes());
+      put(header + 32, &(len as u64).to_le_bytes());
+   }
+   elf
+}
+
+#[test]
+fn apply_update_stores_what_the_next_start_looks_for() {
+   let root = temp_dir("search");
+   let home = root.join("home");
+   let stage = home.join("cache").join("staged-update");
+   fs::create_dir_all(&stage).unwrap();
+   let src = stage.join("libphencord.new");
+   let dst = root.join("libphencord.live");
+   create_valid_platform_payload(&src);
+   fs::write(&dst, b"OLD").unwrap();
+
+   // A script stands in for Discord. Like on Linux its program lies beside it.
+   let marker = root.join("relaunched.marker");
+   let discord = create_marker_relaunch_script(&root, "discord", &marker);
+   let program = small_program();
+   let mut original = discord.clone().into_os_string();
+   original.push(".phencord-orig");
+   fs::write(original, &program).unwrap();
+   let key = phencord_sigscan::BinaryImage::from_bytes(&program)
+      .unwrap()
+      .sig_cache_key();
+
+   let status = Command::new(phencord_bin())
+      .env("PHENCORD_HOME", &home)
+      .args(["apply-update", "--pid", "0"])
+      .arg("--src")
+      .arg(&src)
+      .arg("--dst")
+      .arg(&dst)
+      .arg("--relaunch")
+      .arg(&discord)
+      .status()
+      .unwrap();
+   assert!(status.success(), "apply-update failed: {status}");
+   assert!(home.join(format!("cache/sigs-{key}.json")).is_file());
+
+   let _ = fs::remove_dir_all(&root);
+}

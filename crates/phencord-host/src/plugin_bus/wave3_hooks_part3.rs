@@ -1,7 +1,5 @@
 //! ABI-verified Wave 3 native runtime detours (part 3), cross-OS on macOS
 //! `arm64` and Windows `x86_64`:
-//! - `colorSighted`: `avatar_status_geom_rva` (explicit `out` on `arm64`,
-//!   hidden `sret` returning `sret` on Win64)
 //! - `unlockedAvatarZoom` slider: `avatar_zoom_slider_rva` (`attach_sret_into`,
 //!   overwriting `max: f32` at `+0xe4` inside the `0xf8`-byte `SliderProps`)
 //! - `noProfileThemes`: `profile_theme_render_rva` (`attach_sret_into`, zeroing
@@ -29,11 +27,6 @@ use super::{
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64")
 ))]
-static ORIG_AVATAR_STATUS_GEOM: AtomicUsize = AtomicUsize::new(0);
-#[cfg(any(
-   all(target_os = "macos", target_arch = "aarch64"),
-   all(target_os = "windows", target_arch = "x86_64")
-))]
 static ORIG_AVATAR_ZOOM_SLIDER: AtomicUsize = AtomicUsize::new(0);
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
@@ -52,25 +45,6 @@ const SLIDER_MAX_ZOOM_OFFSET: usize = 0xE4;
 ))]
 const PROFILE_THEME_ACTIVE_OFFSET: usize = 0x60;
 
-#[cfg(any(
-   all(target_os = "macos", target_arch = "aarch64"),
-   all(target_os = "windows", target_arch = "x86_64"),
-   test
-))]
-#[inline]
-pub(super) const fn map_avatar_status_geom_args(
-   color_sighted_enabled: bool,
-   status: u8,
-   is_mobile: u8,
-   is_typing: u8,
-) -> (u8, u8, u8) {
-   if color_sighted_enabled && status >= 1 && status <= 4 && is_typing == 0 {
-      (0, 0, 0)
-   } else {
-      (status, is_mobile, is_typing)
-   }
-}
-
 /// Installs part-3 ABI-verified Wave 3 hooks on macOS `arm64` and Windows
 /// `x86_64`, counting them as skipped on other targets when `only_active` is
 /// `false`.
@@ -85,6 +59,16 @@ pub(super) unsafe fn install_part3(
    only_active: bool,
 ) -> Wave3InstallSummary {
    let mut summary = Wave3InstallSummary::default();
+   // SAFETY: Upheld by the caller.
+   unsafe {
+      super::avatar_render_hook::install_avatar_render_hook(
+         &mut summary,
+         base_live,
+         sigs,
+         outcome,
+         only_active,
+      );
+   }
 
    #[cfg(any(
       all(target_os = "macos", target_arch = "aarch64"),
@@ -94,7 +78,6 @@ pub(super) unsafe fn install_part3(
       use super::{
          wave3_hooks::attach_if_needed,
          wave3_policy::{
-            POLICY_COLOR_SIGHTED,
             POLICY_NO_PROFILE_THEMES,
             POLICY_UNLOCKED_AVATAR_ZOOM,
             is_policy_enabled,
@@ -102,25 +85,14 @@ pub(super) unsafe fn install_part3(
       };
 
       let attach_all = !only_active;
-      let color_sighted_on = attach_all || is_policy_enabled(POLICY_COLOR_SIGHTED);
       let zoom_on = attach_all || is_policy_enabled(POLICY_UNLOCKED_AVATAR_ZOOM);
       let no_themes_on = attach_all || is_policy_enabled(POLICY_NO_PROFILE_THEMES);
 
-      // SAFETY: `avatar_status_geom` (`attach_into`), `avatar_zoom_slider`
+      // SAFETY: `avatar_zoom_slider`
       // (`attach_sret_into`), and `profile_theme_render` (`attach_sret_into`)
       // ABIs and struct offsets are verified on macOS `arm64` `2.0.101686` and
       // `2.0.101991`, and Windows `x86_64`.
       unsafe {
-         attach_if_needed(
-            &mut summary,
-            color_sighted_on,
-            base_live,
-            sigs.avatar_status_geom_rva,
-            detour_avatar_status_geom as *const () as usize,
-            &ORIG_AVATAR_STATUS_GEOM,
-            false,
-            outcome,
-         );
          attach_if_needed(
             &mut summary,
             zoom_on,
@@ -149,80 +121,13 @@ pub(super) unsafe fn install_part3(
       all(target_os = "windows", target_arch = "x86_64")
    )))]
    {
-      let _ = (base_live, outcome);
       if !only_active {
-         summary.skipped += usize::from(sigs.avatar_status_geom_rva.is_some());
          summary.skipped += usize::from(sigs.avatar_zoom_slider_rva.is_some());
          summary.skipped += usize::from(sigs.profile_theme_render_rva.is_some());
       }
    }
 
    summary
-}
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-unsafe extern "C" fn detour_avatar_status_geom(
-   out: *mut u8,
-   size_idx: u8,
-   status: u8,
-   is_mobile: u8,
-   is_typing: u8,
-) {
-   use std::sync::atomic::Ordering;
-
-   use super::wave3_policy::{
-      POLICY_COLOR_SIGHTED,
-      is_policy_enabled,
-   };
-
-   let (next_status, next_mobile, next_typing) = map_avatar_status_geom_args(
-      is_policy_enabled(POLICY_COLOR_SIGHTED),
-      status,
-      is_mobile,
-      is_typing,
-   );
-   let tramp = ORIG_AVATAR_STATUS_GEOM.load(Ordering::Acquire);
-   if tramp == 0 {
-      return;
-   }
-   // SAFETY: Published by `attach_into` for `avatar_status_geom` (`0x9e267f4`,
-   // explicit `out` pointer in `x0`, void return).
-   let orig: unsafe extern "C" fn(*mut u8, u8, u8, u8, u8) = unsafe { std::mem::transmute(tramp) };
-   // SAFETY: Forwarding Discord's caller-owned stack buffer and validated args.
-   unsafe { orig(out, size_idx, next_status, next_mobile, next_typing) };
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-unsafe extern "C" fn detour_avatar_status_geom(
-   sret: *mut u8,
-   size_idx: u8,
-   status: u8,
-   is_mobile: u8,
-   is_typing: u8,
-) -> *mut u8 {
-   use std::sync::atomic::Ordering;
-
-   use super::wave3_policy::{
-      POLICY_COLOR_SIGHTED,
-      is_policy_enabled,
-   };
-
-   let (next_status, next_mobile, next_typing) = map_avatar_status_geom_args(
-      is_policy_enabled(POLICY_COLOR_SIGHTED),
-      status,
-      is_mobile,
-      is_typing,
-   );
-   let tramp = ORIG_AVATAR_STATUS_GEOM.load(Ordering::Acquire);
-   if tramp == 0 {
-      return sret;
-   }
-   // SAFETY: Published by `attach_into` for `avatar_status_geom` on Win64
-   // (hidden `rcx = sret`, returning `rax = sret`).
-   let orig: unsafe extern "C" fn(*mut u8, u8, u8, u8, u8) -> *mut u8 =
-      unsafe { std::mem::transmute(tramp) };
-   // SAFETY: Forwarding Discord's caller-owned stack buffer and validated args.
-   unsafe { orig(sret, size_idx, next_status, next_mobile, next_typing) }
 }
 
 #[cfg(any(

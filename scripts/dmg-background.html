@@ -1,0 +1,139 @@
+<!doctype html>
+<!--
+  The picture behind the two icons of the disk image: the board of the installer
+  window, and the cord as the way from the installer to the Applications folder.
+  It is painted with the scripts of that window. To make it again, in the root of
+  the repository on a Mac, with the Chrome that has no window:
+
+    chrome-headless-shell --hide-scrollbars --window-size=1024,640 \
+      --screenshot="$PWD/assets/dmg-background.png" "file://$PWD/scripts/dmg-background.html"
+    sips -s dpiWidth 144 -s dpiHeight 144 assets/dmg-background.png
+
+  With 144 dpi Finder shows the 1024 x 640 pixels as 512 x 320 points. The places
+  of the icons are in create-dmg.sh.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Disk image background</title>
+<style>
+  body { margin: 0; background: #17535f; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="picture" width="1024" height="640"></canvas>
+<script src="../crates/phencord-installer/src/picture/bird.js"></script>
+<script src="../crates/phencord-installer/src/picture/paint.js"></script>
+<script src="../crates/phencord-installer/src/picture/paper.js"></script>
+<script>
+const g = document.getElementById('picture').getContext('2d');
+paintBoard(g, 1024, 640);
+// Everything below is in points, Finder counts in them too.
+g.setTransform(2, 0, 0, 2, 0, 0);
+g.lineJoin = 'round';
+makePins(2);
+makeFibers();
+
+const INSTALLER = [160, 155];
+const APPLICATIONS = [350, 155];
+const LABEL_HEIGHT = 220;
+
+// Finder writes the names in black, so they need something light below them.
+function paintLabel(x, width) {
+  const height = 30;
+  const cut = 9;
+  const trace = () => {
+    g.moveTo(cut, 0);
+    g.lineTo(width - cut, 0);
+    g.lineTo(width, cut);
+    g.lineTo(width, height - cut);
+    g.lineTo(width - cut, height);
+    g.lineTo(cut, height);
+    g.lineTo(0, height - cut);
+    g.lineTo(0, cut);
+    g.closePath();
+  };
+  g.save();
+  g.translate(x - width / 2, LABEL_HEIGHT - height / 2);
+  g.save();
+  g.translate(3, 4.4);
+  g.fillStyle = 'rgba(3,22,28,.4)';
+  g.beginPath();
+  trace();
+  g.fill();
+  g.restore();
+  fillPaper(g, trace, sheen(KRAFT, g, width, height * 1.6), width, height);
+  stroke(g, 0.7, 'rgba(92,62,24,.55)', trace);
+  for (const end of [9, width - 9]) paintPinOnPaper(g, end, height / 2 - 1);
+  g.restore();
+}
+
+// The arrow is strung like a wing of the bird: from every pin at its back to
+// the tip, and to the pins beside the tip.
+const tip = [292, 155];
+const besideTip = [
+  [284.5, 150],
+  [284.5, 160],
+];
+const back = Array.from({ length: 7 }, (_, i) => {
+  const side = i / 3 - 1;
+  return [252 - 16 * side * side, 155 + 35 * side];
+});
+const middle = back[3];
+const stretches = back.slice(1).map((pin, i) => [back[i], pin]);
+for (const pin of back) for (const end of [...besideTip, tip]) stretches.push([pin, end]);
+
+function paintShadows(pins) {
+  g.globalAlpha = 0.4;
+  stroke(g, 1.55, SHADOW, () => {
+    for (const [a, b] of stretches) {
+      g.moveTo(a[0] + 8, a[1] + 11);
+      g.lineTo(b[0] + 8, b[1] + 11);
+    }
+    for (const [x, y] of pins) {
+      g.moveTo(x + 1, y + 1.4);
+      g.lineTo(x + 7.4, y + 10.2);
+    }
+  });
+  g.fillStyle = SHADOW;
+  g.beginPath();
+  for (const [x, y] of pins) {
+    g.moveTo(x + 10.8, y + 11.6);
+    g.arc(x + 8.4, y + 11.6, 2.4, 0, TAU);
+  }
+  g.fill();
+  g.globalAlpha = 1;
+}
+
+function paintArrow() {
+  const pins = [...back, ...besideTip, tip];
+  paintShadows(pins);
+  for (const [a, b] of stretches) {
+    const line = () => (g.moveTo(...a), g.lineTo(...b));
+    const ink = g.createLinearGradient(...a, ...b);
+    for (const [end, [, y]] of [a, b].entries()) ink.addColorStop(end, css(colorOf(0, (y - 118) / 74)));
+    stroke(g, 2.25, 'rgba(5,24,30,.42)', line);
+    stroke(g, 1.3, ink, line);
+  }
+  for (const pin of pins) stampPin(g, PINS.brass, ...pin);
+}
+
+// It comes out from behind the icon and hangs a little on its way to the arrow.
+function paintCord() {
+  const [from, to] = [[INSTALLER[0] + 26, INSTALLER[1] - 24], middle];
+  const points = Array.from({ length: 25 }, (_, i) => {
+    const t = i / 24;
+    return { x: lerp(from[0], to[0], t), y: lerp(from[1], to[1], t) + 64 * t * (1 - t) };
+  });
+  paintFreeCord(g, points, { color: cordColor(0), below: cordColor(0), climbed: 0, frayed: false });
+}
+
+paintLabel(INSTALLER[0], 172);
+paintLabel(APPLICATIONS[0], 128);
+// The end of the cord goes below the pin in the middle of the arrow.
+paintCord();
+paintArrow();
+</script>
+</body>
+</html>

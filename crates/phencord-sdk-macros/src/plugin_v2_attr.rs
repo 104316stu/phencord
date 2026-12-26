@@ -32,6 +32,7 @@ pub(crate) const ALLOWED_GATEWAY_EVENTS: &[&str] = &[
    "GUILD_MEMBER_UPDATE",
    "GUILD_MEMBER_ADD",
    "GUILD_MEMBER_LIST_UPDATE",
+   "GUILD_MEMBERS_CHUNK",
    "GUILD_ROLE_CREATE",
    "GUILD_ROLE_UPDATE",
    "GUILD_ROLE_DELETE",
@@ -43,6 +44,7 @@ pub(crate) const ALLOWED_GATEWAY_EVENTS: &[&str] = &[
    "CALL_DELETE",
    "VOICE_STATE_UPDATE",
    "VOICE_STATE_UPDATE_BATCH",
+   "PASSIVE_UPDATE_V2",
    "STREAM_CREATE",
    "STREAM_DELETE",
    "PRESENCE_UPDATE",
@@ -61,6 +63,7 @@ pub(crate) const ALLOWED_GATEWAY_EVENTS: &[&str] = &[
    "USER_UPDATE",
    "SESSIONS_REPLACE",
    "TYPING_START",
+   "MESSAGE_ACK",
 ];
 
 pub(crate) fn parse_grant_v2_variant(name: &str) -> Option<&'static str> {

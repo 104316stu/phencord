@@ -7,14 +7,16 @@ mod model;
 mod parse;
 mod urls;
 
-use std::collections::BTreeSet;
+use std::collections::{
+   BTreeMap,
+   BTreeSet,
+};
 
 pub use model::{
    ConnectionEntry,
    ConnectionsCache,
    MAX_CACHED_USERS,
    UserConnections,
-   extract_user_id_from_node,
    spacing_gap_px,
 };
 use parse::{
@@ -24,6 +26,7 @@ use parse::{
 use phencord_sdk::{
    Cx,
    CxV2,
+   HostError,
    Plugin,
    PluginError,
    PluginManifest,
@@ -31,22 +34,25 @@ use phencord_sdk::{
    PluginV2,
    RestInterceptClass,
    RestInterceptEvent,
+   RestResponse,
+   RestRoute,
    SettingValue,
    Settings,
    ToastKind,
    UiActionEvent,
-   UiAncestorInfo,
    UiBadge,
    UiBoxSpec,
    UiElement,
    UiIconButtonSpec,
    UiLeafElement,
-   UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
    UiSurfaceKind,
-   UiTarget,
    Verdict,
+   profile::{
+      OpenProfile,
+      Profile,
+   },
 };
 pub use urls::{
    ALLOWED_CONNECTION_HOSTS,
@@ -62,25 +68,16 @@ const ACTION_CONNECTION_CLICK: &str = "show-connections-click";
 const MAX_SURFACE_BADGES: usize = 16;
 const MAX_ROW_BUTTONS: usize = 16;
 const MAX_TOOLTIP_BYTES: usize = 256;
-const PROFILE_BODY_ID: &str = "profile-body";
+const MAX_WAITING: usize = 8;
+/// The host takes no shorter time.
+const PROFILE_WAIT_MS: u64 = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Settings)]
 pub struct ShowConnectionsSettings {
    #[setting(
-      key = "iconSize",
-      label = "Icon Size",
-      description = "Icon size (px)",
-      default = 32.0,
-      min = 8.0,
-      max = 128.0,
-      step = 1.0,
-      unit = "px"
-   )]
-   pub icon_size:    f64,
-   #[setting(
         key = "iconSpacing",
         label = "Icon Spacing",
-        description = "Icon margin",
+        description = "Space between the icons of linked accounts",
         default = "1",
         options = [("Compact", "0"), ("Cozy", "1"), ("Roomy", "2")]
     )]
@@ -90,28 +87,15 @@ pub struct ShowConnectionsSettings {
 impl Default for ShowConnectionsSettings {
    fn default() -> Self {
       Self {
-         icon_size:    32.0,
          icon_spacing: "1".to_owned(),
       }
    }
 }
 
-pub fn connections_ui_targets() -> Vec<UiTarget> {
-   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-      PROFILE_BODY_ID.to_owned(),
-   ))]
-}
-
-fn has_ancestor(ancestors: &[UiAncestorInfo], name: &str) -> bool {
-   ancestors
-      .iter()
-      .any(|a| a.id_name.as_deref() == Some(name) || a.automation_id.as_deref() == Some(name))
-}
-
 #[phencord_sdk::plugin_v2(
     id = "showConnections",
     name = "ShowConnections",
-    description = "Show connected accounts in user popouts and the DM sidebar",
+    description = "Shows linked accounts as icons on small profiles and next to direct messages. Click an icon to open the account's page.",
     authors = ["aerosstube"],
     tags = ["Friends", "Appearance"],
     default_enabled = false,
@@ -119,12 +103,14 @@ fn has_ancestor(ancestors: &[UiAncestorInfo], name: &str) -> bool {
     needs = [UiSurface, Notifications],
     needs_v2 = [
         DiscordRestIntercept,
+        DiscordRestRead,
+        Timers,
         UiTapLayout,
         OpenUrl,
         ClipboardWrite,
         SettingsPanelSnapshot,
     ],
-    hooks = [UiLayout, UiAction, AsyncCallbacks],
+    hooks = [UiLayout, UiAction, AsyncCallbacks, TimerCallback],
 )]
 #[derive(Debug, Default)]
 pub struct ShowConnections {
@@ -132,6 +118,18 @@ pub struct ShowConnections {
    cache:         ConnectionsCache,
    active_badges: BTreeSet<String>,
    last_snapshot: Option<String>,
+   /// People whose open profile has not been read, with the timer that asks for
+   /// it or the request.
+   waiting:       BTreeMap<String, Waiting>,
+   profile:       OpenProfile,
+}
+
+/// Discord keeps profiles for a while and does not ask for them again, so one
+/// it has read before the plugin came never passes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waiting {
+   Timer(u64),
+   Request(u64),
 }
 
 impl ShowConnections {
@@ -139,20 +137,10 @@ impl ShowConnections {
       &self.cache
    }
 
-   fn effective_icon_size(settings: &ShowConnectionsSettings) -> f32 {
-      let clamped = if settings.icon_size.is_finite() {
-         settings.icon_size.clamp(8.0, 128.0)
-      } else {
-         32.0
-      };
-      clamped as f32
-   }
-
    fn sync_panel_and_badges(&mut self, cx: &mut CxV2<'_, ShowConnectionsSettings>) {
       let settings = cx.settings().clone();
-      let icon_size = Self::effective_icon_size(&settings);
       let gap_px = spacing_gap_px(&settings.icon_spacing);
-      let snap = self.cache.panel_snapshot_json(icon_size, gap_px);
+      let snap = self.cache.panel_snapshot_json(gap_px);
       if self.last_snapshot.as_deref() != Some(snap.as_str())
          && cx.ui_tap().publish_panel_snapshot(PANEL_ID, &snap).is_ok()
       {
@@ -187,6 +175,27 @@ impl ShowConnections {
          let _ = cx.ui().remove_badge(stale);
       }
       self.active_badges = next_badges;
+   }
+
+   /// Asks for a profile that is open although nobody has read it. The answer
+   /// to Discord's own request is given a moment to arrive first.
+   fn wait_for_profile(&mut self, cx: &mut CxV2<'_, ShowConnectionsSettings>, uid: String) {
+      if self.waiting.len() >= MAX_WAITING || self.waiting.contains_key(&uid) {
+         return;
+      }
+      if let Ok(timer) = cx.system().set_timer(PROFILE_WAIT_MS, false) {
+         self.waiting.insert(uid, Waiting::Timer(timer));
+      }
+   }
+
+   fn read_profile(&mut self, cx: &mut CxV2<'_, ShowConnectionsSettings>, body_json: &str) {
+      let Ok(profile) = serde_json::from_str::<UserProfileResponse>(body_json) else {
+         return;
+      };
+      if self.cache.record_profile(&profile).is_some() {
+         self.sync_panel_and_badges(cx);
+         let _ = cx.ui().request_refresh();
+      }
    }
 
    fn open_or_copy(cx: &mut CxV2<'_, ShowConnectionsSettings>, url: &str) {
@@ -237,7 +246,7 @@ impl PluginV2 for ShowConnections {
       self.last_snapshot = None;
       cx.rest()
          .subscribe_rest_responses(&[RestInterceptClass::UserProfile])?;
-      cx.ui_tap().set_ui_targets(&connections_ui_targets())?;
+      cx.ui_tap().set_ui_targets(&OpenProfile::targets())?;
       self.sync_panel_and_badges(cx);
       Ok(())
    }
@@ -246,6 +255,13 @@ impl PluginV2 for ShowConnections {
       self.enabled = false;
       self.cache.clear();
       self.last_snapshot = None;
+      self.profile = OpenProfile::default();
+      for waiting in std::mem::take(&mut self.waiting).into_values() {
+         let _ = match waiting {
+            Waiting::Timer(id) => cx.system().cancel_timer(id),
+            Waiting::Request(id) => cx.rest().cancel_request(id),
+         };
+      }
       for badge_id in std::mem::take(&mut self.active_badges) {
          let _ = cx.ui().remove_badge(&badge_id);
       }
@@ -276,31 +292,84 @@ impl PluginV2 for ShowConnections {
       if !(200..300).contains(&ev.status_code) {
          return Verdict::Pass;
       }
-      let Ok(profile) = serde_json::from_str::<UserProfileResponse>(&ev.body_json) else {
-         return Verdict::Pass;
-      };
-      if self.cache.record_profile(&profile).is_some() {
-         self.sync_panel_and_badges(cx);
-      }
+      self.read_profile(cx, &ev.body_json);
       Verdict::Pass
    }
 
-   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.enabled
-         || node.matched_target_idx != 0
-         || has_ancestor(&node.ancestors, PROFILE_BODY_ID)
+   fn on_timer(&mut self, cx: &mut CxV2<'_, Self::Settings>, timer_id: u64, _now_ms: u64) {
+      let Some((uid, waiting)) = self
+         .waiting
+         .iter_mut()
+         .find(|(_, waiting)| **waiting == Waiting::Timer(timer_id))
+      else {
+         return;
+      };
+      if self.cache.is_known(uid) {
+         let uid = uid.clone();
+         self.waiting.remove(&uid);
+         return;
+      }
+      match cx
+         .rest()
+         .rest_send(&RestRoute::GetUserProfile(uid.clone(), None))
       {
+         Ok(request) => *waiting = Waiting::Request(request),
+         Err(_) => {
+            let uid = uid.clone();
+            self.waiting.remove(&uid);
+         },
+      }
+   }
+
+   fn on_rest_response(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      req_id: u64,
+      res: Result<&RestResponse, HostError>,
+   ) {
+      let Some(uid) = self
+         .waiting
+         .iter()
+         .find(|(_, waiting)| **waiting == Waiting::Request(req_id))
+         .map(|(uid, _)| uid.clone())
+      else {
+         return;
+      };
+      self.waiting.remove(&uid);
+      if let Ok(response) = res {
+         if (200..300).contains(&response.status_code) {
+            self.read_profile(cx, &response.body_json);
+         }
+      }
+      // Whatever came, this profile is not asked for again.
+      self.cache.mark_known(&uid);
+   }
+
+   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+      if !self.enabled {
          return Vec::new();
       }
-      let Some(uid) = extract_user_id_from_node(node) else {
+      if let Some(changed) = self.profile.name(node) {
+         if changed {
+            let _ = cx.ui().request_refresh();
+         }
+         return Vec::new();
+      }
+      let Some(Profile {
+         user_id: uid,
+         beside_dm,
+      }) = self.profile.body(node)
+      else {
          return Vec::new();
       };
       let Some(user) = self.cache.get(&uid) else {
+         if !self.cache.is_known(&uid) {
+            self.wait_for_profile(cx, uid);
+         }
          return Vec::new();
       };
       let settings = cx.settings().clone();
       let gap_px = spacing_gap_px(&settings.icon_spacing);
-      let padding_px = (Self::effective_icon_size(&settings) * 0.1).clamp(1.0, 8.0);
       let children: Vec<UiLeafElement> = user
          .accounts
          .iter()
@@ -331,7 +400,7 @@ impl PluginV2 for ShowConnections {
       }
       vec![UiOp::PushElement(UiElement::Row(UiBoxSpec {
          gap_px: Some(gap_px),
-         padding_px: Some(padding_px),
+         padding_px: beside_dm.then_some(12.0),
          children,
       }))]
    }

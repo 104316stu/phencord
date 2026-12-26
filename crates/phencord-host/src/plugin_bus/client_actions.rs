@@ -46,9 +46,40 @@ pub(super) fn is_row_click_join() -> bool {
    ROW_CLICK_JOIN.with(Cell::get)
 }
 
+/// The channel and the message of an alert from its third and fourth argument.
+///
+/// Older Discord builds pass both ids. Since `2.0.102043` the third argument
+/// is the environment of a closure, a list of references which starts with the
+/// channel id and the message id. No id made after the first day of Discord is
+/// below `1 << 47`, and no pointer of a program is above it.
+///
+/// # Safety
+/// The two values must be those of a live `message_alert` call.
+unsafe fn alert_ids(third: u64, fourth: u64) -> (u64, u64) {
+   if third >> 47 != 0 {
+      return (third, fourth);
+   }
+   let reference = |addr: u64| {
+      let can_be_read = (0x1_0000..1 << 47).contains(&addr) && addr.is_multiple_of(8);
+      can_be_read.then_some(addr as *const u64)
+   };
+   let Some(env) = reference(third) else {
+      return (0, 0);
+   };
+   // SAFETY: `env` is the closure environment of the caller, which stays on its
+   // stack for the whole call.
+   let ids = unsafe { env.cast::<[u64; 2]>().read() };
+   let [Some(channel), Some(message)] = ids.map(reference) else {
+      return (0, 0);
+   };
+   // SAFETY: Both references point at ids held by the frame of the caller.
+   unsafe { (channel.read(), message.read()) }
+}
+
 /// `message_alert(sret, client, channel_id, message_id, prefs, focused) ->
 /// sret` decides the sound and the toast of one incoming message; its caller
-/// plays the sound right after on this thread.
+/// plays the sound right after on this thread. [`alert_ids`] knows the other
+/// form of the arguments, which has fewer of them, so the rest pass through.
 pub(super) unsafe extern "C" fn detour_message_alert(
    sret: *mut c_void,
    client: *mut c_void,
@@ -69,7 +100,9 @@ pub(super) unsafe extern "C" fn detour_message_alert(
       u8,
    ) -> *mut c_void = unsafe { std::mem::transmute(tramp) };
    if ACTIVE_MESSAGE_ALERT.load(Ordering::Relaxed) {
-      record_message_alert(channel_id, message_id);
+      // SAFETY: The arguments are those of this very call.
+      let (channel, message) = unsafe { alert_ids(channel_id, message_id) };
+      record_message_alert(channel, message);
    }
    // SAFETY: Forwarding the original host arguments to the trampoline.
    unsafe { orig(sret, client, channel_id, message_id, prefs, focused) }
@@ -207,4 +240,34 @@ pub(super) unsafe extern "C" fn detour_voice_tick(
       }
    }));
    sret
+}
+
+#[cfg(test)]
+mod tests {
+   use super::alert_ids;
+
+   #[test]
+   fn an_alert_names_its_message_or_nothing_is_followed() {
+      const CHANNEL: u64 = 130_000_000_000_000_009;
+      const MESSAGE: u64 = 900_000_000_000_000_001;
+      let ids = [CHANNEL, MESSAGE];
+      let address = |ids: &[u64; 2]| ids.as_ptr() as u64;
+      let references = [address(&ids), address(&ids) + 8];
+      // SAFETY: These are the two forms Discord uses.
+      unsafe {
+         assert_eq!(alert_ids(CHANNEL, MESSAGE), (CHANNEL, MESSAGE));
+         assert_eq!(alert_ids(address(&references), 0), (CHANNEL, MESSAGE));
+      }
+      let unlike = [
+         ids.map(|id| id & !7),
+         [8, 0xFFF8],
+         [0, address(&ids)],
+         [address(&ids) + 4; 2],
+      ];
+      let third = [0, 8, 0xFFF8, address(&references) + 4];
+      for third in unlike.iter().map(address).chain(third) {
+         // SAFETY: What is there is no list of references, which it has to see.
+         assert_eq!(unsafe { alert_ids(third, MESSAGE) }, (0, 0), "{third:#x}");
+      }
+   }
 }

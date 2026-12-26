@@ -169,7 +169,7 @@ fn format_enriched_raw_json(
 #[phencord_sdk::plugin_v2(
     id = "fullSearchContext",
     name = "FullSearchContext",
-    description = "Makes the message context menu in message search results have all options you'd expect",
+    description = "Adds jump, copy link and copy ID to the right-click menu of search results",
     authors = ["aerosstube"],
     tags = ["Utility"],
     default_enabled = false,

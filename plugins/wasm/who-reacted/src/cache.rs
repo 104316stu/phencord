@@ -78,6 +78,19 @@ pub fn parse_prefixed_u64(s: &str, prefix: &str) -> Option<u64> {
    head.parse::<u64>().ok().filter(|&n| n != 0)
 }
 
+/// The channel in the automation id of the row, as in
+/// `chat-messages-<channel>-<message>`.
+pub(crate) fn ancestor_channel_id(ancestors: &[UiAncestorInfo]) -> Option<String> {
+   ancestors.iter().find_map(|row| {
+      let ids = row
+         .automation_id
+         .as_deref()?
+         .strip_prefix("chat-messages-")?;
+      let channel = ids.split('-').next()?;
+      is_snowflake(channel).then(|| channel.to_owned())
+   })
+}
+
 pub fn ancestor_message_id(ancestors: &[UiAncestorInfo]) -> Option<u64> {
    for anc in ancestors {
       for field in [anc.id_name.as_deref(), anc.automation_id.as_deref()]

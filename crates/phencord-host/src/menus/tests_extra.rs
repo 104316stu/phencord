@@ -10,7 +10,10 @@ use std::{
    },
    sync::{
       Arc,
-      atomic::Ordering,
+      atomic::{
+         AtomicU64,
+         Ordering,
+      },
    },
 };
 
@@ -221,6 +224,14 @@ fn member_menu_prefix_and_explicit_nsfw_flag_are_handled_accurately() {
    assert_eq!(member_in_guild.user_id, Some(777888));
    assert_eq!(member_in_guild.guild_id, Some(987_654_321_098_765_432));
 
+   // The same person in a voice channel of the channel list.
+   let in_voice = classify_hosted_menu("vu-menu-777888", &HashSet::new()).expect("voice menu");
+   assert_eq!(
+      (in_voice.kind, in_voice.user_id),
+      (MenuKind::User, Some(777888))
+   );
+   assert_eq!(in_voice.guild_id, Some(987_654_321_098_765_432));
+
    // `2.0.102170` calls the menus of members `user-menu-<uid>` as well. In
    // direct messages no server is open.
    let user_menu = || classify_hosted_menu("user-menu-777888", &HashSet::new()).expect("user menu");
@@ -258,6 +269,233 @@ fn member_menu_prefix_and_explicit_nsfw_flag_are_handled_accurately() {
       let saved2 = apply_search_query_policy(query.as_mut_ptr(), policy_include);
       assert_eq!(saved2.1, 2);
       assert_eq!(query[SEARCH_INCLUDE_NSFW_OFF], 1);
+   }
+}
+
+/// A search the way Discord keeps it, with every kind of value it has.
+#[derive(Clone, Default)]
+struct Search {
+   text:     Option<&'static str>,
+   /// By the place of their list in the query.
+   ids:      Vec<(usize, Vec<u64>)>,
+   texts:    Vec<(usize, Vec<&'static str>)>,
+   pinned:   Vec<bool>,
+   dates:    [Option<u64>; 2],
+   everyone: Option<bool>,
+   page:     u32,
+}
+
+impl Search {
+   /// What Discord is asked for when it wants `sort`. Every request has a copy
+   /// of the search of its own, and what is not set holds leftovers.
+   fn asked(&self, sort: u8) -> u8 {
+      static LEFTOVER: AtomicU64 = AtomicU64::new(0x5555);
+      let leftover = LEFTOVER.fetch_add(0x1_0001, Ordering::Relaxed);
+      let string = |text: &str| -> [u64; 3] {
+         let text = Vec::leak(text.as_bytes().to_vec());
+         [text.len() as u64, text.as_ptr() as u64, text.len() as u64]
+      };
+      let mut query = [0u64; 0x160 / 8];
+      for (at, date) in [0x00, 0x10].into_iter().zip(self.dates) {
+         let words = date.map_or([0x5555_5500, leftover], |id| [0x5555_5501, id]);
+         query[at / 8..][..2].copy_from_slice(&words);
+      }
+      for (at, ids) in &self.ids {
+         let ids = Vec::leak(ids.clone());
+         let words = [ids.len() as u64 + 4, ids.as_ptr() as u64, ids.len() as u64];
+         query[at / 8..][..3].copy_from_slice(&words);
+      }
+      for (at, texts) in &self.texts {
+         let texts = Vec::leak(texts.iter().map(|text| string(text)).collect());
+         let words = [
+            texts.len() as u64,
+            texts.as_ptr() as u64,
+            texts.len() as u64,
+         ];
+         query[at / 8..][..3].copy_from_slice(&words);
+      }
+      let pinned = Vec::leak(self.pinned.clone());
+      let words = [
+         pinned.len() as u64,
+         pinned.as_ptr() as u64,
+         pinned.len() as u64,
+      ];
+      query[0xC8 / 8..][..3].copy_from_slice(&words);
+      let text = match self.text {
+         Some(text) => string(text),
+         None => {
+            [
+               u64::MAX,
+               string(&format!("old {leftover}"))[1],
+               leftover % 5 + 4,
+            ]
+         },
+      };
+      query[0x128 / 8..][..3].copy_from_slice(&text);
+      let query = query.as_mut_ptr().cast::<u8>();
+      let policy = SearchQueryPolicy {
+         include_nsfw: None,
+         sort:         SearchSortMode::Oldest,
+      };
+      // SAFETY: `query` has `0x160` bytes, and what it points to is leaked.
+      unsafe {
+         query.add(0x140).cast::<u32>().write(self.page * 25);
+         query.add(0x145).write(self.everyone.map_or(2, u8::from));
+         query.add(SEARCH_SORT_OFF).write(sort);
+         assert_eq!(apply_search_query_policy(query, policy).0, sort);
+         query.add(SEARCH_SORT_OFF).read()
+      }
+   }
+}
+
+const NEWEST: u8 = 0;
+const OLDEST: u8 = 1;
+const RELEVANT: u8 = 2;
+
+#[test]
+fn an_order_picked_by_hand_stays_for_this_search() {
+   let _g = MenuTestGuard::new();
+   let search = Search {
+      text: Some("cabin"),
+      ids: vec![(0x20, vec![10, 11]), (0xB0, vec![30])],
+      texts: vec![(0x80, vec!["link", "image"]), (0xF8, vec!["png"])],
+      pinned: vec![true],
+      dates: [Some(1), None],
+      everyone: Some(true),
+      ..Search::default()
+   };
+   let on_page = |page| {
+      Search {
+         page,
+         ..search.clone()
+      }
+   };
+   // Every page of a new search.
+   for page in [0, 1, 0] {
+      assert_eq!(on_page(page).asked(NEWEST), OLDEST);
+   }
+   assert_eq!(on_page(0).asked(RELEVANT), RELEVANT);
+   // Back to the newest ones by hand, and through the pages.
+   for page in [0, 1, 2, 399, 0] {
+      assert_eq!(on_page(page).asked(NEWEST), NEWEST, "page {page}");
+   }
+}
+
+#[test]
+fn an_order_picked_by_hand_ends_when_another_search_begins() {
+   let _g = MenuTestGuard::new();
+   let from = |person| {
+      Search {
+         ids: vec![(0x20, vec![person])],
+         ..Search::default()
+      }
+   };
+   assert_eq!(from(10).asked(RELEVANT), RELEVANT);
+   assert_eq!(from(20).asked(NEWEST), OLDEST);
+   assert_eq!(from(10).asked(NEWEST), OLDEST);
+}
+
+/// A later Discord may keep a search in another way.
+#[test]
+fn what_cannot_be_a_search_is_not_followed() {
+   let _g = MenuTestGuard::new();
+   let policy = SearchQueryPolicy {
+      include_nsfw: None,
+      sort:         SearchSortMode::Oldest,
+   };
+   let is_not_followed = |mut query: [u8; 0x160]| {
+      query[SEARCH_SORT_OFF] = NEWEST;
+      // SAFETY: `query` has `0x160` bytes.
+      unsafe { apply_search_query_policy(query.as_mut_ptr(), policy) };
+      assert_eq!(query[SEARCH_SORT_OFF], OLDEST);
+   };
+   for fill in [0x01, 0x10, 0x55, 0xFF] {
+      is_not_followed([fill; 0x160]);
+   }
+   // Where the lists are now: an address for the size of one, and addresses at
+   // which nothing is.
+   let text_nowhere = [5u64, 0x3333_0000_0000, 5];
+   let address = text_nowhere.as_ptr() as u64;
+   let id = 1_400_000_000_000_000_000;
+   for list in [
+      [address, address, 1],
+      [5, 1, 5],
+      [5, 8, 5],
+      [8, 0xFFF8, 5],
+      [1, id, 1],
+   ] {
+      let mut query = [0; 0x160];
+      let words = list.into_iter().cycle();
+      for (at, word) in query[0x20..].as_chunks_mut().0.iter_mut().zip(words) {
+         *at = u64::to_ne_bytes(word);
+      }
+      is_not_followed(query);
+   }
+}
+
+#[test]
+fn an_order_picked_by_hand_is_not_for_another_search() {
+   let _g = MenuTestGuard::new();
+   let ids = |at: usize, ids: &[u64]| {
+      Search {
+         ids: vec![(at, ids.to_vec())],
+         ..Search::default()
+      }
+   };
+   let texts = |at: usize, texts: &[&'static str]| {
+      Search {
+         texts: vec![(at, texts.to_vec())],
+         ..Search::default()
+      }
+   };
+   let text = |text| {
+      Search {
+         text: Some(text),
+         ..Search::default()
+      }
+   };
+   let mut searches = vec![
+      Search::default(),
+      text("cabin"),
+      text("tents"),
+      Search {
+         ids: vec![(0x20, vec![10])],
+         ..text("cabin")
+      },
+      // Two values are not one that looks like both.
+      texts(0x110, &["a", "bc"]),
+      texts(0x110, &["ab", "c"]),
+   ];
+   // From, mentions, answers to, roles and in.
+   for at in [0x20, 0x38, 0x50, 0x68, 0xB0] {
+      searches.extend([ids(at, &[10]), ids(at, &[20]), ids(at, &[10, 20])]);
+   }
+   // Has, kind of author, link, kind and name of a file.
+   for at in [0x80, 0x98, 0xE0, 0xF8, 0x110] {
+      searches.extend([texts(at, &["link"]), texts(at, &["file"])]);
+   }
+   for (pinned, everyone, dates) in [
+      (vec![true], None, [None; 2]),
+      (vec![false], None, [None; 2]),
+      (vec![], Some(true), [None; 2]),
+      (vec![], Some(false), [None; 2]),
+      (vec![], None, [Some(10), None]),
+      (vec![], None, [Some(20), None]),
+      (vec![], None, [None, Some(10)]),
+   ] {
+      searches.push(Search {
+         pinned,
+         dates,
+         everyone,
+         ..Search::default()
+      });
+   }
+   for (i, picked) in searches.iter().enumerate() {
+      for (k, other) in searches.iter().enumerate() {
+         assert_eq!(picked.asked(RELEVANT), RELEVANT);
+         let expected = if i == k { NEWEST } else { OLDEST };
+         assert_eq!(other.asked(NEWEST), expected, "picked {i}, then {k}");
+      }
    }
 }
 
@@ -460,6 +698,8 @@ fn arm64_motion_detour_abi_matches_explicit_x0_out_and_s0_progress() {
 
    use phencord_hook::InlineHook;
 
+   use crate::test_hooks::retry_busy;
+
    static ORIG_ENTER: AtomicUsize = AtomicUsize::new(0);
    static ORIG_EXIT: AtomicUsize = AtomicUsize::new(0);
    static SEEN_ENTER_APP: AtomicUsize = AtomicUsize::new(0);
@@ -557,23 +797,23 @@ fn arm64_motion_detour_abi_matches_explicit_x0_out_and_s0_progress() {
 
    // SAFETY: attaching temporary detours to local `#[inline(never)]` functions
    // for ABI proof.
-   let _h_enter = unsafe {
+   let _h_enter = retry_busy(|| unsafe {
       InlineHook::attach_into(
          fake_motion_enter as *const () as usize,
          enter_detour as *const () as usize,
          &ORIG_ENTER,
       )
-      .expect("attach fake_motion_enter")
-   };
+   })
+   .expect("attach fake_motion_enter");
    // SAFETY: attaching temporary detour to local `#[inline(never)]` function.
-   let _h_exit = unsafe {
+   let _h_exit = retry_busy(|| unsafe {
       InlineHook::attach_into(
          fake_motion_exit as *const () as usize,
          exit_detour as *const () as usize,
          &ORIG_EXIT,
       )
-      .expect("attach fake_motion_exit")
-   };
+   })
+   .expect("attach fake_motion_exit");
 
    let elem = [0x5Au8; 32];
    let mut out_enter = [0u8; 32];
@@ -803,6 +1043,7 @@ fn expr_picker_menu_detour_forwards_args_and_captures_metadata() {
       },
       targets::fresh_expr_picker_meta,
    };
+   use crate::test_hooks::retry_busy;
 
    #[repr(C)]
    struct RawOptString {
@@ -861,14 +1102,14 @@ fn expr_picker_menu_detour_forwards_args_and_captures_metadata() {
    // `#[inline(never)]` `0xB0`-byte `sret` function to verify ABI forwarding
    // (`x8` on arm64, `rcx`/`[rsp+0x28]`/`rax` on Win64, `rdi`/`r8`/`rax` on
    // Linux x64) and metadata capture.
-   let _hook = unsafe {
+   let _hook = retry_busy(|| unsafe {
       InlineHook::attach_sret_into(
          fake_expr_picker_menu as *const () as usize,
          expr_picker_menu_detour as *const () as usize,
          slot,
       )
-      .expect("attach expr_picker_menu_detour")
-   };
+   })
+   .expect("attach expr_picker_menu_detour");
 
    let id_bytes = b"123456789012345678";
    let decoy_bytes = b"https://cdn.discordapp.com/emojis/999999999999999999.png";

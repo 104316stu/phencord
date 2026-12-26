@@ -231,6 +231,21 @@ fn on_ui_text_remembers_at_names_refreshes_once_and_honors_dm_encoding() {
    assert!(!dm_hash.is_empty());
    assert!(guild_hash.is_empty());
 
+   // Discord itself names the channel in the automation id of a message.
+   let mut in_message = |message: &str, name: &str, context| {
+      let path = vec!["msg", message, name];
+      let snap = make_snap("Ally", context, true, path);
+      !plugin
+         .on_ui_text(&mut CxV2::new(&mut host), &snap)
+         .is_empty()
+   };
+   let dm = "chat-messages-170000000000000001-150000000000000105";
+   let guild = "chat-messages-130000000000000002-150000000000000106";
+   let author = "message-author-150000000000000105";
+   assert!(in_message(dm, author, TextContext::MessageAuthor));
+   assert!(in_message(dm, "reply-name-1", TextContext::ReplyAuthor));
+   assert!(!in_message(guild, author, TextContext::MessageAuthor));
+
    // Setting filters.
    let mut s = default_settings();
    s.member_list_colors = false;

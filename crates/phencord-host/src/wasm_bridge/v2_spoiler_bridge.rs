@@ -66,15 +66,18 @@ where
 #[serde(deny_unknown_fields)]
 struct RevealCommandPayload {
    #[serde(default, deserialize_with = "de_nonzero_snowflake")]
-   msg_id:     Option<u64>,
+   msg_id:         Option<u64>,
    #[serde(default, deserialize_with = "de_nonzero_snowflake")]
-   channel_id: Option<u64>,
+   channel_id:     Option<u64>,
+   #[serde(default, deserialize_with = "de_nonzero_snowflake")]
+   channel_of_msg: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RevealCommand {
    Message(u64),
    Channel(u64),
+   ChannelOfMessage(u64),
 }
 
 fn parse_reveal_command(item: &UiPanelItem) -> Result<RevealCommand, HostError> {
@@ -89,9 +92,10 @@ fn parse_reveal_command(item: &UiPanelItem) -> Result<RevealCommand, HostError> 
    }
    let parsed: RevealCommandPayload =
       serde_json::from_str(&item.title).map_err(|_| HostError::InvalidArgument)?;
-   match (parsed.msg_id, parsed.channel_id) {
-      (Some(msg_id), None) => Ok(RevealCommand::Message(msg_id)),
-      (None, Some(channel_id)) => Ok(RevealCommand::Channel(channel_id)),
+   match (parsed.msg_id, parsed.channel_id, parsed.channel_of_msg) {
+      (Some(msg_id), None, None) => Ok(RevealCommand::Message(msg_id)),
+      (None, Some(channel_id), None) => Ok(RevealCommand::Channel(channel_id)),
+      (None, None, Some(msg_id)) => Ok(RevealCommand::ChannelOfMessage(msg_id)),
       _ => Err(HostError::InvalidArgument),
    }
 }
@@ -117,6 +121,15 @@ pub(super) fn handle_upsert_panel_item(
    let changed = match cmd {
       RevealCommand::Message(msg_id) => crate::plugin_bus::reveal_message(msg_id),
       RevealCommand::Channel(channel_id) => crate::plugin_bus::reveal_channel(channel_id),
+      RevealCommand::ChannelOfMessage(msg_id) => {
+         let ch = crate::plugin_bus::spoiler_reveal_channel_of(msg_id)
+            .or_else(crate::actions::active_channel_id);
+         let mut did = crate::plugin_bus::reveal_message(msg_id);
+         if let Some(channel_id) = ch {
+            did |= crate::plugin_bus::reveal_channel(channel_id);
+         }
+         did
+      },
    };
    if changed {
       crate::wasm_v2_io::deferred::mark_io_dirty(crate::wasm_v2_io::deferred::IO_DIRTY_UI_REFRESH);
@@ -513,10 +526,69 @@ mod tests {
       backend.revoke_plugin_resources(REVEAL_SPOILERS_PLUGIN_ID);
       assert_ne!(dirty_io_flags_for_tests() & IO_DIRTY_UI_REFRESH, 0);
 
-      flush_deferred_io_side_effects();
+      crate::wasm_v2_io::flush_deferred_io_side_effects();
       backend.revoke_plugin_v2_resources(REVEAL_SPOILERS_PLUGIN_ID);
       v2_policy_wave3::reset_for_tests();
       v2_backend_policy::reset_for_tests();
-      flush_deferred_io_side_effects();
+      crate::wasm_v2_io::flush_deferred_io_side_effects();
+   }
+
+   #[test]
+   fn channel_of_msg_reveals_tracked_channel_and_falls_back_to_message() {
+      let _lock = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      v2_policy_wave3::reset_for_tests();
+      v2_backend_policy::reset_for_tests();
+      let backend = new_backend();
+      backend
+         .set_wave3_client_policy(
+            REVEAL_SPOILERS_PLUGIN_ID,
+            POLICY_REVEAL_ALL_SPOILERS,
+            None,
+            None,
+         )
+         .unwrap();
+
+      record_message_channel(501, 77);
+      record_message_channel(502, 77);
+      record_message_channel(601, 88);
+
+      // Combined fields are rejected.
+      assert_eq!(
+         backend.upsert_panel_item(
+            REVEAL_SPOILERS_PLUGIN_ID,
+            &reveal_item(r#"{"msg_id":"501","channel_of_msg":"501"}"#),
+         ),
+         Err(HostError::InvalidArgument)
+      );
+
+      // `channel_of_msg` resolves message 501 -> channel 77 and reveals sibling
+      // 502, leaving channel 88 untouched.
+      backend
+         .upsert_panel_item(
+            REVEAL_SPOILERS_PLUGIN_ID,
+            &reveal_item(r#"{"channel_of_msg":"501"}"#),
+         )
+         .unwrap();
+      assert!(is_spoiler_revealed(501));
+      assert!(is_spoiler_revealed(502));
+      assert!(!is_spoiler_revealed(601));
+
+      // Unknown message still reveals that message itself.
+      backend
+         .upsert_panel_item(
+            REVEAL_SPOILERS_PLUGIN_ID,
+            &reveal_item(r#"{"channel_of_msg":"999"}"#),
+         )
+         .unwrap();
+      assert!(is_spoiler_revealed(999));
+      assert!(!is_spoiler_revealed(601));
+
+      crate::wasm_v2_io::flush_deferred_io_side_effects();
+      backend.revoke_plugin_v2_resources(REVEAL_SPOILERS_PLUGIN_ID);
+      v2_policy_wave3::reset_for_tests();
+      v2_backend_policy::reset_for_tests();
+      crate::wasm_v2_io::flush_deferred_io_side_effects();
    }
 }

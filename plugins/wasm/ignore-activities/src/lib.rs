@@ -24,20 +24,23 @@ use serde_json::{
 };
 
 const MAX_FILTER_ENTRIES: usize = 256;
+/// How often the ids of Phencord's own activities are looked up. `CustomRPC`
+/// and `MusicRichPresence` start after this plugin and may change them later.
+const OWN_RPC_CHECK_MS: u64 = 2_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Settings)]
 pub struct IgnoreActivitiesSettings {
    #[setting(
       key = "importCustomRPC",
       label = "Import Custom RPC",
-      description = "Treat the CustomRPC application ID as if it were in Ids List",
+      description = "Treat the activities from CustomRPC and MusicRichPresence as if they were in Ids List",
       default = false
    )]
    pub import_custom_rpc:  bool,
    #[setting(
         key = "listMode",
         label = "List Mode",
-        description = "Change the mode of the filter list",
+        description = "Whitelist shows only the apps in Ids List. Blacklist hides them.",
         default = "0",
         options = [("Whitelist", "0"), ("Blacklist", "1")]
     )]
@@ -45,7 +48,7 @@ pub struct IgnoreActivitiesSettings {
    #[setting(
       key = "idsList",
       label = "Ids List",
-      description = "Application IDs or names, separated by commas. Whitelist: only these are shown. Blacklist: these are hidden",
+      description = "IDs or names of apps, separated by commas",
       default = "",
       placeholder = "Comma-separated application IDs or names"
    )]
@@ -53,44 +56,44 @@ pub struct IgnoreActivitiesSettings {
    #[setting(
       key = "ignorePlaying",
       label = "Ignore Playing",
-      description = "Ignore all playing activities (These are usually game and RPC activities)",
+      description = "Hide games and most other apps",
       default = false
    )]
    pub ignore_playing:     bool,
    #[setting(
       key = "ignoreStreaming",
       label = "Ignore Streaming",
-      description = "Ignore all streaming activities",
+      description = "Hide activities that say you are streaming",
       default = false
    )]
    pub ignore_streaming:   bool,
    #[setting(
       key = "ignoreListening",
       label = "Ignore Listening",
-      description = "Ignore all listening activities (These are usually Spotify activities)",
+      description = "Hide what you listen to, for example on Spotify",
       default = false
    )]
    pub ignore_listening:   bool,
    #[setting(
       key = "ignoreWatching",
       label = "Ignore Watching",
-      description = "Ignore all watching activities",
+      description = "Hide activities that say you are watching something",
       default = false
    )]
    pub ignore_watching:    bool,
    #[setting(
       key = "ignoreCompeting",
       label = "Ignore Competing",
-      description = "Ignore all competing activities (These are normally special game activities)",
+      description = "Hide activities that say you are competing",
       default = false
    )]
    pub ignore_competing:   bool,
    #[setting(
       key = "ignoredActivities",
       label = "Ignored Activities",
-      description = "Application IDs or names that are always hidden",
-      default = "[]",
-      placeholder = "JSON array of ignored activity IDs or names"
+      description = "IDs or names of apps that are always hidden, separated by commas",
+      default = "",
+      placeholder = "Spotify, Minecraft"
    )]
    pub ignored_activities: String,
 }
@@ -137,8 +140,9 @@ fn collect_ignored_entry(item: &Value, set: &mut BTreeSet<String>) {
 
 fn parse_ignored_activities_set(raw_str: &str) -> BTreeSet<String> {
    let mut set = BTreeSet::new();
-   let trimmed = raw_str.trim();
-   if trimmed.is_empty() || trimmed == "[]" {
+   // The field used to hold `[]` at first, and what people typed went after it.
+   let trimmed = raw_str.trim().trim_start_matches("[]").trim_start();
+   if trimmed.is_empty() {
       return set;
    }
    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(trimmed) {
@@ -164,6 +168,23 @@ fn split_ids_and_names(entries: &BTreeSet<String>) -> (Vec<String>, Vec<String>)
       }
    }
    (app_ids, names)
+}
+
+fn clean_ids(ids: Vec<String>) -> BTreeSet<String> {
+   ids.into_iter()
+      .map(|id| id.trim().to_ascii_lowercase())
+      .filter(|id| !id.is_empty())
+      .take(MAX_FILTER_ENTRIES)
+      .collect()
+}
+
+/// Ids of the activities Phencord itself shows, none unless they count as
+/// listed.
+fn own_rpc_ids(cx: &mut CxV2<'_, IgnoreActivitiesSettings>) -> BTreeSet<String> {
+   if !cx.settings().import_custom_rpc {
+      return BTreeSet::new();
+   }
+   clean_ids(cx.presence().own_rpc_app_ids().unwrap_or_default())
 }
 
 #[derive(Clone, Debug, Default)]
@@ -241,17 +262,19 @@ pub fn filter_activities(activities: &[Value], settings: &IgnoreActivitiesSettin
 #[phencord_sdk::plugin_v2(
     id = "ignoreActivities",
     name = "IgnoreActivities",
-    description = "Hides activities from your status for other people (you still see them yourself). Hide whole activity types, or pick activities by application ID or name with the lists below",
+    description = "Keeps chosen games, music or streams out of the status others see",
     authors = ["aerosstube"],
     tags = ["Activity", "Privacy", "Customisation"],
     default_enabled = false,
     requires_restart = false,
     needs = [LocalStore],
-    needs_v2 = [PresenceControl],
+    needs_v2 = [PresenceControl, Timers],
+    hooks = [TimerCallback],
 )]
 #[derive(Debug, Default)]
 pub struct IgnoreActivities {
-   rt: RuntimeState,
+   rt:    RuntimeState,
+   timer: Option<u64>,
 }
 
 impl IgnoreActivities {
@@ -380,14 +403,7 @@ impl IgnoreActivities {
 
    pub fn sync_with_host(&mut self, settings: &IgnoreActivitiesSettings, host: &mut dyn HostApiV2) {
       let own_rpc_ids = if settings.import_custom_rpc {
-         host
-            .own_rpc_app_ids()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|id| id.trim().to_ascii_lowercase())
-            .filter(|id| !id.is_empty())
-            .take(MAX_FILTER_ENTRIES)
-            .collect()
+         clean_ids(host.own_rpc_app_ids().unwrap_or_default())
       } else {
          BTreeSet::new()
       };
@@ -405,6 +421,21 @@ impl IgnoreActivities {
          .to_string(),
       );
       let _ = host.request_presence_publish();
+   }
+
+   /// Runs a timer only while the ids it looks up count as listed.
+   fn watch_own_rpc(&mut self, cx: &mut CxV2<'_, IgnoreActivitiesSettings>) {
+      if !cx.settings().import_custom_rpc {
+         self.stop_watching(cx);
+      } else if self.timer.is_none() {
+         self.timer = cx.system().set_timer(OWN_RPC_CHECK_MS, true).ok();
+      }
+   }
+
+   fn stop_watching(&mut self, cx: &mut CxV2<'_, IgnoreActivitiesSettings>) {
+      if let Some(id) = self.timer.take() {
+         let _ = cx.system().cancel_timer(id);
+      }
    }
 
    pub fn disable_with_host(&mut self, host: &mut dyn HostApiV2) {
@@ -433,18 +464,7 @@ impl PluginV2 for IgnoreActivities {
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       let settings = cx.settings().clone();
-      let own_rpc_ids = if settings.import_custom_rpc {
-         cx.presence()
-            .own_rpc_app_ids()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|id| id.trim().to_ascii_lowercase())
-            .filter(|id| !id.is_empty())
-            .take(MAX_FILTER_ENTRIES)
-            .collect()
-      } else {
-         BTreeSet::new()
-      };
+      let own_rpc_ids = own_rpc_ids(cx);
       self.update_runtime_state(&settings, own_rpc_ids);
       let policy = self.build_policy();
       let _ = cx.presence().set_presence_filter(Some(&policy));
@@ -457,6 +477,7 @@ impl PluginV2 for IgnoreActivities {
          .to_string(),
       );
       let _ = cx.presence().request_presence_publish();
+      self.watch_own_rpc(cx);
       Ok(())
    }
 
@@ -469,7 +490,14 @@ impl PluginV2 for IgnoreActivities {
       let _ = self.enable_v2(cx);
    }
 
+   fn on_timer(&mut self, cx: &mut CxV2<'_, Self::Settings>, _timer_id: u64, _now_ms: u64) {
+      if own_rpc_ids(cx) != self.rt.own_rpc_ids {
+         let _ = self.enable_v2(cx);
+      }
+   }
+
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      self.stop_watching(cx);
       self.rt = RuntimeState::default();
       let _ = cx.presence().set_presence_filter(None);
       let _ = cx.presence().request_presence_publish();

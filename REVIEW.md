@@ -102,7 +102,7 @@ Post inline findings via GitHub Pull Request Review API (`event: "COMMENT"`, `si
 
 ## 2. Security Boundaries & Host Safety
 
-- **Installer WebView (`phencord-installer`):** Zero `innerHTML` in `installer.html` and `installer.js`, strict CSP, `with_navigation_handler`, `NewWindowResponse::Deny`, `InFlightGuard`, `validate_phoenix_target`, and `https://`-only `validate_external_url`.
+- **Installer (`phencord-installer`):** `InFlightGuard` and `lock_for_changes` around every change, `validate_phoenix_target`, and `https://`-only `validate_external_url`.
 - **Updater & Online Themes:** Enforce `https://`, SSRF blocking, timeouts, `redirects(0)`, bounded reads, `resolve_contained`, and SHA-256 verification before archive extraction (blocking Tar-Slip symlinks/hardlinks).
 - **Filesystem & Untrusted Imports:** Enforce `resolve_contained`, `0o700` dirs / `0o600` private files on Unix, UNC path rejection in `phencord-backdrop`, and never let `apply_settings_json` overwrite `updates.github_repo` or `safe_mode`.
 - **macOS Keychain safety:** Never re-sign `/Applications/Discord Development.app` or modify `/Applications/Discord.app` or `~/Library/Application Support/Vencord`.

@@ -220,6 +220,18 @@ impl ResolvedActions {
       Some((ptr_off, len_off, stride, win_off))
    }
 
+   /// Whether everything that tells the account windows resolved.
+   #[cfg(any(
+      all(target_os = "windows", target_arch = "x86_64"),
+      all(target_os = "macos", target_arch = "aarch64"),
+   ))]
+   pub(super) fn has_account_windows(&self) -> bool {
+      self.has_update_wrapper()
+         && self.platform_state.is_some()
+         && self.platform_state_layout().is_some()
+         && self.windows_slot_layout().is_some()
+   }
+
    /// Validated `(app_platform_off, active_window_slot)` for
    /// `Platform::active_window`.
    pub(super) fn active_window_layout(&self) -> Option<(usize, usize)> {

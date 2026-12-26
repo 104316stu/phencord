@@ -1,23 +1,39 @@
-//! WASM port of `ShowMeYourName` (`showMeYourName`).
+//! `showMeYourName` writes the usernames of people beside their names in the
+//! chat, or in place of them.
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
+mod payload;
+
+use payload::{
+   ReadyPayload,
+   Relationship,
+   WireMessage,
+   WireUser,
+};
 use phencord_sdk::{
    BoundedCache,
    Cx,
+   CxV2,
+   GatewayEvent,
    Plugin,
    PluginError,
    PluginManifest,
+   PluginManifestV2,
+   PluginV2,
    SettingValue,
    Settings,
+   TextContext,
+   UiLeafTarget,
+   UiTarget,
+   UiTextOp,
+   UiTextSnapshot,
    Verdict,
 };
-use serde_json::Value;
 
-pub const MAX_CACHE_ENTRIES: usize = 4096;
-pub const MAX_FRIEND_NICK_CHARS: usize = 64;
-pub const MAX_ID_LEN: usize = 64;
+const MAX_MESSAGES: usize = 4_096;
+const MAX_FRIENDS: usize = 4_096;
 
 /// Settings for `ShowMeYourName`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings)]
@@ -25,11 +41,11 @@ pub struct ShowMeYourNameSettings {
    #[setting(
         key = "mode",
         label = "Mode",
-        description = "How to display usernames and nicks",
+        description = "What chat shows as the name of a person. With two names, the second one stands in parentheses.",
         default = "user-nick",
         options = [
-            ("Username then nickname", "user-nick"),
-            ("Nickname then username", "nick-user"),
+            ("Username (Nickname)", "user-nick"),
+            ("Nickname (Username)", "nick-user"),
             ("Username only", "user"),
             ("Nickname only", "nick"),
         ],
@@ -39,12 +55,12 @@ pub struct ShowMeYourNameSettings {
    #[setting(
         key = "friendNicknames",
         label = "Friend Nicknames",
-        description = "How to prioritise friend nicknames over server nicknames",
+        description = "Where to use the nicknames you gave your friends",
         default = "dms",
         options = [
-            ("Show friend nicknames only in direct messages", "dms"),
-            ("Prefer friend nicknames over server nicknames", "always"),
-            ("Prefer server nicknames over friend nicknames", "fallback"),
+            ("In direct messages only", "dms"),
+            ("Everywhere, ahead of server nicknames", "always"),
+            ("Everywhere without a server nickname", "fallback"),
         ],
         requires_restart = false
     )]
@@ -52,7 +68,7 @@ pub struct ShowMeYourNameSettings {
    #[setting(
       key = "displayNames",
       label = "Display Names",
-      description = "Use display names in place of usernames",
+      description = "Write the display name people picked for themselves where their username would stand",
       default = false,
       requires_restart = false
    )]
@@ -60,220 +76,113 @@ pub struct ShowMeYourNameSettings {
    #[setting(
       key = "inReplies",
       label = "In Replies",
-      description = "Also apply functionality to reply previews",
+      description = "Also change the names in reply previews",
       default = false,
       requires_restart = false
    )]
    pub in_replies:       bool,
 }
 
-/// Author identity fields supplied to [`format_smyn_name`].
-pub struct SmynAuthor<'a> {
-   pub username:    &'a str,
-   pub global_name: Option<&'a str>,
-   pub server_nick: Option<&'a str>,
-   pub friend_nick: Option<&'a str>,
+#[derive(Debug)]
+struct Person {
+   id:           String,
+   username:     String,
+   display_name: Option<String>,
 }
 
-/// Display options supplied to [`format_smyn_name`].
-pub struct SmynOptions<'a> {
-   pub is_dm:                 bool,
-   pub mode:                  &'a str,
-   pub friend_nicknames_mode: &'a str,
-   pub display_names:         bool,
-}
-
-/// Formats an author display name according to `ShowMeYourName`'s settings.
-pub fn format_smyn_name(author: &SmynAuthor<'_>, opts: &SmynOptions<'_>) -> String {
-   let base_name = if opts.display_names {
-      author
-         .global_name
-         .filter(|s| !s.is_empty())
-         .unwrap_or(author.username)
-   } else {
-      author.username
-   };
-
-   let clean_server = author.server_nick.filter(|s| !s.is_empty());
-   let clean_friend = author.friend_nick.filter(|s| !s.is_empty());
-   let clean_global = author.global_name.filter(|s| !s.is_empty());
-
-   let effective_nick = if opts.is_dm {
-      clean_friend.or(clean_global)
-   } else {
-      match opts.friend_nicknames_mode {
-         "always" => clean_friend.or(clean_server).or(clean_global),
-         "fallback" => clean_server.or(clean_friend).or(clean_global),
-         _ => clean_server.or(clean_global),
-      }
-   };
-
-   match opts.mode {
-      "user" => base_name.to_owned(),
-      "nick" => effective_nick.unwrap_or(base_name).to_owned(),
-      "nick-user" => {
-         match effective_nick {
-            Some(nick) if nick != base_name => format!("{nick} ({base_name})"),
-            _ => base_name.to_owned(),
-         }
-      },
-      _ => {
-         match effective_nick {
-            Some(nick) if nick != base_name => format!("{base_name} ({nick})"),
-            _ => base_name.to_owned(),
-         }
-      },
-   }
-}
-
-fn non_empty_str<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
-   val.get(key)
-      .and_then(Value::as_str)
-      .map(str::trim)
-      .filter(|s| !s.is_empty())
-}
-
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-   s.chars().take(max_chars).collect()
-}
-
-fn build_css(settings: &ShowMeYourNameSettings) -> String {
-   let mode = match settings.mode.as_str() {
-      "nick-user" => "nick-user",
-      "user" => "user",
-      "nick" => "nick",
-      _ => "user-nick",
-   };
-   let in_replies = u8::from(settings.in_replies);
-   format!(
-      ":root {{ --phencord-smyn-mode: \"{mode}\"; --phencord-smyn-in-replies: {in_replies}; }}\n\
-         .vc-smyn-suffix {{ color: var(--text-muted); margin-left: 0.25rem; font-weight: 400; }}\n"
-   )
-}
-
-#[phencord_sdk::plugin(
+#[phencord_sdk::plugin_v2(
     id = "showMeYourName",
     name = "ShowMeYourName",
-    description = "Display usernames next to nicks, or no nicks at all",
+    description = "Shows usernames beside nicknames in chat, or only one of the two",
     authors = ["aerosstube"],
     tags = ["Appearance", "Customisation"],
     default_enabled = false,
     requires_restart = false,
-    needs = [IncomingMessage, DynamicTheme],
+    needs = [Gateway, IncomingMessage],
+    needs_v2 = [UiTapText],
+    gateway_events = ["READY", "RELATIONSHIP_ADD", "RELATIONSHIP_UPDATE", "RELATIONSHIP_REMOVE"],
+    hooks = [GatewayEvent, IncomingMessage, UiText],
 )]
 #[derive(Debug)]
 pub struct ShowMeYourName {
-   enabled:          bool,
-   friend_nicknames: BoundedCache<String>,
+   enabled:      bool,
+   /// Who wrote a message, by its ID.
+   authors:      BoundedCache<Person>,
+   /// Who wrote the message that this one answers.
+   replied_to:   BoundedCache<Person>,
+   /// What the user calls friends.
+   friend_nicks: BoundedCache<String>,
 }
 
 impl Default for ShowMeYourName {
    fn default() -> Self {
       Self {
-         enabled:          false,
-         friend_nicknames: BoundedCache::new(MAX_CACHE_ENTRIES),
+         enabled:      false,
+         authors:      BoundedCache::new(MAX_MESSAGES),
+         replied_to:   BoundedCache::new(MAX_MESSAGES),
+         friend_nicks: BoundedCache::new(MAX_FRIENDS),
       }
    }
 }
 
+impl Person {
+   fn of(user: WireUser) -> Option<Self> {
+      Some(Self {
+         id:           user.id?,
+         username:     user.username.filter(|name| !name.is_empty())?,
+         display_name: user.global_name.filter(|name| !name.is_empty()),
+      })
+   }
+}
+
+/// The message whose row a name stands in.
+fn message_of(id_path: &[String]) -> Option<&str> {
+   id_path.iter().rev().find_map(|name| {
+      let ids = name
+         .strip_prefix("message-author-")
+         .or_else(|| name.strip_prefix("chat-messages-"))?;
+      ids.rsplit('-').next()
+   })
+}
+
 impl ShowMeYourName {
-   /// Registers or removes a trusted local friend nickname for `user_id`.
-   pub fn set_friend_nickname(&mut self, user_id: &str, nickname: Option<&str>) {
-      if user_id.is_empty() || user_id.len() > MAX_ID_LEN {
+   fn learn_nick(&mut self, relationship: Relationship) {
+      let Some(id) = relationship.id else {
          return;
-      }
-      match nickname.map(str::trim).filter(|s| !s.is_empty()) {
-         Some(n) => {
-            self
-               .friend_nicknames
-               .insert(user_id.to_owned(), truncate_chars(n, MAX_FRIEND_NICK_CHARS));
-         },
-         None => {
-            self.friend_nicknames.remove(user_id);
-         },
-      }
+      };
+      match relationship.nickname.filter(|nick| !nick.is_empty()) {
+         Some(nick) => self.friend_nicks.insert(id, nick),
+         None => self.friend_nicks.remove(&id),
+      };
    }
 
-   pub fn friend_nickname(&self, user_id: &str) -> Option<&str> {
-      self.friend_nicknames.get(user_id).map(String::as_str)
-   }
-
-   pub fn friend_nickname_count(&self) -> usize {
-      self.friend_nicknames.len()
-   }
-
-   fn apply_to_message(
+   /// What stands in the chat for `person`, whom Discord calls `name` there.
+   fn shown(
       &self,
-      msg: &mut Value,
-      inherited_is_dm: bool,
       settings: &ShowMeYourNameSettings,
-   ) -> bool {
-      let is_dm = match msg.get("guild_id") {
-         Some(v) => v.is_null(),
-         None => inherited_is_dm,
+      in_dm: bool,
+      person: &Person,
+      name: &str,
+   ) -> String {
+      let display_name = person.display_name.as_deref();
+      let real = display_name
+         .filter(|_| settings.display_names)
+         .unwrap_or(&person.username);
+      // Discord writes them in direct messages already.
+      let friend = self.friend_nicks.get(&person.id).filter(|_| !in_dm);
+      let has_server_nick = name != person.username && Some(name) != display_name;
+      let nick = match (settings.friend_nicknames.as_str(), friend) {
+         ("always", Some(friend)) => friend,
+         ("fallback", Some(friend)) if !has_server_nick => friend,
+         _ => name,
       };
-
-      let Some(username) = msg
-         .get("author")
-         .and_then(|a| non_empty_str(a, "username"))
-         .map(|s| truncate_chars(s, MAX_FRIEND_NICK_CHARS))
-      else {
-         return false;
-      };
-
-      let author_id = msg
-         .get("author")
-         .and_then(|a| non_empty_str(a, "id"))
-         .map(str::to_owned);
-      let global_name = msg
-         .get("author")
-         .and_then(|a| non_empty_str(a, "global_name"))
-         .map(|s| truncate_chars(s, MAX_FRIEND_NICK_CHARS));
-      let server_nick = msg
-         .get("member")
-         .and_then(|m| non_empty_str(m, "nick"))
-         .map(|s| truncate_chars(s, MAX_FRIEND_NICK_CHARS));
-
-      // Never let untrusted incoming `friend_nick` poison the local cache.
-      let cached_friend_nick = author_id
-         .as_deref()
-         .and_then(|uid| self.friend_nicknames.get(uid).cloned());
-      let friend_nick = cached_friend_nick.or_else(|| {
-         msg.get("author")
-            .and_then(|a| non_empty_str(a, "friend_nick"))
-            .or_else(|| non_empty_str(msg, "friend_nick"))
-            .map(|s| truncate_chars(s, MAX_FRIEND_NICK_CHARS))
-      });
-
-      let formatted = format_smyn_name(
-         &SmynAuthor {
-            username:    &username,
-            global_name: global_name.as_deref(),
-            server_nick: server_nick.as_deref(),
-            friend_nick: friend_nick.as_deref(),
-         },
-         &SmynOptions {
-            is_dm,
-            mode: &settings.mode,
-            friend_nicknames_mode: &settings.friend_nicknames,
-            display_names: settings.display_names,
-         },
-      );
-
-      let mut modified = false;
-      if let Some(member) = msg.get_mut("member").and_then(Value::as_object_mut) {
-         if member.get("nick").and_then(Value::as_str) != Some(formatted.as_str()) {
-            member.insert("nick".to_owned(), Value::String(formatted.clone()));
-            modified = true;
-         }
+      match settings.mode.as_str() {
+         "user" => real.to_owned(),
+         "nick" => nick.to_owned(),
+         _ if nick == real => real.to_owned(),
+         "nick-user" => format!("{nick} ({real})"),
+         _ => format!("{real} ({nick})"),
       }
-      if let Some(author) = msg.get_mut("author").and_then(Value::as_object_mut) {
-         if author.get("global_name").and_then(Value::as_str) != Some(formatted.as_str()) {
-            author.insert("global_name".to_owned(), Value::String(formatted));
-            modified = true;
-         }
-      }
-      modified
    }
 }
 
@@ -284,59 +193,104 @@ impl Plugin for ShowMeYourName {
       ShowMeYourName::manifest()
    }
 
-   fn enable(&mut self, cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+   fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+      Ok(())
+   }
+}
+
+impl PluginV2 for ShowMeYourName {
+   fn manifest_v2() -> PluginManifestV2 {
+      ShowMeYourName::manifest_v2()
+   }
+
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      let messages = UiTarget::Leaf(UiLeafTarget::Id("msg".to_owned()));
+      cx.ui_tap().set_ui_text_scopes(&[messages])?;
       self.enabled = true;
-      let css = build_css(cx.settings());
-      cx.ui().set_css(&css)?;
       Ok(())
    }
 
-   fn disable(&mut self, cx: &mut Cx<'_, Self::Settings>) {
-      self.enabled = false;
-      self.friend_nicknames.clear();
-      let _ = cx.ui().clear_css();
-      let _ = cx.ui().clear_semantic_tokens();
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      *self = Self::default();
+      let _ = cx.ui_tap().set_ui_text_scopes(&[]);
    }
 
-   fn on_setting_changed(
+   fn on_setting_changed_v2(
       &mut self,
-      cx: &mut Cx<'_, Self::Settings>,
+      cx: &mut CxV2<'_, Self::Settings>,
       _key: &str,
       _value: &SettingValue,
    ) {
-      if self.enabled {
-         let css = build_css(cx.settings());
-         let _ = cx.ui().set_css(&css);
+      let _ = cx.ui().request_refresh();
+   }
+
+   fn on_gateway_event_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
+      if !self.enabled {
+         return;
+      }
+      if event.name == "READY" {
+         let ready = serde_json::from_str::<ReadyPayload>(&event.payload_json);
+         for relationship in ready.unwrap_or_default().relationships {
+            self.learn_nick(relationship);
+         }
+      } else if let Ok(changed) = serde_json::from_str::<Relationship>(&event.payload_json) {
+         // Who is no friend any more has no nickname in the event.
+         self.learn_nick(changed);
+         let _ = cx.ui().request_refresh();
       }
    }
 
-   fn on_incoming_message(
+   fn on_incoming_message_v2(
       &mut self,
-      cx: &mut Cx<'_, Self::Settings>,
+      _cx: &mut CxV2<'_, Self::Settings>,
       payload_json: &str,
    ) -> Verdict {
       if !self.enabled {
          return Verdict::Pass;
       }
-      let Ok(mut msg) = serde_json::from_str::<Value>(payload_json) else {
+      let message = serde_json::from_str::<WireMessage>(payload_json).unwrap_or_default();
+      let Some(id) = message.id else {
          return Verdict::Pass;
       };
-      let settings = cx.settings();
-      let is_dm = msg.get("guild_id").is_none_or(Value::is_null);
-      let mut modified = self.apply_to_message(&mut msg, is_dm, settings);
+      let answered = message
+         .referenced_message
+         .and_then(|answered| answered.author);
+      if let Some(author) = answered.and_then(Person::of) {
+         self.replied_to.insert(id.clone(), author);
+      }
+      if let Some(author) = message.author.and_then(Person::of) {
+         self.authors.insert(id, author);
+      }
+      Verdict::Pass
+   }
 
-      if settings.in_replies {
-         if let Some(ref_msg) = msg.get_mut("referenced_message") {
-            if ref_msg.is_object() && self.apply_to_message(ref_msg, is_dm, settings) {
-               modified = true;
-            }
-         }
-      }
-      if modified {
-         serde_json::to_string(&msg).map_or(Verdict::Pass, Verdict::Modified)
+   fn on_ui_text(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      snap: &UiTextSnapshot,
+   ) -> Vec<UiTextOp> {
+      let people = match snap.context {
+         TextContext::MessageAuthor => &self.authors,
+         TextContext::ReplyAuthor if cx.settings().in_replies => &self.replied_to,
+         _ => return Vec::new(),
+      };
+      let Some(person) = message_of(&snap.id_path).and_then(|message| people.get(message)) else {
+         return Vec::new();
+      };
+      let (at, name) = if snap.context == TextContext::ReplyAuthor {
+         snap
+            .text
+            .strip_prefix('@')
+            .map_or(("", snap.text.as_str()), |name| ("@", name))
       } else {
-         Verdict::Pass
+         ("", snap.text.as_str())
+      };
+      let in_dm = matches!(cx.messages().active_guild_id(), Ok(None));
+      let shown = self.shown(cx.settings(), in_dm, person, name);
+      if shown == name {
+         return Vec::new();
       }
+      vec![UiTextOp::SetText(format!("{at}{shown}"))]
    }
 }
 

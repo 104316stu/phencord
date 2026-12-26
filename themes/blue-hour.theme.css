@@ -1,0 +1,59 @@
+/**
+ * @name Blue Hour
+ * @author aerosstube
+ * @description A mountain lake after sunset, one cabin still has its light on
+ * @version 1.0.0
+ */
+:root {
+  --phencord-bg-image: "backgrounds/blue-hour.webp";
+  --phencord-bg-fit: "cover";
+  --phencord-bg-blur: 0;
+}
+
+.theme-dark {
+  --background-tertiary: #070d18;
+  --background-secondary: #0b1422;
+  --background-primary: #111d2f;
+  --background-floating: #142238;
+  --background-modifier-hover: rgba(146, 188, 240, 0.09);
+  --background-modifier-selected: rgba(146, 188, 240, 0.17);
+  --ui-border-color: rgba(146, 188, 240, 0.13);
+
+  --text-1: #f0f5fc;
+  --text-2: #ccd8e8;
+  --text-3: #8fa2bb;
+  --text-4: #566a86;
+  --interactive-normal: #b3c3d8;
+  --interactive-hover: #f0f5fc;
+
+  --accent: #ffb27a;
+  --text-link: #8dc3ff;
+  --text-brand: #ffb27a;
+
+  --phencord-bg-opacity: 0.7;
+  --phencord-bg-dim: 0.1;
+}
+
+.theme-light {
+  --background-tertiary: #d7e0ea;
+  --background-secondary: #ebf0f6;
+  --background-primary: #f7f9fc;
+  --background-floating: #ffffff;
+  --background-modifier-hover: rgba(18, 46, 90, 0.1);
+  --background-modifier-selected: rgba(18, 46, 90, 0.16);
+  --ui-border-color: rgba(18, 46, 90, 0.14);
+
+  --text-1: #0c1829;
+  --text-2: #28394f;
+  --text-3: #526475;
+  --text-4: #98a6b8;
+  --interactive-normal: #44566d;
+  --interactive-hover: #0c1829;
+
+  --accent: #b8632a;
+  --text-link: #1c63aa;
+  --text-brand: #b8632a;
+
+  --phencord-bg-opacity: 0.84;
+  --phencord-bg-dim: 0;
+}

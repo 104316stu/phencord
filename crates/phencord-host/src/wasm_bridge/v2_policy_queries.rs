@@ -38,7 +38,6 @@ use phencord_sdk::{
       SearchQueryPolicy,
       ShowAllButtonsConfig,
       SuperReactionConfig,
-      UserStatus,
    },
 };
 use phencord_wasm_host::security_v2::{
@@ -49,7 +48,6 @@ use phencord_wasm_host::security_v2::{
 
 use super::{
    super::registry::awaits_plugin_with,
-   AUTO_DND_ACTIVE,
    CUSTOM_IDLE_ACTIVE,
    EXPERIMENTS_ACTIVE,
    INPUT_NO_F1,
@@ -74,25 +72,6 @@ use super::{
    URL_CONFIRM_POLICY_ACTIVE,
    URL_INTERCEPT_ACTIVE,
 };
-
-const fn user_status_to_code(status: UserStatus) -> u8 {
-   match status {
-      UserStatus::Online => 0,
-      UserStatus::Idle => 1,
-      UserStatus::Dnd => 2,
-      UserStatus::Invisible => 3,
-   }
-}
-
-const fn code_to_user_status(code: u8) -> Option<UserStatus> {
-   match code {
-      0 => Some(UserStatus::Online),
-      1 => Some(UserStatus::Idle),
-      2 => Some(UserStatus::Dnd),
-      3 => Some(UserStatus::Invisible),
-      _ => None,
-   }
-}
 
 #[inline]
 pub(crate) fn is_url_intercept_active() -> bool {
@@ -222,50 +201,6 @@ pub(crate) fn should_filter_outbound_activity(kind: u8, name: &str, app_id: Opti
 pub(in crate::wasm_bridge) fn publish_held_back_activity() {
    if ACTIVITY_HELD_BACK.swap(false, Ordering::SeqCst) {
       crate::plugin_bus::request_presence_publish();
-   }
-}
-
-pub(crate) fn auto_dnd_status_override(has_playing_game: bool, current_status: u8) -> Option<u8> {
-   if !AUTO_DND_ACTIVE.load(Ordering::Acquire) || !has_playing_game {
-      return None;
-   }
-   let st = STORE.read().unwrap_or_else(PoisonError::into_inner);
-   let policy = st.auto_dnd_policies.values().find(|p| p.enabled)?;
-   if policy.exclude_invisible && (current_status == 3 || current_status == 4) {
-      return None;
-   }
-   Some(user_status_to_code(policy.target_status))
-}
-
-pub(crate) fn auto_dnd_on_presence_game(
-   has_playing_game: bool,
-   raw_status_code: u8,
-) -> Option<UserStatus> {
-   if !AUTO_DND_ACTIVE.load(Ordering::Acquire) {
-      return None;
-   }
-   let mut st = STORE.write().unwrap_or_else(PoisonError::into_inner);
-   let policy = st.auto_dnd_policies.values().find(|p| p.enabled)?.clone();
-   if has_playing_game && !st.auto_dnd_runtime.playing {
-      st.auto_dnd_runtime.playing = true;
-      let target_code = user_status_to_code(policy.target_status);
-      if (policy.exclude_invisible && (raw_status_code == 3 || raw_status_code == 4))
-         || raw_status_code == target_code
-      {
-         st.auto_dnd_runtime.saved_status = None;
-         None
-      } else {
-         st.auto_dnd_runtime.saved_status = Some(raw_status_code);
-         Some(policy.target_status)
-      }
-   } else if !has_playing_game && st.auto_dnd_runtime.playing {
-      st.auto_dnd_runtime.playing = false;
-      st.auto_dnd_runtime
-         .saved_status
-         .take()
-         .and_then(code_to_user_status)
-   } else {
-      None
    }
 }
 
@@ -453,6 +388,9 @@ pub(crate) fn gateway_event_bit(event: &str) -> Option<u64> {
       "TYPING_START" => 33,
       "GUILD_MEMBER_ADD" => 34,
       "USER_UPDATE" => 35,
+      "PASSIVE_UPDATE_V2" => 36,
+      "MESSAGE_ACK" => 37,
+      "GUILD_MEMBERS_CHUNK" => 38,
       "PHENCORD_MESSAGE_PAGE" => 36,
       _ => return None,
    };

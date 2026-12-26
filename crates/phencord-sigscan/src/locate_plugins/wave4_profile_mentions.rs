@@ -4,9 +4,6 @@
 //!   `"view-server-profile"` and `"view-main-profile"`)
 //! - `user_panel_account_trigger_rva` (account panel builder referencing both
 //!   `"user-panel-account-trigger"` and `"account-target"`)
-//! - `mention_pill_builder_rvas` (monomorphized mention icon builders
-//!   referencing `"mention-icon"`, `"mention-guild-icon"`, and
-//!   `"game-mention-icon"`)
 
 #![forbid(unsafe_code)]
 
@@ -21,10 +18,7 @@ use super::{
       direct_and_slots,
    },
    wave3b_decode::find_closure_vtable,
-   wave3b_part2::{
-      owner_funcs_all,
-      unique_owner_all,
-   },
+   wave3b_part2::unique_owner_all,
 };
 use crate::{
    func_decode::{
@@ -48,21 +42,15 @@ const ACCOUNT_TARGET: &[u8] = b"account-target";
 const OPEN_PROFILE_VTABLE_SLOT: i64 = 0x190;
 const CLICK_VTABLE_SLOTS: [u64; 3] = [0x20, 0x28, 0x30];
 const UPDATE_WINDOW_VTABLE_SLOTS: [u64; 4] = [0x18, 0x20, 0x28, 0x30];
-const MENTION_ICON: &[u8] = b"mention-icon";
-const MENTION_GUILD_ICON: &[u8] = b"mention-guild-icon";
-const GAME_MENTION_ICON: &[u8] = b"game-mention-icon";
 
 /// Rodata string VAs and `(&str)` descriptor slots for
-/// `accountPanelServerProfile` and `mentionAvatars` locators collected before
-/// the shared code-ref scan.
+/// `accountPanelServerProfile` locators collected before the shared code-ref
+/// scan.
 pub(crate) struct Wave4ProfileMentionsAnchors {
    view_server_profile: HashSet<u64>,
    view_main_profile:   HashSet<u64>,
    account_trigger:     HashSet<u64>,
    account_target:      HashSet<u64>,
-   mention_icon:        HashSet<u64>,
-   mention_guild_icon:  HashSet<u64>,
-   game_mention_icon:   HashSet<u64>,
 }
 
 impl Wave4ProfileMentionsAnchors {
@@ -72,9 +60,6 @@ impl Wave4ProfileMentionsAnchors {
          view_main_profile:   direct_and_slots(img, VIEW_MAIN_PROFILE),
          account_trigger:     direct_and_slots(img, USER_PANEL_ACCOUNT_TRIGGER),
          account_target:      direct_and_slots(img, ACCOUNT_TARGET),
-         mention_icon:        direct_and_slots(img, MENTION_ICON),
-         mention_guild_icon:  direct_and_slots(img, MENTION_GUILD_ICON),
-         game_mention_icon:   direct_and_slots(img, GAME_MENTION_ICON),
       }
    }
 
@@ -83,9 +68,6 @@ impl Wave4ProfileMentionsAnchors {
       out.extend(&self.view_main_profile);
       out.extend(&self.account_trigger);
       out.extend(&self.account_target);
-      out.extend(&self.mention_icon);
-      out.extend(&self.mention_guild_icon);
-      out.extend(&self.game_mention_icon);
    }
 }
 
@@ -281,8 +263,7 @@ pub(crate) fn locate_open_user_profile(
 }
 
 /// Populates `view_server_profile_menu_rva`, `open_user_profile_rva`,
-/// `open_user_profile_drop_rva`, `user_panel_account_trigger_rva`, and
-/// `mention_pill_builder_rvas` on `out`.
+/// `open_user_profile_drop_rva` and `user_panel_account_trigger_rva` on `out`.
 pub(crate) fn populate_wave4_profile_mentions(
    img: &BinaryImage<'_>,
    anchors: &Wave4ProfileMentionsAnchors,
@@ -305,13 +286,4 @@ pub(crate) fn populate_wave4_profile_mentions(
       &anchors.account_target,
    ])
    .map(|(start, _)| img.va_to_rva(start));
-
-   out.mention_pill_builder_rvas = owner_funcs_all(img, all_refs, &[
-      &anchors.mention_icon,
-      &anchors.mention_guild_icon,
-      &anchors.game_mention_icon,
-   ])
-   .into_iter()
-   .map(|(start, _)| img.va_to_rva(start))
-   .collect();
 }

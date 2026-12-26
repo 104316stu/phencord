@@ -107,7 +107,8 @@ impl Settings for CallTimerSettings {
          SettingDef {
             key:              "format".to_owned(),
             label:            "Format".to_owned(),
-            description:      "The timer format. This can be any valid moment.js format".to_owned(),
+            description:      "How the length of a call is written in the pop-up after you leave"
+               .to_owned(),
             kind:             SettingKind::Select(SelectSpec {
                default_val: "stopwatch".to_owned(),
                options:     vec![
@@ -127,8 +128,7 @@ impl Settings for CallTimerSettings {
             key:              "showInHoverCard".to_owned(),
             label:            "Show In Hover Card".to_owned(),
             description:
-               "Show how long a user has been connected when hovering over them in a voice channel"
-                  .to_owned(),
+               "Does nothing yet. It should show how long somebody has been in voice.".to_owned(),
             kind:             SettingKind::Bool(true),
             requires_restart: false,
          },

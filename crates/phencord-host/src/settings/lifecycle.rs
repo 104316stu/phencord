@@ -21,6 +21,7 @@ use super::{
    SETTINGS_APP_PTR,
    SETTINGS_ENTITY_GEN,
    SETTINGS_ENTITY_IDX,
+   SETTINGS_HOST_PTR,
    SETTINGS_WINDOW_PTR,
    WINDOW_REFRESH,
 };
@@ -87,6 +88,38 @@ pub(super) fn capture_window(window: *mut c_void) {
    }
 }
 
+/// Records the live `*mut HostState` pointer. Returns `true` when a different
+/// non-null `HostState` was previously tracked (e.g. User Settings reopened
+/// before the previous instance dropped).
+pub(super) fn capture_host_state(host_state: *mut c_void) -> bool {
+   if host_state.is_null() {
+      return false;
+   }
+   let ptr = host_state as usize;
+   let prev = SETTINGS_HOST_PTR.swap(ptr, Ordering::AcqRel);
+   prev != 0 && prev != ptr
+}
+
+/// Clears open settings state when GPUI drops the currently tracked
+/// `HostState`. Returns `true` when `host_state` matched the tracked pointer.
+pub(super) fn on_host_state_drop(host_state: *mut c_void) -> bool {
+   if host_state.is_null() {
+      return false;
+   }
+   if SETTINGS_HOST_PTR
+      .compare_exchange(host_state as usize, 0, Ordering::AcqRel, Ordering::Acquire)
+      .is_err()
+   {
+      return false;
+   }
+   let was_open = OPEN.swap(false, Ordering::AcqRel);
+   let had_window = SETTINGS_WINDOW_PTR.swap(0, Ordering::AcqRel) != 0;
+   if was_open || had_window {
+      clear_pending_open();
+   }
+   true
+}
+
 /// Returns `true` when Phencord Settings is currently open in Discord's User
 /// Settings view.
 pub fn is_open() -> bool {
@@ -101,6 +134,16 @@ pub(crate) fn set_open_for_tests(open: bool) {
 #[cfg(test)]
 pub(crate) fn take_pending_for_tests() -> bool {
    take_pending_open()
+}
+
+/// Forgets that the settings were open, for whoever knows that they are closed.
+/// Discord draws no last frame without them that would tell. What was open in
+/// them is closed as well.
+pub(crate) fn note_closed() {
+   OPEN.store(false, Ordering::Release);
+   SETTINGS_WINDOW_PTR.store(0, Ordering::Release);
+   SETTINGS_HOST_PTR.store(0, Ordering::Release);
+   crate::gpui::close_modal_immediate();
 }
 
 /// Selects a Phencord Settings `tab` and queues User Settings navigation to
@@ -198,6 +241,7 @@ fn is_window_alive() -> bool {
 
 fn invalidate_cached_window() {
    SETTINGS_WINDOW_PTR.store(0, Ordering::Release);
+   SETTINGS_HOST_PTR.store(0, Ordering::Release);
    OPEN.store(false, Ordering::Release);
    crate::native_input::blur();
 }

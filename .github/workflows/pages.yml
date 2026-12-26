@@ -1,0 +1,105 @@
+name: Site
+
+# Puts the site from docs/site on GitHub Pages after a release, so it describes what people download.
+# Started by hand it takes the branch that was chosen there, for a correction between two releases.
+# It is skipped until the variable SITE_URL holds the address, https://phencord.com/ for example.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: site
+
+jobs:
+  release:
+    if: vars.SITE_URL != '' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.latest.outputs.commit }}
+    steps:
+      # A prerelease and a skipped run of Release leave the latest release as it was. Then the site stays as well.
+      - id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASED: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ -n "$RELEASED" ]; then
+            LATEST="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .target_commitish)"
+            if [ "$RELEASED" != "$LATEST" ]; then
+              echo "The latest release is still the one from $LATEST."
+              exit 0
+            fi
+          fi
+          echo "commit=${RELEASED:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+  site:
+    needs: release
+    if: needs.release.outputs.commit != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      SITE_URL: ${{ vars.SITE_URL }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release.outputs.commit }}
+          fetch-depth: 0 # The dates in the sitemap come from the history.
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v2-rust
+          shared-key: pages-bird-wasm
+
+      - name: Build bird WebAssembly
+        run: |
+          cargo build --release --target wasm32-unknown-unknown -p phencord-site-bird \
+            --config 'profile.release.package.phencord-site-bird.opt-level=3'
+
+      - name: Build
+        env:
+          GOOGLE: ${{ vars.GOOGLE_SITE_VERIFICATION }}
+          BING: ${{ vars.BING_SITE_VERIFICATION }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsS --max-time 20 "${SITE_URL}sitemap.xml" -o before.xml || : > before.xml
+          # The version, the day and the sizes of the files that people download.
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          python3 -B scripts/build_site.py --out site --url "$SITE_URL" --google "$GOOGLE" --bing "$BING" --release latest.json --bird-wasm target/wasm32-unknown-unknown/release/phencord_site_bird.wasm
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+      # Bing, Yandex and others ask to hear of changed pages only. The key is public, it proves that we can write to the site.
+      - name: Tell search engines what has changed
+        continue-on-error: true
+        run: |
+          comm -13 <(sort before.xml) <(sort site/sitemap.xml) | sed -n 's|.*<loc>\(.*\)</loc>.*|\1|p' > changed.txt
+          if [ ! -s changed.txt ]; then
+            echo "No page has changed."
+            exit 0
+          fi
+          jq -Rn --arg site "$SITE_URL" --arg key "$(cat docs/site/indexnow.txt)" \
+            '{host: ($site | split("/")[2]), key: $key, keyLocation: ($site + "indexnow.txt"), urlList: [inputs]}' changed.txt > changed.json
+          curl -sS --fail-with-body --max-time 30 -H 'content-type: application/json; charset=utf-8' --data @changed.json https://api.indexnow.org/indexnow

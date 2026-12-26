@@ -39,7 +39,9 @@ struct RawIncomingMessage {
 }
 
 #[derive(Default, Deserialize)]
-struct MouseGesturePayload {
+struct ClickPayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   channel_id:    Option<String>,
    #[serde(default)]
    gesture_token: Option<u64>,
 }
@@ -58,16 +60,29 @@ pub(crate) fn parse_snowflake(raw: Option<&str>) -> Option<u64> {
    s.parse::<u64>().ok().filter(|&n| n > 0)
 }
 
-fn parse_prefixed_snowflake(s: &str, prefix: &str) -> Option<u64> {
-   let head = s.strip_prefix(prefix)?.split(['-', '.']).next()?;
-   parse_snowflake(Some(head))
+/// Channel and message of a row. Discord writes both into its name,
+/// `chat-messages-<channel>-<message>`.
+pub(crate) fn message_row(node: &UiNodeSnapshot) -> Option<(u64, u64)> {
+   let (channel, message) = node
+      .automation_id
+      .as_deref()?
+      .strip_prefix("chat-messages-")?
+      .split_once('-')?;
+   Some((
+      parse_snowflake(Some(channel))?,
+      parse_snowflake(Some(message))?,
+   ))
 }
 
-pub(crate) fn message_row_id(node: &UiNodeSnapshot) -> Option<u64> {
-   [node.id_name.as_deref(), node.automation_id.as_deref()]
-      .into_iter()
-      .flatten()
-      .find_map(|field| parse_prefixed_snowflake(field, "message-row-"))
+/// Message ID from `ElementId::NamedInteger("msg", id)` when Discord omits
+/// `automation_id` in normal mode without a screen reader. Rejects nodes that
+/// carry a non-matching `automation_id`.
+pub(crate) fn message_id_fallback(node: &UiNodeSnapshot) -> Option<u64> {
+   if node.automation_id.is_some() || node.id_name.as_deref() != Some("msg") {
+      return None;
+   }
+   let id = node.id_number?;
+   parse_snowflake(Some(&id.to_string()))
 }
 
 pub(crate) fn parse_incoming_meta(payload_json: &str) -> Option<CachedMessageMeta> {
@@ -91,12 +106,16 @@ pub(crate) fn parse_incoming_meta(payload_json: &str) -> Option<CachedMessageMet
    })
 }
 
-/// Reads an optional non-zero host-minted gesture token injected into
-/// `UiMouseEvent::payload_json`.
-pub(crate) fn parse_gesture_token(payload_json: Option<&str>) -> Option<u64> {
-   let raw = payload_json?;
-   let parsed: MouseGesturePayload = serde_json::from_str(raw).ok()?;
-   parsed.gesture_token.filter(|&t| t != 0)
+/// The channel this plugin put into `UiMouseEvent::payload_json`, and the
+/// non-zero gesture token the host adds to it.
+pub(crate) fn parse_click_payload(payload_json: Option<&str>) -> (Option<u64>, Option<u64>) {
+   let parsed: ClickPayload = payload_json
+      .and_then(|raw| serde_json::from_str(raw).ok())
+      .unwrap_or_default();
+   (
+      parse_snowflake(parsed.channel_id.as_deref()),
+      parsed.gesture_token.filter(|&t| t != 0),
+   )
 }
 
 fn sanitize_name(raw: &str) -> String {

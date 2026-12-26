@@ -1,0 +1,59 @@
+/**
+ * @name Northern Lights
+ * @author aerosstube
+ * @description Green light over a snowy valley and its lake
+ * @version 1.0.0
+ */
+:root {
+  --phencord-bg-image: "backgrounds/northern-lights.webp";
+  --phencord-bg-fit: "cover";
+  --phencord-bg-blur: 0;
+}
+
+.theme-dark {
+  --background-tertiary: #04100e;
+  --background-secondary: #071816;
+  --background-primary: #0c2421;
+  --background-floating: #0f2b28;
+  --background-modifier-hover: rgba(110, 232, 190, 0.09);
+  --background-modifier-selected: rgba(110, 232, 190, 0.17);
+  --ui-border-color: rgba(110, 232, 190, 0.13);
+
+  --text-1: #effcf7;
+  --text-2: #c7e3db;
+  --text-3: #86aaa1;
+  --text-4: #4c6d66;
+  --interactive-normal: #aecdc4;
+  --interactive-hover: #effcf7;
+
+  --accent: #4fe0a0;
+  --text-link: #74e2d2;
+  --text-brand: #4fe0a0;
+
+  --phencord-bg-opacity: 0.7;
+  --phencord-bg-dim: 0.12;
+}
+
+.theme-light {
+  --background-tertiary: #d3e6e0;
+  --background-secondary: #e9f4f0;
+  --background-primary: #f6fbf9;
+  --background-floating: #ffffff;
+  --background-modifier-hover: rgba(6, 74, 58, 0.1);
+  --background-modifier-selected: rgba(6, 74, 58, 0.16);
+  --ui-border-color: rgba(6, 74, 58, 0.14);
+
+  --text-1: #07211c;
+  --text-2: #21433b;
+  --text-3: #4a6a66;
+  --text-4: #90aea6;
+  --interactive-normal: #3a5f56;
+  --interactive-hover: #07211c;
+
+  --accent: #0f8a5c;
+  --text-link: #0c6f6a;
+  --text-brand: #0f8a5c;
+
+  --phencord-bg-opacity: 0.84;
+  --phencord-bg-dim: 0;
+}

@@ -83,6 +83,9 @@ pub struct UiTextSpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiIconSpec {
+   /// Name of one of Discord's icons that Phencord knows,
+   /// `avatar:<user id>/<hash>` for the picture of a person, without the hash
+   /// when they have none, or `role-icon:<role id>/<hash>`.
    pub icon_name: String,
    pub size_px:   Option<f32>,
    pub color:     Option<UiColor>,

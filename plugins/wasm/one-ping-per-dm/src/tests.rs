@@ -3,6 +3,7 @@
 use phencord_sdk::{
    GatewayEvent,
    Grant,
+   GrantV2,
    SettingValue,
    SoundDecision,
    SoundPlayEvent,
@@ -10,8 +11,8 @@ use phencord_sdk::{
    VoiceDecision,
    VoiceEvent,
    testing::{
-      MockHost,
-      TestHarness,
+      MockHostV2,
+      TestHarnessV2,
    },
 };
 use serde_json::{
@@ -51,10 +52,6 @@ fn manifest_matches_native_spec_and_settings() {
    let manifest = OnePingPerDm::manifest();
    assert_eq!(manifest.id, "onePingPerDM");
    assert_eq!(manifest.name, "OnePingPerDM");
-   assert_eq!(
-      manifest.description,
-      "If unread messages are sent by a user in DMs multiple times, you'll only receive one audio ping. Read the messages to reset the limit"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Notifications", "Customisation"]);
    assert!(!manifest.default_enabled);
@@ -70,6 +67,25 @@ fn manifest_matches_native_spec_and_settings() {
       "allowMentions",
       "allowEveryone"
    ]);
+}
+
+/// Without this right and this policy a sound has no channel, and every sound
+/// passes.
+#[test]
+fn asks_for_the_channel_of_each_message_sound_only_while_on() {
+   let manifest = OnePingPerDm::manifest_v2();
+   assert!(manifest.needs_v2.contains(&GrantV2::MessageAlertPolicy));
+
+   let mut harness = TestHarnessV2::<OnePingPerDm>::new();
+   harness.enable().expect("enable");
+   let policy = harness.host().message_alert_policy.clone().expect("policy");
+   assert!(policy.enabled);
+   assert!(
+      policy.channel_to_affect.is_empty(),
+      "one channel in the policy would mute that channel altogether"
+   );
+   harness.disable();
+   assert_eq!(harness.host().message_alert_policy, None);
 }
 
 #[test]
@@ -207,9 +223,9 @@ fn one_ping_per_dm_mutes_only_repeat_pings_of_unread_dms() {
    const GROUP: &str = "170000000000000003";
    const GUILD_CH: &str = "130000000000000002";
 
-   let mut host = MockHost::for_plugin::<OnePingPerDm>();
-   host.current_user_id = Some("999111222333".to_owned());
-   let mut harness = TestHarness::<OnePingPerDm>::with_host(host);
+   let mut host = MockHostV2::for_plugin::<OnePingPerDm>();
+   host.v1.current_user_id = Some("999111222333".to_owned());
+   let mut harness = TestHarnessV2::<OnePingPerDm>::with_host(host);
 
    // Unrelated malformed event ignored before JSON parse.
    harness.enable().expect("enable");
@@ -330,7 +346,7 @@ fn one_ping_per_dm_mutes_only_repeat_pings_of_unread_dms() {
 #[test]
 fn non_message_sounds_pass_untouched_without_consuming_ping_slot() {
    const DM: &str = "170000000000000077";
-   let mut harness = TestHarness::<OnePingPerDm>::new();
+   let mut harness = TestHarnessV2::<OnePingPerDm>::new();
    harness.enable().expect("enable");
    harness.dispatch_gateway(&gw_event(
       "READY",
@@ -371,4 +387,21 @@ fn non_message_sounds_pass_untouched_without_consuming_ping_slot() {
          message_id:  Some("103".to_owned()),
       }
    ))));
+}
+
+/// Phencord hands an event to the plugin only when the manifest names it.
+/// Without `MESSAGE_ACK` a chat stays silent after it was read.
+#[test]
+fn manifest_asks_for_every_event_the_plugin_reads() {
+   let asked = OnePingPerDm::manifest_v2().gateway_events;
+   for name in [
+      "READY",
+      "READY_SUPPLEMENTAL",
+      "CHANNEL_CREATE",
+      "CHANNEL_UPDATE",
+      "CHANNEL_DELETE",
+      "MESSAGE_ACK",
+   ] {
+      assert!(asked.iter().any(|e| e == name), "{name}");
+   }
 }

@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::Result;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
 use anyhow::bail;
 
 pub(super) fn phencord_orig_path(exe: &Path) -> PathBuf {
@@ -38,7 +38,7 @@ pub(super) fn is_patched(exe: &Path) -> bool {
    phencord_orig_path(exe).is_file()
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
 pub(super) fn patch_install(exe: &Path, exe_dir: &Path, loader_lib: &Path) -> Result<String> {
    use std::os::unix::fs::PermissionsExt;
 
@@ -74,7 +74,7 @@ pub(super) fn patch_install(exe: &Path, exe_dir: &Path, loader_lib: &Path) -> Re
    ))
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
 pub(super) fn unpatch_install(exe: &Path, exe_dir: &Path) -> Result<String> {
    let orig = phencord_orig_path(exe);
    if orig.exists() {

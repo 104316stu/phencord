@@ -18,15 +18,16 @@ use phencord_sdk::{
    ImplementedHooks,
    LogLevel,
    NarratorUtterance,
+   ParentTarget,
    PluginV2,
    RestInterceptClass,
-   RestInterceptEvent,
    SettingReader,
    ThemeToken,
    UiAncestorInfo,
    UiBadge,
    UiElement,
    UiLeafElement,
+   UiLeafTarget,
    UiMenuItem,
    UiNodeSnapshot,
    UiOp,
@@ -40,6 +41,7 @@ use phencord_sdk::{
 };
 
 use super::{
+   Clock,
    DISCORD_EPOCH_MS,
    ReplyTimestamp,
    cache::MAX_REPLY_REFS,
@@ -51,6 +53,57 @@ use super::{
 
 fn make_snowflake(ts_ms: u64, seq: u64) -> String {
    (((ts_ms.saturating_sub(DISCORD_EPOCH_MS)) << 22) | seq).to_string()
+}
+
+/// The line above a reply in Discord 2.0.102043, it has no id of its own.
+fn quote_line(message: &str, label: &str) -> UiNodeSnapshot {
+   let around = |name: &str, number: u64, label: Option<&str>| {
+      UiAncestorInfo {
+         id_name:       Some(name.to_owned()),
+         id_number:     Some(number),
+         automation_id: None,
+         label:         label.map(str::to_owned),
+      }
+   };
+   UiNodeSnapshot {
+      node_handle:        1,
+      matched_target_idx: 0,
+      id_name:            None,
+      id_number:          None,
+      automation_id:      None,
+      label:              None,
+      child_count:        4,
+      background_rgba:    None,
+      view_id:            None,
+      nearest_id:         Some("el".to_owned()),
+      ancestors:          vec![
+         around("el", 15_578_793_397_670_542_880, None),
+         around("chat-visit-{}", 10, None),
+         around("msg", message.parse().unwrap(), Some(label)),
+      ],
+   }
+}
+
+#[test]
+fn the_time_is_written_like_the_one_discord_shows() {
+   for (label, clock) in [
+      ("Mia , Hello , 7:50 PM", Some(Clock::Hours12)),
+      ("Mia , Hello , Yesterday at 11:05 AM", Some(Clock::Hours12)),
+      ("Mia , Hello , 19:50", Some(Clock::Hours24)),
+      // A long message, its label is cut off before the time.
+      ("Mia , See you at 7 PM", None),
+      ("Mia , The score is 3:1", None),
+      ("Mia , Hello", None),
+   ] {
+      assert_eq!(Clock::at_end_of(label), clock, "{label}");
+   }
+   let at = |hour: u64| {
+      let ms = 1_741_478_400_000 + hour * 3_600_000 + 5 * 60_000;
+      format_reply_timestamp(ms, ms, Clock::Hours12, |_| Some(0)).0
+   };
+   assert_eq!([at(0), at(11), at(12), at(23)], [
+      "12:05 AM", "11:05 AM", "12:05 PM", "11:05 PM"
+   ]);
 }
 
 /// Wrapper host supplying a custom per-timestamp UTC offset function to test
@@ -188,10 +241,6 @@ fn manifest_matches_catalog_and_least_privilege() {
    let m = ReplyTimestamp::manifest_v2();
    assert_eq!(m.base.id, "replyTimestamp");
    assert_eq!(m.base.name, "ReplyTimestamp");
-   assert_eq!(
-      m.base.description,
-      "Shows a timestamp on replied-message previews"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Chat", "Appearance"]);
    assert!(!m.base.default_enabled);
@@ -199,27 +248,21 @@ fn manifest_matches_catalog_and_least_privilege() {
    assert!(m.base.settings.is_empty());
    assert_eq!(m.base.needs, vec![
       Grant::Gateway,
+      Grant::IncomingMessage,
       Grant::Time,
-      Grant::DynamicTheme,
-      Grant::UiSurface,
    ]);
    assert_eq!(m.needs_v2, vec![
       GrantV2::UiTapLayout,
-      GrantV2::DiscordRestIntercept,
       GrantV2::LocalTimezone,
    ]);
-   assert_eq!(m.gateway_events, vec![
-      "MESSAGE_CREATE",
-      "MESSAGE_UPDATE",
-      "MESSAGE_DELETE"
-   ]);
+   assert_eq!(m.gateway_events, vec!["MESSAGE_DELETE"]);
    assert_eq!(
       m.hooks,
       ImplementedHooks::GATEWAY_EVENT
+         | ImplementedHooks::INCOMING_MESSAGE
          | ImplementedHooks::UI_LAYOUT
-         | ImplementedHooks::ASYNC_CALLBACKS
    );
-   assert_eq!(reply_targets().len(), 2);
+   assert_eq!(reply_targets().len(), 1);
 }
 
 #[test]
@@ -234,7 +277,7 @@ fn civil_dates_snowflake_and_dst_formatting() {
 
    // Simulate America/New_York: UTC-5 before 07:00 UTC (or cutover at
    // 1_741_490_000), UTC-4 after.
-   let (short, tip) = format_reply_timestamp(ref_ms, now_ms, |ts| {
+   let (short, tip) = format_reply_timestamp(ref_ms, now_ms, Clock::Hours24, |ts| {
       if ts < 1_741_490_000 {
          Some(-5 * 3_600)
       } else {
@@ -245,17 +288,20 @@ fn civil_dates_snowflake_and_dst_formatting() {
    assert_eq!(tip, "2025-03-08 20:00:00");
 
    // Same local day under UTC+2.
-   let (same_day, _) = format_reply_timestamp(ref_ms, ref_ms + 3_600_000, |_| Some(2 * 3_600));
-   assert_eq!(same_day, "Today at 03:00");
+   let (same_day, _) = format_reply_timestamp(ref_ms, ref_ms + 3_600_000, Clock::Hours24, |_| {
+      Some(2 * 3_600)
+   });
+   assert_eq!(same_day, "03:00");
 
    // Older date falls back to YYYY-MM-DD HH:MM; unknown tz appends UTC.
-   let (older, older_tip) = format_reply_timestamp(ref_ms, ref_ms + 10 * 86_400_000, |_| None);
-   assert_eq!(older, "2025-03-09 01:00 UTC");
+   let (older, older_tip) =
+      format_reply_timestamp(ref_ms, ref_ms + 10 * 86_400_000, Clock::Hours12, |_| None);
+   assert_eq!(older, "2025-03-09 1:00 AM UTC");
    assert_eq!(older_tip, "2025-03-09 01:00:00 UTC");
 }
 
 #[test]
-fn gateway_rest_intercept_ui_injection_and_cleanup() {
+fn a_reply_shows_when_its_original_was_written() {
    let ref_ms = 1_741_482_000_000u64;
    let msg_ms = ref_ms + 60_000;
    let ref_sf = make_snowflake(ref_ms, 1);
@@ -266,59 +312,27 @@ fn gateway_rest_intercept_ui_injection_and_cleanup() {
    host.local_utc_offset_secs = Some(0);
    let mut h = TestHarnessV2::<ReplyTimestamp>::with_host(host);
    h.enable().unwrap();
-   assert_eq!(h.host().rest_intercept_subs, vec![
-      RestInterceptClass::ChannelMessages
-   ]);
-   assert!(!h.host().ui_targets.is_empty());
+   assert_eq!(h.host().ui_targets, [UiTarget::ParentOf(ParentTarget {
+      child: UiLeafTarget::IdOrAutomation("reply-glyph".to_owned()),
+      depth: 1,
+   })]);
 
-   // Gateway MESSAGE_CREATE caches reply ref and emits a MessageHeader badge.
-   h.dispatch_gateway(&GatewayEvent {
-      name:            "MESSAGE_CREATE".to_owned(),
-      payload_json:    format!(
-         r#"{{"id":"{msg_sf}","message_reference":{{"message_id":"{ref_sf}"}}}}"#
-      ),
-      current_user_id: None,
-   });
+   let payload = format!(r#"{{"id":"{msg_sf}","message_reference":{{"message_id":"{ref_sf}"}}}}"#);
+   assert_eq!(h.dispatch_incoming(&payload), Verdict::Pass);
    assert_eq!(h.plugin().reply_ref_count(), 1);
-   assert!(h.host().v1.badges.contains_key(&format!("rt-{msg_sf}")));
 
-   // UI tap injects timestamp text into reply-bar-<msg_sf>.
-   let node = UiNodeSnapshot {
-      node_handle:        1,
-      matched_target_idx: 0,
-      id_name:            Some(format!("reply-bar-{msg_sf}")),
-      id_number:          None,
-      automation_id:      None,
-      label:              None,
-      child_count:        2,
-      background_rgba:    None,
-      view_id:            None,
-      nearest_id:         None,
-      ancestors:          Vec::new(),
-   };
+   // The line of the quote gets the time at its end.
+   let node = quote_line(&msg_sf, "Mia replying to Leo , Me , 7:50 PM");
    let ops = h.dispatch_ui(&node);
    match ops.as_slice() {
       [UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(spec)))] => {
-         assert_eq!(spec.text, " Today at 01:00");
+         assert_eq!(spec.text, " 1:00 AM");
          assert_eq!(spec.tooltip.as_deref(), Some("2025-03-09 01:00:00"));
       },
       other => panic!("unexpected ops: {other:?}"),
    }
 
-   // REST intercept caches an array of messages without modifying payload.
-   let rest_ref = make_snowflake(ref_ms - 86_400_000, 9);
-   let rest_msg = make_snowflake(ref_ms + 30_000, 10);
-   let verdict = h.dispatch_rest_intercept(&RestInterceptEvent {
-      class:       RestInterceptClass::ChannelMessages,
-      status_code: 200,
-      channel_id:  Some("100000000000000001".to_owned()),
-      guild_id:    None,
-      body_json:   format!(r#"[{{"id":"{rest_msg}","referenced_message":{{"id":"{rest_ref}"}}}}]"#),
-   });
-   assert_eq!(verdict, Verdict::Pass);
-   assert_eq!(h.plugin().reply_ref_count(), 2);
-
-   // Direct ancestor reply-edited-<ref_id> works via DstHost too.
+   // The offset of the time zone is asked for once a minute.
    let mut dst_inner = MockHostV2::for_plugin::<ReplyTimestamp>();
    dst_inner.v1.unix_ms = ref_ms + 120_000;
    let offset_calls = Rc::new(RefCell::new(0usize));
@@ -332,28 +346,13 @@ fn gateway_rest_intercept_ui_injection_and_cleanup() {
    };
    let mut p = ReplyTimestamp::default();
    p.enable_v2(&mut CxV2::new(&mut dst_host)).unwrap();
-   let direct_node = UiNodeSnapshot {
-      node_handle:        2,
-      matched_target_idx: 1,
-      id_name:            Some("reply-bar".to_owned()),
-      id_number:          None,
-      automation_id:      None,
-      label:              None,
-      child_count:        1,
-      background_rgba:    None,
-      view_id:            None,
-      nearest_id:         None,
-      ancestors:          vec![UiAncestorInfo {
-         id_name:       Some(format!("reply-edited-{ref_sf}")),
-         id_number:     None,
-         automation_id: None,
-         label:         None,
-      }],
-   };
+   let quoted = format!(r#"{{"id":"{msg_sf}","referenced_message":{{"id":"{ref_sf}"}}}}"#);
+   let _ = p.on_incoming_message_v2(&mut CxV2::new(&mut dst_host), &quoted);
+   let direct_node = quote_line(&msg_sf, "Mia replying to Leo , Me , 19:50");
    let direct_ops = p.on_ui(&mut CxV2::new(&mut dst_host), &direct_node);
    match direct_ops.as_slice() {
       [UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(spec)))] => {
-         assert_eq!(spec.text, " Today at 04:00");
+         assert_eq!(spec.text, " 04:00");
       },
       other => panic!("unexpected direct ops: {other:?}"),
    }
@@ -376,31 +375,48 @@ fn gateway_rest_intercept_ui_injection_and_cleanup() {
    }
    assert_eq!(*offset_calls.borrow(), 4);
 
-   // MESSAGE_DELETE removes cache entry and badge.
+   // Of a deleted message nothing is left.
    h.dispatch_gateway(&GatewayEvent {
       name:            "MESSAGE_DELETE".to_owned(),
       payload_json:    format!(r#"{{"id":"{msg_sf}"}}"#),
       current_user_id: None,
    });
-   assert!(!h.host().v1.badges.contains_key(&format!("rt-{msg_sf}")));
+   assert!(h.dispatch_ui(&node).is_empty());
 
    // Cache remains bounded.
    for i in 0..(MAX_REPLY_REFS + 32) {
       let m = make_snowflake(ref_ms + i as u64, 1);
       let r = make_snowflake(ref_ms + i as u64, 2);
-      let _ = h.dispatch_rest_intercept(&RestInterceptEvent {
-         class:       RestInterceptClass::ChannelMessages,
-         status_code: 200,
-         channel_id:  None,
-         guild_id:    None,
-         body_json:   format!(r#"{{"id":"{m}","message_reference":{{"message_id":"{r}"}}}}"#),
-      });
+      let _ = h.dispatch_incoming(&format!(
+         r#"{{"id":"{m}","message_reference":{{"message_id":"{r}"}}}}"#
+      ));
    }
    assert_eq!(h.plugin().reply_ref_count(), MAX_REPLY_REFS);
 
    h.disable();
-   assert!(h.host().rest_intercept_subs.is_empty());
    assert!(h.host().ui_targets.is_empty());
-   assert!(h.host().v1.badges.is_empty());
-   assert!(h.host().v1.css.is_none());
+   assert_eq!(h.plugin().reply_ref_count(), 0);
+}
+
+#[test]
+fn a_time_is_written_anew_once_the_clock_is_known() {
+   let ref_ms = 1_741_482_000_000u64;
+   let quoted = make_snowflake(ref_ms, 1);
+   let answer = make_snowflake(ref_ms + 60_000, 2);
+   let mut host = MockHostV2::for_plugin::<ReplyTimestamp>();
+   host.v1.unix_ms = ref_ms + 120_000;
+   host.local_utc_offset_secs = Some(0);
+   let mut h = TestHarnessV2::<ReplyTimestamp>::with_host(host);
+   h.enable().unwrap();
+   let _ = h.dispatch_incoming(&format!(
+      r#"{{"id":"{answer}","message_reference":{{"message_id":"{quoted}"}}}}"#
+   ));
+   // The label of a long message is cut off before the time.
+   for (label, time) in [("Mia , So I", " 01:00"), ("Mia , Me , 7:50 PM", " 1:00 AM")] {
+      let ops = h.dispatch_ui(&quote_line(&answer, label));
+      let [UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(shown)))] = &ops[..] else {
+         panic!("{ops:?}");
+      };
+      assert_eq!(shown.text, time);
+   }
 }

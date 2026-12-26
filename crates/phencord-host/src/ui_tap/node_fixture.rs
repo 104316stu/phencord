@@ -96,6 +96,7 @@ pub(crate) struct TestNodeOutcome {
    pub(crate) hidden:               bool,
    pub(crate) child_count:          usize,
    pub(crate) pushed_ui:            Vec<(usize, Ui)>,
+   pub(crate) in_a_row:             bool,
 }
 
 struct TestInsertState {
@@ -103,6 +104,7 @@ struct TestInsertState {
    flag:      *mut usize,
    fail_push: bool,
    pushed_ui: Vec<(usize, Ui)>,
+   in_a_row:  bool,
 }
 
 thread_local! {
@@ -151,6 +153,16 @@ pub(super) fn try_test_insert(div: *mut u8, index: usize, ui: &Ui) -> Option<boo
          state.pushed_ui.push((pos, ui.clone()));
       }
       Some(true)
+   })
+}
+
+/// Intercepts the row a word stands in with what was put beside it, while
+/// running inside [`with_test_ui_node`].
+pub(super) fn try_test_row(div: *mut u8) -> bool {
+   TEST_INSERT.with(|slot| {
+      let mut guard = slot.borrow_mut();
+      let state = guard.as_mut().filter(|state| state.div == div);
+      state.map(|state| state.in_a_row = true).is_some()
    })
 }
 
@@ -310,6 +322,7 @@ fn run_test_ui_node(
          flag: flag.as_mut_ptr(),
          fail_push,
          pushed_ui: Vec::new(),
+         in_a_row: false,
       });
    });
    let _insert_guard = InsertGuard;
@@ -329,11 +342,11 @@ fn run_test_ui_node(
    };
    f(&mut node);
 
-   let pushed_ui = TEST_INSERT.with(|slot| {
+   let (pushed_ui, in_a_row) = TEST_INSERT.with(|slot| {
       slot
          .borrow_mut()
          .as_mut()
-         .map(|s| std::mem::take(&mut s.pushed_ui))
+         .map(|s| (std::mem::take(&mut s.pushed_ui), s.in_a_row))
          .unwrap_or_default()
    });
    // SAFETY: `div` is still live until the end of this function.
@@ -347,6 +360,7 @@ fn run_test_ui_node(
       hidden: style[0x277] == 3,
       child_count,
       pushed_ui,
+      in_a_row,
    }
 }
 
@@ -391,6 +405,34 @@ mod tests {
          |node| got_none = node.background(),
       );
       assert_eq!(got_none, None);
+   }
+
+   #[test]
+   fn only_what_is_put_beside_a_word_stands_in_a_row_with_it() {
+      let put = |id_name, fails: bool| {
+         let spec = TestNodeSpec {
+            target:         UiTarget::IdPrefix("chat-row-"),
+            id_name:        Some(id_name),
+            id_number:      None,
+            label:          None,
+            background_rgb: None,
+            own_path:       &[],
+            around_path:    &[],
+            child_count:    1,
+         };
+         let insert = |node: &mut UiNode<'_>| {
+            assert_eq!(node.insert(0, &Ui::text("@")), !fails);
+         };
+         if fails {
+            with_test_ui_node_failing_push(&spec, insert).in_a_row
+         } else {
+            with_test_ui_node(&spec, insert).in_a_row
+         }
+      };
+      assert!(put("chat-row-42.2.0.0.0.r1", false));
+      assert!(!put("chat-row-42.2.0.0.0.r1", true));
+      assert!(!put("chat-row-42", false));
+      assert!(!put("composer-attach", false));
    }
 
    #[test]

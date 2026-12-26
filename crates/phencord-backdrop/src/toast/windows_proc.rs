@@ -92,6 +92,63 @@ fn lparam_to_logical(lparam: isize, dpi: u32) -> (f64, f64) {
    (px / scale, py / scale)
 }
 
+pub(super) struct ClickRelease {
+   pub(super) fire_update:  Option<PromptCallback>,
+   pub(super) fire_dismiss: Option<(DismissCallback, DismissKind)>,
+   pub(super) start_exit:   bool,
+   pub(super) redraw_anim:  bool,
+}
+
+pub(super) fn handle_click_release(sess: &mut WinSession, lx: f64, ly: f64) -> ClickRelease {
+   let mut out = ClickRelease {
+      fire_update:  None,
+      fire_dismiss: None,
+      start_exit:   false,
+      redraw_anim:  false,
+   };
+   let pressed = sess.pressed;
+   sess.pressed = PromptHit::None;
+   let (single_btn, show_close) = sess.hit_flags();
+   let hit = PromptLayout::STANDARD.hit_test_top_left_for(lx, ly, single_btn, show_close);
+   if !sess.anim.is_exiting() && hit == pressed {
+      if let WinContent::Prompt {
+         primary_dismisses,
+         sm,
+         on_update,
+         on_dismiss,
+         ..
+      } = &mut sess.content
+      {
+         match hit {
+            PromptHit::PrimaryButton if *primary_dismisses => {
+               if sess.anim.start_exit(Instant::now()) {
+                  out.fire_update = Some(Arc::clone(on_update));
+                  out.start_exit = true;
+               }
+            },
+            PromptHit::PrimaryButton if sm.on_primary_click() => {
+               sess.anim.sync_progress(sm.progress(), true, Instant::now());
+               out.fire_update = Some(Arc::clone(on_update));
+               out.redraw_anim = true;
+            },
+            PromptHit::SecondaryButton | PromptHit::CloseButton
+               if sess.anim.start_exit(Instant::now()) =>
+            {
+               let kind = if hit == PromptHit::SecondaryButton {
+                  DismissKind::Later
+               } else {
+                  DismissKind::Close
+               };
+               out.fire_dismiss = Some((Arc::clone(on_dismiss), kind));
+               out.start_exit = true;
+            },
+            _ => {},
+         }
+      }
+   }
+   out
+}
+
 pub(super) unsafe extern "system" fn wnd_proc(
    hwnd: *mut c_void,
    msg: u32,
@@ -256,80 +313,38 @@ pub(super) unsafe extern "system" fn wnd_proc(
             0
          },
          WM_LBUTTONUP => {
-            let mut fire_update: Option<PromptCallback> = None;
-            let mut fire_dismiss: Option<(DismissCallback, DismissKind)> = None;
-            let mut start_exit = false;
-            let mut redraw_anim = false;
-            {
+            let release = {
                let mut g = session_lock()
                   .lock()
                   .unwrap_or_else(PoisonError::into_inner);
-               if let Some(sess) = g.as_mut() {
-                  let pressed = sess.pressed;
-                  sess.pressed = PromptHit::None;
+               g.as_mut().map(|sess| {
                   let (lx, ly) = lparam_to_logical(lparam, sess.dpi);
-                  let (single_btn, show_close) = sess.hit_flags();
-                  let hit =
-                     PromptLayout::STANDARD.hit_test_top_left_for(lx, ly, single_btn, show_close);
-                  if !sess.anim.is_exiting() && hit == pressed {
-                     if let WinContent::Prompt {
-                        primary_dismisses,
-                        sm,
-                        on_update,
-                        on_dismiss,
-                        ..
-                     } = &mut sess.content
-                     {
-                        match hit {
-                           PromptHit::PrimaryButton if *primary_dismisses => {
-                              if sess.anim.start_exit(Instant::now()) {
-                                 fire_dismiss = Some((Arc::clone(on_dismiss), DismissKind::Later));
-                                 start_exit = true;
-                              }
-                           },
-                           PromptHit::PrimaryButton if sm.on_primary_click() => {
-                              sess.anim.sync_progress(sm.progress(), true, Instant::now());
-                              fire_update = Some(Arc::clone(on_update));
-                              redraw_anim = true;
-                           },
-                           PromptHit::SecondaryButton | PromptHit::CloseButton
-                              if sess.anim.start_exit(Instant::now()) =>
-                           {
-                              let kind = if hit == PromptHit::SecondaryButton {
-                                 DismissKind::Later
-                              } else {
-                                 DismissKind::Close
-                              };
-                              fire_dismiss = Some((Arc::clone(on_dismiss), kind));
-                              start_exit = true;
-                           },
-                           _ => {},
-                        }
-                     }
+                  handle_click_release(sess, lx, ly)
+               })
+            };
+            if let Some(release) = release {
+               if release.start_exit {
+                  // SAFETY: Worker thread owns `hwnd`; refresh live
+                  // coordinates before fade-out.
+                  unsafe { refresh_resting_pos_for_exit(hwnd) };
+               }
+               if release.redraw_anim || release.start_exit {
+                  // SAFETY: Worker thread owns `hwnd`.
+                  unsafe {
+                     let _ = InvalidateRect(hwnd, ptr::null(), 0);
+                     let _ = SetTimer(hwnd, TIMER_ANIM_ID, ANIM_INTERVAL_MS, ptr::null());
                   }
                }
-            }
-            if start_exit {
-               // SAFETY: Worker thread owns `hwnd`; refresh live coordinates
-               // before fade-out.
-               unsafe { refresh_resting_pos_for_exit(hwnd) };
-            }
-            if redraw_anim || start_exit {
-               // SAFETY: Worker thread owns `hwnd`.
-               unsafe {
-                  let _ = InvalidateRect(hwnd, ptr::null(), 0);
-                  let _ = SetTimer(hwnd, TIMER_ANIM_ID, ANIM_INTERVAL_MS, ptr::null());
+               if let Some(cb) = release.fire_update {
+                  let _ = std::thread::Builder::new()
+                     .name("phencord-prompt-action".to_owned())
+                     .spawn(move || cb());
                }
-            }
-            if let Some(cb) = fire_update {
-               let _ = std::thread::Builder::new()
-                  .name("phencord-prompt-action".to_owned())
-                  .spawn(move || cb());
-            }
-            if let Some((cb, kind)) = fire_dismiss {
-               let _ = std::thread::Builder::new()
-                  .name("phencord-prompt-dismiss".to_owned())
-                  .spawn(move || cb(kind));
+               if let Some((cb, kind)) = release.fire_dismiss {
+                  let _ = std::thread::Builder::new()
+                     .name("phencord-prompt-dismiss".to_owned())
+                     .spawn(move || cb(kind));
+               }
             }
             0
          },
@@ -339,14 +354,14 @@ pub(super) unsafe extern "system" fn wnd_proc(
                .lock()
                .unwrap_or_else(PoisonError::into_inner)
                .as_ref()
-               .map(WinSession::snapshot);
+               .map(|sess| (sess.snapshot(), sess.dpi));
             // SAFETY: Paired `BeginPaint`/`EndPaint` on `WM_PAINT`.
             unsafe {
                let mut ps: PaintStruct = std::mem::zeroed();
                let hdc = BeginPaint(hwnd, &mut ps);
                if !hdc.is_null() {
-                  if let Some(mode) = snap {
-                     paint_toast_buffered(hwnd, hdc, &mode);
+                  if let Some((mode, dpi)) = snap {
+                     paint_toast_buffered(hwnd, hdc, &mode, dpi);
                   }
                   EndPaint(hwnd, &ps);
                }

@@ -51,14 +51,14 @@ impl Settings for MessageLinkEmbedsSettings {
             SettingDef {
                 key: "messageBackgroundColor".to_owned(),
                 label: "Message Background Color".to_owned(),
-                description: "Gray side stripe on the preview card instead of blurple (the card background cannot be changed)".to_owned(),
+                description: "Make the stripe at the side of the preview gray instead of blue".to_owned(),
                 kind: SettingKind::Bool(false),
                 requires_restart: false,
             },
             SettingDef {
                 key: "listMode".to_owned(),
                 label: "List Mode".to_owned(),
-                description: "Whether to use ID list as blacklist or whitelist".to_owned(),
+                description: "Blacklist skips what is in ID List. Whitelist shows previews only for what is in it.".to_owned(),
                 kind: SettingKind::Select(SelectSpec {
                     default_val: "blacklist".to_owned(),
                     options: vec![
@@ -77,7 +77,7 @@ impl Settings for MessageLinkEmbedsSettings {
             SettingDef {
                 key: "idList".to_owned(),
                 label: "ID List".to_owned(),
-                description: "Guild/channel/user IDs to blacklist or whitelist (separate with comma)".to_owned(),
+                description: "IDs of servers, channels or people, separated by commas".to_owned(),
                 kind: SettingKind::String(StringSpec {
                     default_val: String::new(),
                     placeholder: "guild_id, channel_id, user_id".to_owned(),
@@ -87,7 +87,7 @@ impl Settings for MessageLinkEmbedsSettings {
             SettingDef {
                 key: "clearMessageCache".to_owned(),
                 label: "Clear Message Cache".to_owned(),
-                description: String::new(),
+                description: "Type anything here to forget the messages the plugin remembers".to_owned(),
                 kind: SettingKind::String(StringSpec {
                     default_val: String::new(),
                     placeholder: "Set any text to clear cached message previews".to_owned(),

@@ -1,27 +1,23 @@
-//! WASM `@0.2.0` port of `USRBG` (`usrbg`).
+//! WASM `@0.2.0` port of `USRBG` (`usrbg`). Asks USRBG about the people whose
+//! profiles are opened, its list of everybody is far too long for a plugin.
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
-pub mod db;
+mod banner;
 mod lenient;
 
 use std::collections::BTreeMap;
 
-use db::{
-   MAX_NITRO_TRACKED,
-   USRBG_DB_URL,
-   UsrbgDatabase,
-   clamp_tooltip,
-   is_snowflake,
+use banner::{
+   banner_url,
    parse_profile_banner,
-   parse_usrbg_database,
 };
 use phencord_sdk::{
    BoundedCache,
    Cx,
    CxV2,
-   HostError,
+   HttpHeader,
    HttpMethod,
    HttpRequest,
    HttpResponseEvent,
@@ -35,29 +31,31 @@ use phencord_sdk::{
    SettingValue,
    Settings,
    UiBadge,
+   UiBoxSpec,
    UiColor,
    UiElement,
    UiLeafElement,
-   UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
    UiSurfaceKind,
-   UiTarget,
    UiTextSpec,
    Verdict,
+   profile::{
+      OpenProfile,
+      Profile,
+   },
 };
 
-const RATE_LIMIT_BACKOFF_MS: u64 = 15_000;
-const PROFILE_PREFIXES: &[&str] = &["profile-body-", "user-profile-", "member-row-"];
+const MAX_PEOPLE: usize = 1_024;
+const BACKOFF_MS: u64 = 15_000;
 const BADGE_ID: &str = "usrbg-active";
 
-/// Exact 2 catalog settings from `plugins/catalog/entries_c.rs`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings)]
 pub struct UsrbgSettings {
    #[setting(
         key = "nitroFirst",
         label = "Nitro First",
-        description = "Banner to use if both Nitro and USRBG banners are present",
+        description = "Which profiles get the USRBG mark. USRBG banner also marks people who have a Nitro banner.",
         default = "true",
         options = [
             ("Nitro banner", "true"),
@@ -69,52 +67,14 @@ pub struct UsrbgSettings {
    #[setting(
       key = "voiceBackground",
       label = "Voice Background",
-      description = "Use USRBG banners as voice chat backgrounds",
+      description = "Changes nothing yet, Phencord cannot show pictures from USRBG in voice channels",
       default = true,
       requires_restart = false
    )]
    pub voice_background: bool,
 }
 
-/// Single verified `"profile-body"` anchor (no nested duplicate targets).
-pub fn usrbg_ui_targets() -> Vec<UiTarget> {
-   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-      "profile-body".to_owned(),
-   ))]
-}
-
-fn resolve_profile_user_id(node: &UiNodeSnapshot) -> Option<String> {
-   if let Some(n) = node.id_number.filter(|&n| n != 0) {
-      let s = n.to_string();
-      if is_snowflake(&s) {
-         return Some(s);
-      }
-   }
-   for anc in &node.ancestors {
-      for raw in [anc.id_name.as_deref(), anc.automation_id.as_deref()]
-         .into_iter()
-         .flatten()
-      {
-         for prefix in PROFILE_PREFIXES {
-            if let Some(rest) = raw.strip_prefix(prefix) {
-               let head = rest.split(['-', '.']).next().unwrap_or("");
-               if is_snowflake(head) {
-                  return Some(head.to_owned());
-               }
-            }
-         }
-      }
-      if let Some(n) = anc.id_number.filter(|&n| n != 0) {
-         let s = n.to_string();
-         if is_snowflake(&s) {
-            return Some(s);
-         }
-      }
-   }
-   None
-}
-
-fn build_css(settings: &UsrbgSettings, db_count: usize) -> String {
+fn build_css(settings: &UsrbgSettings) -> String {
    let voice = if settings.voice_background { "1" } else { "0" };
    let nitro_first = if settings.nitro_first == "true" {
       "1"
@@ -127,14 +87,14 @@ fn build_css(settings: &UsrbgSettings, db_count: usize) -> String {
       ".vc-usrbg-voice { background-image: none; }"
    };
    format!(
-      ":root {{ --phencord-usrbg-entries: {db_count}; --phencord-usrbg-nitro-first: {nitro_first}; --phencord-usrbg-voice: {voice}; }}\n{voice_rule}"
+      ":root {{ --phencord-usrbg-nitro-first: {nitro_first}; --phencord-usrbg-voice: {voice}; }}\n{voice_rule}"
    )
 }
 
 #[phencord_sdk::plugin_v2(
     id = "usrbg",
     name = "USRBG",
-    description = "Displays user banners from USRBG, allowing anyone to get a banner without Nitro",
+    description = "Marks profiles of people who have a banner on USRBG",
     authors = ["aerosstube"],
     tags = ["Appearance", "Customisation"],
     default_enabled = false,
@@ -146,65 +106,51 @@ fn build_css(settings: &UsrbgSettings, db_count: usize) -> String {
 #[derive(Debug)]
 pub struct Usrbg {
    enabled:          bool,
-   db:               UsrbgDatabase,
+   /// Who has a banner, of those USRBG was asked about.
+   banners:          BoundedCache<bool>,
    nitro_banners:    BoundedCache<bool>,
-   pending_http:     BTreeMap<u64, ()>,
+   pending_http:     BTreeMap<u64, String>,
    backoff_until_ms: Option<u64>,
+   profile:          OpenProfile,
 }
 
 impl Default for Usrbg {
    fn default() -> Self {
       Self {
          enabled:          false,
-         db:               UsrbgDatabase::default(),
-         nitro_banners:    BoundedCache::new(MAX_NITRO_TRACKED),
+         banners:          BoundedCache::new(MAX_PEOPLE),
+         nitro_banners:    BoundedCache::new(MAX_PEOPLE),
          pending_http:     BTreeMap::new(),
          backoff_until_ms: None,
+         profile:          OpenProfile::default(),
       }
    }
 }
 
 impl Usrbg {
-   pub fn banner_count(&self) -> usize {
-      self.db.banners.len()
-   }
-
-   /// Resolves effective banner URL for `user_id` honoring `nitroFirst`.
-   pub fn resolve_banner(&self, user_id: &str, settings: &UsrbgSettings) -> Option<&str> {
-      let nitro_first = settings.nitro_first != "false";
-      let has_nitro = self.nitro_banners.get(user_id).copied().unwrap_or(false);
-      if nitro_first && has_nitro {
-         return None;
-      }
-      self.db.banners.get(user_id).map(String::as_str)
-   }
-
-   fn fetch_database(&mut self, cx: &mut CxV2<'_, UsrbgSettings>) {
-      if !self.pending_http.is_empty() {
-         return;
-      }
+   fn ask(&mut self, cx: &mut CxV2<'_, UsrbgSettings>, user_id: String) {
       let now_ms = cx.time().now_ms().unwrap_or(0);
-      if self.backoff_until_ms.is_some_and(|u| now_ms < u) {
+      if self.pending_http.values().any(|asked| *asked == user_id)
+         || self.backoff_until_ms.is_some_and(|until| now_ms < until)
+      {
          return;
       }
-      if !cx.http().is_allowed_http_url(USRBG_DB_URL) {
-         return;
-      }
-      let req = HttpRequest {
+      let request = HttpRequest {
          method:     HttpMethod::Get,
-         url:        USRBG_DB_URL.to_owned(),
-         headers:    Vec::new(),
+         url:        banner_url(&user_id),
+         // One byte of the picture tells that there is one.
+         headers:    vec![HttpHeader {
+            name:  "range".to_owned(),
+            value: "bytes=0-0".to_owned(),
+         }],
          body:       None,
          timeout_ms: Some(10_000),
       };
-      match cx.http().http_fetch(&req) {
+      match cx.http().http_fetch(&request) {
          Ok(req_id) => {
-            self.pending_http.insert(req_id, ());
+            self.pending_http.insert(req_id, user_id);
          },
-         Err(HostError::LimitExceeded) => {
-            self.backoff_until_ms = Some(now_ms.saturating_add(RATE_LIMIT_BACKOFF_MS));
-         },
-         Err(_) => {},
+         Err(_) => self.backoff_until_ms = Some(now_ms.saturating_add(BACKOFF_MS)),
       }
    }
 }
@@ -235,10 +181,9 @@ impl PluginV2 for Usrbg {
       self.backoff_until_ms = None;
       cx.rest()
          .subscribe_rest_responses(&[RestInterceptClass::UserProfile])?;
-      cx.ui_tap().set_ui_targets(&usrbg_ui_targets())?;
-      let css = build_css(cx.settings(), self.db.banners.len());
+      cx.ui_tap().set_ui_targets(&OpenProfile::targets())?;
+      let css = build_css(cx.settings());
       let _ = cx.ui().set_css(&css);
-      self.fetch_database(cx);
       Ok(())
    }
 
@@ -249,8 +194,9 @@ impl PluginV2 for Usrbg {
          let _ = cx.http().cancel_http(id);
       }
       self.pending_http.clear();
-      self.db.banners.clear();
+      self.banners.clear();
       self.nitro_banners.clear();
+      self.profile = OpenProfile::default();
       self.backoff_until_ms = None;
       let _ = cx.rest().subscribe_rest_responses(&[]);
       let _ = cx.ui_tap().set_ui_targets(&[]);
@@ -267,7 +213,7 @@ impl PluginV2 for Usrbg {
       if !self.enabled {
          return;
       }
-      let css = build_css(cx.settings(), self.db.banners.len());
+      let css = build_css(cx.settings());
       let _ = cx.ui().set_css(&css);
       let _ = cx.ui().request_refresh();
    }
@@ -290,18 +236,32 @@ impl PluginV2 for Usrbg {
       if !self.enabled {
          return Vec::new();
       }
-      let anchor = node.id_name.as_deref().or(node.automation_id.as_deref());
-      if anchor != Some("profile-body") {
+      if let Some(changed) = self.profile.name(node) {
+         if changed {
+            let _ = cx.ui().request_refresh();
+         }
          return Vec::new();
       }
-      let Some(uid) = resolve_profile_user_id(node) else {
+      let Some(Profile {
+         user_id: uid,
+         beside_dm,
+      }) = self.profile.body(node)
+      else {
          return Vec::new();
       };
-      let settings = cx.settings().clone();
-      let Some(url) = self.resolve_banner(&uid, &settings) else {
+      let nitro_first = cx.settings().nitro_first != "false";
+      if nitro_first && self.nitro_banners.get(&uid) == Some(&true) {
          return Vec::new();
-      };
-      let tip = clamp_tooltip(&format!("USRBG banner: {url}"));
+      }
+      match self.banners.get(&uid) {
+         Some(true) => {},
+         Some(false) => return Vec::new(),
+         None => {
+            self.ask(cx, uid);
+            return Vec::new();
+         },
+      }
+      let tip = format!("USRBG banner: {}", banner_url(&uid));
       let _ = cx.ui().upsert_badge(&UiBadge {
          id:        BADGE_ID.to_owned(),
          target_id: uid,
@@ -310,34 +270,43 @@ impl PluginV2 for Usrbg {
          tooltip:   Some(tip.clone()),
          color_hex: Some("#5865F2".to_owned()),
       });
-      vec![UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(
-         UiTextSpec {
-            text:         "USRBG Banner".to_owned(),
-            color:        Some(UiColor::SemanticToken("muted".to_owned())),
-            font_size_px: Some(11.0),
-            bold:         false,
-            tooltip:      Some(tip),
-         },
-      )))]
+      let mark = UiLeafElement::Text(UiTextSpec {
+         text:         "USRBG Banner".to_owned(),
+         color:        Some(UiColor::SemanticToken("muted".to_owned())),
+         font_size_px: Some(11.0),
+         bold:         false,
+         tooltip:      Some(tip),
+      });
+      vec![UiOp::PushElement(if beside_dm {
+         UiElement::Row(UiBoxSpec {
+            gap_px:     None,
+            padding_px: Some(12.0),
+            children:   vec![mark],
+         })
+      } else {
+         UiElement::Leaf(mark)
+      })]
    }
 
    fn on_http_response(&mut self, cx: &mut CxV2<'_, Self::Settings>, ev: &HttpResponseEvent) {
-      if self.pending_http.remove(&ev.req_id).is_none() || !self.enabled {
+      let Some(user_id) = self.pending_http.remove(&ev.req_id) else {
+         return;
+      };
+      if !self.enabled {
          return;
       }
-      if ev.status == 429 || matches!(ev.error, Some(HostError::LimitExceeded)) {
-         let now_ms = cx.time().now_ms().unwrap_or(0);
-         self.backoff_until_ms = Some(now_ms.saturating_add(RATE_LIMIT_BACKOFF_MS));
-         return;
-      }
-      if ev.error.is_some() || !(200..300).contains(&ev.status) {
-         return;
-      }
-      if let Some(db) = parse_usrbg_database(&ev.body) {
-         self.db = db;
-         let css = build_css(cx.settings(), self.db.banners.len());
-         let _ = cx.ui().set_css(&css);
-         let _ = cx.ui().request_refresh();
+      match (&ev.error, ev.status) {
+         (None, 200..=299) => {
+            self.banners.insert(user_id, true);
+            let _ = cx.ui().request_refresh();
+         },
+         (None, 404) => {
+            self.banners.insert(user_id, false);
+         },
+         _ => {
+            let now_ms = cx.time().now_ms().unwrap_or(0);
+            self.backoff_until_ms = Some(now_ms.saturating_add(BACKOFF_MS));
+         },
       }
    }
 }

@@ -7,10 +7,7 @@ use std::collections::{
    VecDeque,
 };
 
-use phencord_sdk::{
-   UiAncestorInfo,
-   UiNodeSnapshot,
-};
+use phencord_sdk::BoundedCache;
 use serde::Serialize;
 
 use crate::{
@@ -48,18 +45,40 @@ pub struct UserConnections {
    pub accounts:     Vec<ConnectionEntry>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ConnectionsCache {
    entries:      BTreeMap<String, UserConnections>,
    order:        VecDeque<String>,
    last_user_id: Option<String>,
+   /// Everybody whose profile has been read, also those without accounts.
+   known:        BoundedCache<()>,
+}
+
+impl Default for ConnectionsCache {
+   fn default() -> Self {
+      Self {
+         entries:      BTreeMap::new(),
+         order:        VecDeque::new(),
+         last_user_id: None,
+         known:        BoundedCache::new(MAX_CACHED_USERS),
+      }
+   }
 }
 
 impl ConnectionsCache {
+   pub fn is_known(&self, user_id: &str) -> bool {
+      self.known.contains_key(user_id)
+   }
+
+   pub fn mark_known(&mut self, user_id: &str) {
+      self.known.insert(user_id.to_owned(), ());
+   }
+
    pub fn clear(&mut self) {
       self.entries.clear();
       self.order.clear();
       self.last_user_id = None;
+      self.known.clear();
    }
 
    pub fn len(&self) -> usize {
@@ -82,6 +101,7 @@ impl ConnectionsCache {
    pub(crate) fn record_profile(&mut self, profile: &UserProfileResponse) -> Option<String> {
       let user = profile.user.as_ref()?;
       let uid = user.id.as_deref().filter(|s| is_valid_snowflake(s))?;
+      self.mark_known(uid);
       let display_name = user
          .global_name
          .as_deref()
@@ -156,11 +176,9 @@ impl ConnectionsCache {
       Some(uid.to_owned())
    }
 
-   pub fn panel_snapshot_json(&self, icon_size_px: f32, icon_spacing_px: f32) -> String {
+   pub fn panel_snapshot_json(&self, icon_spacing_px: f32) -> String {
       #[derive(Serialize)]
       struct Snapshot<'a> {
-         #[serde(rename = "iconSize")]
-         icon_size:    f32,
          #[serde(rename = "iconSpacing")]
          icon_spacing: f32,
          #[serde(rename = "cachedUsers")]
@@ -168,7 +186,6 @@ impl ConnectionsCache {
          active:       Option<&'a UserConnections>,
       }
       let snap = Snapshot {
-         icon_size:    icon_size_px,
          icon_spacing: icon_spacing_px,
          cached_users: self.entries.len(),
          active:       self.last_user(),
@@ -178,7 +195,6 @@ impl ConnectionsCache {
          .filter(|s| s.len() <= MAX_PANEL_JSON_BYTES)
          .unwrap_or_else(|| {
             serde_json::json!({
-                "iconSize": icon_size_px,
                 "iconSpacing": icon_spacing_px,
                 "cachedUsers": self.entries.len(),
                 "active": serde_json::Value::Null
@@ -194,66 +210,4 @@ pub fn spacing_gap_px(icon_spacing: &str) -> f32 {
       "2" => 10.0,
       _ => 6.0,
    }
-}
-
-fn id_from_str(candidate: &str) -> Option<String> {
-   if let Some(rest) = candidate.strip_prefix("rail-dm-") {
-      let mut parts = rest.split('-');
-      let _ch = parts.next();
-      if let Some(uid) = parts.next() {
-         if is_valid_snowflake(uid) {
-            return Some(uid.to_owned());
-         }
-      }
-   }
-   for prefix in [
-      "profile-connections-",
-      "profile-body-",
-      "popout-frame-",
-      "member-row-",
-   ] {
-      if let Some(rest) = candidate.strip_prefix(prefix) {
-         if prefix == "member-row-" && rest.starts_with("host-") {
-            continue;
-         }
-         if let Some(uid) = rest.split(['-', '.']).next() {
-            if is_valid_snowflake(uid) {
-               return Some(uid.to_owned());
-            }
-         }
-      }
-   }
-   None
-}
-
-fn ancestor_user_id(ancestors: &[UiAncestorInfo]) -> Option<String> {
-   for a in ancestors {
-      for cand in [a.id_name.as_deref(), a.automation_id.as_deref()]
-         .into_iter()
-         .flatten()
-      {
-         if let Some(uid) = id_from_str(cand) {
-            return Some(uid);
-         }
-      }
-      if let Some(num) = a.id_number {
-         let s = num.to_string();
-         if is_valid_snowflake(&s) {
-            return Some(s);
-         }
-      }
-   }
-   None
-}
-
-pub fn extract_user_id_from_node(node: &UiNodeSnapshot) -> Option<String> {
-   for cand in [node.id_name.as_deref(), node.automation_id.as_deref()]
-      .into_iter()
-      .flatten()
-   {
-      if let Some(uid) = id_from_str(cand) {
-         return Some(uid);
-      }
-   }
-   ancestor_user_id(&node.ancestors)
 }

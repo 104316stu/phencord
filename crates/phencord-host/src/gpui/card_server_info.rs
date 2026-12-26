@@ -13,7 +13,6 @@ use super::{
 use crate::plugins::permissions_rpc_dev::{
    ServerInfoExtra,
    ServerInfoSummary,
-   refresh_server_info_if_stale,
    server_info_picker_snapshot,
 };
 
@@ -40,37 +39,32 @@ fn render_selected_details(
    s: &ServerInfoSummary,
    extra: Option<&ServerInfoExtra>,
 ) -> RawDiv {
-   card = b.push_div(card, b.body_text(&format!("{} ({})", s.name, s.id)));
-
-   let owner_line = match (
+   let owner = match (
       extra.and_then(|e| e.owner_name.as_deref()),
       s.owner_id.as_deref(),
    ) {
-      (Some(name), Some(id)) => format!("Owner: {name} ({id})"),
-      (None, Some(id)) => format!("Owner ID: {id}"),
-      _ => "Owner: Unknown".to_owned(),
+      (Some(name), Some(id)) => format!("{name} ({id})"),
+      (None, Some(id)) => id.to_owned(),
+      _ => "Unknown".to_owned(),
    };
-   card = b.push_div(card, b.muted_text(&owner_line));
-
-   let counts = format!(
-      "Members: {}  |  Channels: {}  |  Roles: {}  |  Boost Tier: {}",
-      s.member_count, s.channel_count, s.role_count, s.boost_tier
-   );
-   card = b.push_div(card, b.body_text(&counts));
-
-   let mut dates = Vec::new();
-   if let Some(created) = s.created_at_ms {
-      dates.push(format!("Created: {}", format_utc_date(created)));
-   }
-   if let Some(joined) = extra.and_then(|e| e.joined_at_ms) {
-      dates.push(format!("Joined: {}", format_utc_date(joined)));
-   }
-   if let Some(locale) = extra.and_then(|e| e.preferred_locale.as_deref()) {
-      dates.push(format!("Locale: {locale}"));
-   }
-   if !dates.is_empty() {
-      card = b.push_div(card, b.muted_text(&dates.join("  |  ")));
-   }
+   let facts = [
+      ("Server", Some(format!("{} ({})", s.name, s.id))),
+      ("Owner", Some(owner)),
+      ("Members", Some(s.member_count.to_string())),
+      ("Channels", Some(s.channel_count.to_string())),
+      ("Roles", Some(s.role_count.to_string())),
+      ("Boost Tier", Some(s.boost_tier.to_string())),
+      ("Created", s.created_at_ms.map(format_utc_date)),
+      (
+         "Joined",
+         extra.and_then(|e| e.joined_at_ms).map(format_utc_date),
+      ),
+      ("Locale", extra.and_then(|e| e.preferred_locale.clone())),
+   ];
+   let facts = facts
+      .into_iter()
+      .filter_map(|(label, value)| Some((label, value?)));
+   card = b.push_div(card, b.facts(facts));
 
    if s.icon_url.is_some() || s.banner_url.is_some() {
       let mut links = b.h_row(8.0, false, true);
@@ -105,19 +99,14 @@ fn render_selected_details(
 
 /// Renders the `Server Info` section with a clickable server picker over
 /// Discord's live store.
-pub(super) fn render_server_info_section(b: &Builder, mut root: RawDiv) -> RawDiv {
-   refresh_server_info_if_stale();
+pub(super) fn render_server_info_section(b: &Builder, root: RawDiv) -> RawDiv {
    let (guilds, selected_id, extras) = server_info_picker_snapshot();
 
-   root = b.push_div(root, b.divider());
-   let mut sec = b.v_stack(8.0);
-   sec = b.push_div(sec, b.section_heading("Server Info"));
-
-   let mut card = b.dark_card(8.0);
+   let mut card = b.dark_card(12.0);
    if guilds.is_empty() {
       card = b.push_div(
          card,
-         b.muted_text("No servers loaded from Discord's store yet. Click Refresh to query."),
+         b.note("No servers loaded from Discord's store yet. Click Refresh to query."),
       );
       let mut row = b.h_row(8.0, false, true);
       row = b.push_button(
@@ -131,8 +120,7 @@ pub(super) fn render_server_info_section(b: &Builder, mut root: RawDiv) -> RawDi
          ),
       );
       card = b.push_div(card, row);
-      sec = b.push_div(sec, card);
-      return b.push_div(root, sec);
+      return b.push_div(root, b.page_section("Server info", "", card));
    }
 
    let active_id = selected_id
@@ -174,6 +162,5 @@ pub(super) fn render_server_info_section(b: &Builder, mut root: RawDiv) -> RawDi
       card = render_selected_details(b, card, sel, extras.get(&sel.id));
    }
 
-   sec = b.push_div(sec, card);
-   b.push_div(root, sec)
+   b.push_div(root, b.page_section("Server info", "", card))
 }

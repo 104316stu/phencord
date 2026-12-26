@@ -1,0 +1,27 @@
+/**
+ * @name Catppuccin Mocha
+ * @author Catppuccin
+ * @description Soft pastel colors on a dark blue gray
+ * @version 1.0.0
+ */
+/* Colors from catppuccin.com, MIT License, Copyright (c) 2021 Catppuccin */
+:root {
+  --background-tertiary: #11111b;
+  --background-secondary: #1e1e2e;
+  --background-primary: #28283b;
+  --background-floating: #242438;
+  --background-modifier-hover: rgba(180, 190, 254, 0.08);
+  --background-modifier-selected: rgba(180, 190, 254, 0.15);
+  --ui-border-color: rgba(180, 190, 254, 0.12);
+
+  --text-1: #f1f4fd;
+  --text-2: #cdd6f4;
+  --text-3: #a6adc8;
+  --text-4: #6c7086;
+  --interactive-normal: #bac2de;
+  --interactive-hover: #f1f4fd;
+
+  --accent: #cba6f7;
+  --text-link: #89b4fa;
+  --text-brand: #cba6f7;
+}

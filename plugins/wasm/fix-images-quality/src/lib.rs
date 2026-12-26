@@ -1,4 +1,4 @@
-//! WASM port of `FixImagesQuality` (`fixImagesQuality`).
+//! WASM `@0.3.0` port of `FixImagesQuality` (`fixImagesQuality`).
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
@@ -7,9 +7,12 @@ mod url;
 
 use phencord_sdk::{
    Cx,
+   CxV2,
    Plugin,
    PluginError,
    PluginManifest,
+   PluginManifestV2,
+   PluginV2,
    SettingValue,
    Settings,
    Verdict,
@@ -31,28 +34,35 @@ use url::{
 /// default.
 const FULL_RESOLUTION_PIXELS: u64 = 2000 * 1200;
 
+/// Client UI policy bit that makes the host keep the previews lossless
+/// (`1 << 30`). Without it Discord asks for compressed ones, whatever the
+/// message says.
+pub const POLICY_LOSSLESS_PREVIEWS: u32 = 1 << 30;
+
 /// Settings for `FixImagesQuality`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
 pub struct FixImagesQualitySettings {
    #[setting(
       key = "originalImagesInChat",
       label = "Original Images In Chat",
-      description = "Also load the original image in Chat. Original files are bigger, so chats use more traffic and memory",
+      description = "Load the originals of large images and GIFs too, which uses more data and memory",
       default = false,
       requires_restart = false
    )]
    pub original_images_in_chat: bool,
 }
 
-#[phencord_sdk::plugin(
+#[phencord_sdk::plugin_v2(
     id = "fixImagesQuality",
     name = "FixImagesQuality",
-    description = "Improves quality of images by loading them at their original resolution",
+    description = "Loads images up to about 2000 x 1200 pixels in full quality, and lossless previews of larger ones",
     authors = ["aerosstube"],
     tags = ["Media", "Appearance"],
     default_enabled = false,
     requires_restart = false,
     needs = [IncomingMessage],
+    needs_v2 = [ClientPolicy],
+    hooks = [IncomingMessage],
 )]
 #[derive(Debug, Default)]
 pub struct FixImagesQuality {
@@ -176,20 +186,33 @@ impl Plugin for FixImagesQuality {
       FixImagesQuality::manifest()
    }
 
-   fn enable(&mut self, cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
-      self.enabled = true;
+   fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+      Ok(())
+   }
+}
+
+impl PluginV2 for FixImagesQuality {
+   fn manifest_v2() -> PluginManifestV2 {
+      FixImagesQuality::manifest_v2()
+   }
+
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       self.original_in_chat = cx.settings().original_images_in_chat;
+      cx.policy()
+         .set_client_ui_policy(POLICY_LOSSLESS_PREVIEWS, None, None)?;
+      self.enabled = true;
       Ok(())
    }
 
-   fn disable(&mut self, _cx: &mut Cx<'_, Self::Settings>) {
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.enabled = false;
       self.original_in_chat = false;
+      let _ = cx.policy().set_client_ui_policy(0, None, None);
    }
 
-   fn on_setting_changed(
+   fn on_setting_changed_v2(
       &mut self,
-      cx: &mut Cx<'_, Self::Settings>,
+      cx: &mut CxV2<'_, Self::Settings>,
       _key: &str,
       _value: &SettingValue,
    ) {
@@ -200,9 +223,9 @@ impl Plugin for FixImagesQuality {
 
    // Only `proxy_url` is touched: `content`, attachment `url`, and `embed.url`
    // remain unchanged so links people open and copy stay as sent.
-   fn on_incoming_message(
+   fn on_incoming_message_v2(
       &mut self,
-      _cx: &mut Cx<'_, Self::Settings>,
+      _cx: &mut CxV2<'_, Self::Settings>,
       payload_json: &str,
    ) -> Verdict {
       if !self.enabled || !payload_json.contains("proxy_url") {

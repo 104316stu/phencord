@@ -1,6 +1,10 @@
 use std::{
    fs,
-   path::Path,
+   io::ErrorKind,
+   path::{
+      Path,
+      PathBuf,
+   },
    process::Command,
 };
 
@@ -14,11 +18,15 @@ use phencord_common::{
    PhencordPaths,
 };
 use phencord_sigscan::{
+   Arch,
+   BinaryFormat,
    BinaryImage,
+   ScanReport,
    locate_all,
    patcher,
    prewarm_executable,
    prewarm_sig_cache,
+   read_sig_cache,
    resolve_scan_executable,
 };
 #[cfg(target_os = "windows")]
@@ -26,78 +34,114 @@ use phencord_updater::CURRENT_VERSION;
 use phencord_updater::{
    current_discord_arch,
    current_discord_platform,
-   download_and_install_phoenix,
+   download_and_install_phoenix_with_progress,
    fetch_phoenix_manifest,
 };
 
 use super::{
-   SigSummary,
+   InstalledBuild,
+   ScanSummary,
    launcher_name,
    loader_name,
    payload::resolve_bundled_binary,
-   target::validate_phoenix_target,
+   target::{
+      ValidatedPhoenixTarget,
+      find_all_phoenix_installs,
+      validate_phoenix_target,
+   },
    wasm_payload::sync_bundled_wasm_plugins,
 };
 
-pub fn scan_phoenix_binary(app_path: &Path) -> Result<SigSummary> {
-   let target = validate_phoenix_target(app_path)?;
+/// What the scanner finds in this Discord, from the cache when it has looked at
+/// it before.
+fn scan_report(target: &ValidatedPhoenixTarget) -> Result<ScanReport> {
    let scan_exe = resolve_scan_executable(&target.canon_exe);
    let bytes =
       fs::read(&scan_exe).with_context(|| format!("Failed to read {}", scan_exe.display()))?;
    let img = BinaryImage::from_bytes(&bytes)?;
-   let r = locate_all(&img);
-   if let Ok(paths) = PhencordPaths::resolve() {
-      prewarm_sig_cache(&paths, &img, &r);
+   let paths = PhencordPaths::resolve()?;
+   if let Some(known) = read_sig_cache(&paths.sig_cache_path(&img.sig_cache_key()), &img) {
+      return Ok(known);
    }
+   let report = locate_all(&img);
+   // An uninstall in the meantime has taken the folder away.
+   if paths.cache_dir.exists() {
+      prewarm_sig_cache(&paths, &img, &report);
+   }
+   Ok(report)
+}
 
-   let (ag_ok, ag_det) = match r.access_gate {
-      Ok(g) => (true, format!("{} evaluator(s)", g.evaluator_rvas.len())),
-      Err(e) => (false, e),
-   };
-   let (mt_ok, mt_det) = match r.mana_theme {
-      Ok(m) => {
-         (
-            m.semantic_get_mut_rva.is_some(),
-            format!(
-               "get_mut={:?}, {} refs",
-               m.semantic_get_mut_rva.map(|v| format!("{v:#x}")),
+/// Without these three Discord starts, but Phencord cannot show its pages. In
+/// Discord for Windows and Linux on ARM it never has any.
+pub(super) fn fits(report: &ScanReport) -> bool {
+   let has_pages = report.settings.is_ok() && report.gpui.is_ok();
+   let never_has = report.arch == Arch::Arm64 && report.format != BinaryFormat::MachO;
+   report.access_gate.is_ok() && (has_pages || never_has)
+}
+
+/// Looks whether this Phencord can work in this Discord. A new Discord moves
+/// things around, and Phencord finds them only when it was made for that build.
+pub fn scan_phoenix_binary(app_path: &Path) -> Result<ScanSummary> {
+   let target = validate_phoenix_target(app_path)?;
+   let r = scan_report(&target)?;
+   let fits = fits(&r);
+   let access = r
+      .access_gate
+      .map(|g| format!("{} evaluator(s)", g.evaluator_rvas.len()));
+   let settings = r
+      .settings
+      .map(|s| format!("{} refs", s.desktop_phoenix_rvas.len()));
+   let themes = r.mana_theme.and_then(|m| {
+      match m.semantic_get_mut_rva {
+         Some(rva) => {
+            Ok(format!(
+               "get_mut={rva:#x}, {} refs",
                m.mana_theme_ref_rvas.len()
-            ),
-         )
-      },
-      Err(e) => (false, e),
-   };
-   let (gw_ok, gw_det) = match r.gateway {
-      Ok(g) => {
-         (
-            true,
-            format!(
-               "{} adopt, {} dispatch",
-               g.socket_adopt_rvas.len(),
-               g.dispatch_observer_rvas.len()
-            ),
-         )
-      },
-      Err(e) => (false, e),
-   };
-   let (st_ok, st_det) = match r.settings {
-      Ok(s) => (true, format!("{} refs", s.desktop_phoenix_rvas.len())),
-      Err(e) => (false, e),
-   };
+            ))
+         },
+         None => Err("get_mut not found".to_owned()),
+      }
+   });
+   let gateway = r.gateway.map(|g| {
+      format!(
+         "{} adopt, {} dispatch",
+         g.socket_adopt_rvas.len(),
+         g.dispatch_observer_rvas.len()
+      )
+   });
 
-   Ok(SigSummary {
-      format:             format!("{:?}", r.format),
-      arch:               format!("{:?}", r.arch),
-      function_count:     r.function_count,
-      access_gate_ok:     ag_ok,
-      access_gate_detail: ag_det,
-      mana_theme_ok:      mt_ok,
-      mana_theme_detail:  mt_det,
-      gateway_ok:         gw_ok,
-      gateway_detail:     gw_det,
-      settings_ok:        st_ok,
-      settings_detail:    st_det,
+   let pages = r.gpui.map(|_| "all".to_owned());
+
+   let mut detail = format!(
+      "program:  {:?} / {:?}, {} functions",
+      r.format, r.arch, r.function_count
+   );
+   for (name, part) in [
+      ("access:  ", access),
+      ("settings:", settings),
+      ("pages:   ", pages),
+      ("themes:  ", themes),
+      ("gateway: ", gateway),
+   ] {
+      let (word, text) = match &part {
+         Ok(text) => ("found", text),
+         Err(text) => ("missing", text),
+      };
+      detail.push_str(&format!("\n{name} {word}, {text}"));
+   }
+   Ok(ScanSummary {
+      fits,
+      starts: patcher::is_startable(&target.canon_exe),
+      detail,
    })
+}
+
+/// Every Discord Phoenix the installer knows.
+pub fn every_discord() -> Vec<ValidatedPhoenixTarget> {
+   find_all_phoenix_installs(None)
+      .iter()
+      .filter_map(|install| validate_phoenix_target(Path::new(&install.path)).ok())
+      .collect()
 }
 
 fn ensure_starter_home() -> Result<PhencordPaths> {
@@ -159,111 +203,101 @@ pub fn install_phencord(phoenix_app: &Path, repair: bool) -> Result<String> {
 }
 
 pub(super) fn cleanup_managed_dirs(paths: &PhencordPaths) -> Result<()> {
-   phencord_updater::remove_builtin_plugins(paths)?;
-   let _ = fs::remove_dir_all(&paths.shadow_dir);
-   let _ = fs::remove_dir_all(&paths.cache_dir);
-   Ok(())
+   let remove = |dir: &Path| {
+      match fs::remove_dir_all(dir) {
+         Err(e) if e.kind() != ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("failed to remove {}", dir.display()))
+         },
+         _ => Ok(()),
+      }
+   };
+   // What is in the way of one does not keep the others.
+   let plugins = phencord_updater::remove_builtin_plugins(paths).map(drop);
+   let shadow = remove(&paths.shadow_dir);
+   let cache = remove(&paths.cache_dir);
+   plugins.and(shadow).and(cache)
+}
+
+/// Discord comes first. When Phencord cannot be taken out of it, it needs its
+/// files. They are the same for all Discords, so they stay as long as another
+/// one has Phencord. Files that stay afterwards do no harm, so they are only
+/// told.
+pub(super) fn uninstall_with(
+   unpatch: impl FnOnce() -> Result<String>,
+   is_last: impl FnOnce() -> bool,
+   clean_up: impl FnOnce() -> Result<()>,
+) -> Result<String> {
+   let mut msg = unpatch()?;
+   if !is_last() {
+      return Ok(msg);
+   }
+   if let Err(e) = clean_up() {
+      msg.push_str(&format!(" (some files of Phencord are still there: {e:#})"));
+   }
+   Ok(msg)
 }
 
 pub fn uninstall_phencord(phoenix_app: &Path) -> Result<String> {
    let target = validate_phoenix_target(phoenix_app)?;
-   if let Ok(paths) = PhencordPaths::resolve() {
-      cleanup_managed_dirs(&paths)?;
-   }
    #[cfg(target_os = "macos")]
-   {
-      patcher::unpatch_install(&target.macos_bundle)
-   }
-   #[cfg(target_os = "windows")]
-   {
-      let msg = patcher::unpatch_install(&target.canon_app)?;
-      phencord_common::windows_shell::unregister_windows_installation();
-      Ok(msg)
-   }
-   #[cfg(all(unix, not(target_os = "macos")))]
-   {
-      patcher::unpatch_install(&target.canon_app)
-   }
+   let app = &target.macos_bundle;
+   #[cfg(not(target_os = "macos"))]
+   let app = &target.canon_app;
+   uninstall_with(
+      || patcher::unpatch_install(app),
+      || {
+         let installs = find_all_phoenix_installs(None);
+         installs.iter().all(|i| i.phencord == InstalledBuild::None)
+      },
+      || {
+         #[cfg(target_os = "windows")]
+         phencord_common::windows_shell::unregister_windows_installation();
+         cleanup_managed_dirs(&PhencordPaths::resolve()?)
+      },
+   )
 }
 
-pub fn launch_phencord(phoenix_app: &Path, safe_mode: bool) -> Result<String> {
-   let target = validate_phoenix_target(phoenix_app)?;
-
+pub fn launch_phencord(target: &ValidatedPhoenixTarget, safe_mode: bool) -> Result<()> {
    #[cfg(target_os = "macos")]
-   {
-      if !safe_mode {
-         let status = Command::new("/usr/bin/open")
-            .arg("--")
-            .arg(&target.macos_bundle)
-            .status()
-            .context("Failed to open application")?;
-         if !status.success() {
-            bail!("open exited with an error ({status})");
-         }
-         return Ok(format!("Opened {}", target.macos_bundle.display()));
+   if !safe_mode {
+      let status = Command::new("/usr/bin/open")
+         .arg("--")
+         .arg(&target.macos_bundle)
+         .status()
+         .context("Failed to open application")?;
+      if !status.success() {
+         bail!("open exited with an error ({status})");
       }
-      let child = Command::new(&target.canon_exe)
-         .env("PHENCORD_SAFE_MODE", "1")
-         .spawn()
-         .context("Failed to launch Discord Phoenix")?;
-      Ok(format!(
-         "Launched {} (pid={})",
-         target.canon_exe.display(),
-         child.id()
-      ))
+      return Ok(());
    }
-
    #[cfg(target_os = "windows")]
-   {
-      let launch_exe = phencord_common::windows_shell::strip_verbatim_prefix(&target.canon_exe);
-      if !patcher::is_patched(&launch_exe) {
-         if let Some(launcher) = resolve_bundled_binary("phencord.exe") {
-            let mut cmd = Command::new(&launcher);
-            cmd.arg("run").arg("--app").arg(&launch_exe);
-            if safe_mode {
-               cmd.arg("--safe");
-            }
-            let child = cmd.spawn().context("Failed to launch phencord.exe")?;
-            return Ok(format!(
-               "Launched {} for {} (pid={})",
-               launcher.display(),
-               launch_exe.display(),
-               child.id()
-            ));
-         }
-      }
-      let child = Command::new(&launch_exe)
-         .env("PHENCORD_SAFE_MODE", if safe_mode { "1" } else { "0" })
-         .spawn()
-         .context("Failed to launch Discord Phoenix")?;
-      Ok(format!(
-         "Launched {} (pid={})",
-         launch_exe.display(),
-         child.id()
-      ))
-   }
-
-   #[cfg(all(unix, not(target_os = "macos")))]
-   {
-      let child = Command::new(&target.canon_exe)
-         .env("PHENCORD_SAFE_MODE", if safe_mode { "1" } else { "0" })
-         .spawn()
-         .context("Failed to launch Discord Phoenix")?;
-      Ok(format!(
-         "Launched {} (pid={})",
-         target.canon_exe.display(),
-         child.id()
-      ))
-   }
+   let exe = phencord_common::windows_shell::strip_verbatim_prefix(&target.canon_exe);
+   #[cfg(not(target_os = "windows"))]
+   let exe = &target.canon_exe;
+   Command::new(exe)
+      .env("PHENCORD_SAFE_MODE", if safe_mode { "1" } else { "0" })
+      .spawn()
+      .context("Failed to launch Discord Phoenix")?;
+   Ok(())
 }
 
-pub fn download_official_phoenix() -> Result<(String, String)> {
+/// Downloads the newest Discord Phoenix and returns where it is now.
+/// `on_progress` gets its version, the bytes so far and all bytes. Discord can
+/// stay open for all of the download, `before_swap` has to close it.
+pub fn download_official_phoenix(
+   mut on_progress: impl FnMut(&str, u64, Option<u64>),
+   before_swap: impl FnOnce() -> Result<()>,
+) -> Result<PathBuf> {
    let paths = PhencordPaths::resolve()?;
    paths.ensure_dirs()?;
    let plat = current_discord_platform();
    let arch = current_discord_arch();
    let manifest = fetch_phoenix_manifest(plat, arch)?;
    let managed = paths.root.join("phoenix");
-   let target = download_and_install_phoenix(&manifest, &managed)?;
-   Ok((manifest.version, target.display().to_string()))
+   download_and_install_phoenix_with_progress(
+      &manifest,
+      &managed,
+      |done, total| on_progress(&manifest.version, done, total),
+      before_swap,
+   )
 }

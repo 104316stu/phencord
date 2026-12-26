@@ -484,14 +484,14 @@ fn live_attach_sret_into_matches_by_value_abi() {
 
    // SAFETY: Attaching temporary `sret` detour to a local `#[inline(never)]`
    // function with exact triple-OS `HighlightResultRaw` by-value C ABI.
-   let _hook = unsafe {
+   let _hook = crate::test_hooks::retry_busy(|| unsafe {
       phencord_hook::InlineHook::attach_sret_into(
          sample_by_value_dispatch as *const () as usize,
          detour_syntax_highlight_dispatch as *const () as usize,
          &ORIG_SYNTAX_HIGHLIGHT_DISPATCH,
       )
-      .expect("attach_sret_into")
-   };
+   })
+   .expect("attach_sret_into");
 
    // Disabled -> passes all 5 args through to `sample_by_value_dispatch`.
    let plain = sample_by_value_dispatch(

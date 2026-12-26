@@ -182,6 +182,7 @@ pub(crate) fn flush_deferred_policy_side_effects() {
    }
    crate::wasm_v2_io::flush_deferred_io_side_effects();
    super::v2_open_profile::flush_pending();
+   super::v2_stream_preview::flush_pending();
    super::v2_policy_wave3::flush_deferred_oneko_side_effects();
    super::expressions_bridge::flush_deferred_ops();
    super::v2_wave4_bridge::flush_deferred_chat_ops();
@@ -222,22 +223,17 @@ pub(super) fn publish_panel_snapshot(
    {
       return res;
    }
-   super::mention_avatars_bridge::sync_panel_snapshot(plugin_id, panel_id, snapshot_json)?;
+   if let Some(res) =
+      super::v2_stream_preview::maybe_handle_publish(plugin_id, panel_id, snapshot_json)
+   {
+      return res;
+   }
    v2_policy_state::publish_panel_snapshot(plugin_id, panel_id, snapshot_json)
 }
 
 pub(super) fn clear_panel_snapshot(plugin_id: &str, panel_id: &str) -> Result<(), HostError> {
-   super::mention_avatars_bridge::clear_panel_snapshot(plugin_id, panel_id);
    v2_policy_state::clear_panel_snapshot(plugin_id, panel_id);
    Ok(())
-}
-
-pub(super) fn clear_mention_avatars_panel(plugin_id: &str, panel_id: &str) {
-   super::mention_avatars_bridge::clear_panel_snapshot(plugin_id, panel_id);
-}
-
-pub(super) fn clear_mention_avatars_owner(plugin_id: &str) {
-   super::mention_avatars_bridge::clear_for_owner(plugin_id);
 }
 
 pub(crate) fn set_typing_suppression(
@@ -556,9 +552,9 @@ pub(crate) fn revoke_plugin_v2_resources(plugin_id: &str) {
    v2_timers::cancel_all_for_plugin(plugin_id);
    super::v2_backend_wave3::clear_plugin_keybinds(plugin_id);
    super::expressions_bridge::revoke_plugin(plugin_id);
-   super::mention_avatars_bridge::clear_for_owner(plugin_id);
    super::v2_wave4_bridge::revoke_plugin(plugin_id);
    super::v2_open_profile::revoke_plugin(plugin_id);
+   super::v2_stream_preview::revoke_plugin(plugin_id);
    super::v2_policy_wave3::revoke_plugin(plugin_id);
    crate::wasm_v2_io::revoke_plugin(plugin_id);
    let effects = v2_policy_state::revoke_plugin(plugin_id);

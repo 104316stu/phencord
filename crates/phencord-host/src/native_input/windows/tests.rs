@@ -10,11 +10,19 @@ use std::sync::{
 };
 
 use super::*;
+use crate::native_input::{
+   keybinds::HeldActionKey,
+   win_keys::VK_SHIFT,
+};
 
 const PM_REMOVE: u32 = 0x0001;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_KEYLAST: u32 = 0x0109;
 pub(super) const WS_POPUP_VISIBLE: u32 = 0x9000_0000;
+const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+/// To the left of every screen and above it.
+const OFF_SCREEN: i32 = -32_000;
 const WH_GETMESSAGE: i32 = 3;
 const VK_F1: usize = 0x70;
 
@@ -38,6 +46,8 @@ unsafe extern "system" {
    ) -> *mut c_void;
    fn DestroyWindow(hwnd: *mut c_void) -> i32;
    fn DispatchMessageW(msg: *const Msg) -> isize;
+   fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
+   fn SetActiveWindow(hwnd: *mut c_void) -> *mut c_void;
    fn SetWindowsHookExW(id: i32, proc: HookProc, module: *mut c_void, thread: u32) -> *mut c_void;
    fn UnhookWindowsHookEx(hook: *mut c_void) -> i32;
 }
@@ -78,31 +88,47 @@ fn set_no_f1(enabled: bool) {
    crate::native_input::sync_no_f1();
 }
 
+/// Opens a top-level window on this thread.
+///
+/// The tests also run on a PC that somebody is using. Even a visible window
+/// stands outside of every screen, has no button in the taskbar, and does not
+/// take the focus.
+pub(super) fn open_unseen(style: u32) -> *mut c_void {
+   let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+   let null = ptr::null_mut();
+   // SAFETY: `STATIC` is a system class and `class` is NUL-terminated.
+   let hwnd = unsafe {
+      CreateWindowExW(
+         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+         class.as_ptr(),
+         ptr::null(),
+         style,
+         OFF_SCREEN,
+         OFF_SCREEN,
+         1,
+         1,
+         null,
+         null,
+         null,
+         null,
+      )
+   };
+   assert!(!hwnd.is_null(), "{}", std::io::Error::last_os_error());
+   // SAFETY: `hwnd` is the live window created above.
+   let screen = unsafe { MonitorFromWindow(hwnd, 0) };
+   assert!(screen.is_null(), "a window of a test is on a screen");
+   hwnd
+}
+
 /// Stands in for Discord's window; the test thread is its UI thread.
 pub(super) struct AppWindow(pub(super) *mut c_void);
 
 impl AppWindow {
    pub(super) fn open() -> Self {
-      let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-      let null = ptr::null_mut();
-      // SAFETY: `STATIC` is a system class and `class` is NUL-terminated.
-      let hwnd = unsafe {
-         CreateWindowExW(
-            0,
-            class.as_ptr(),
-            ptr::null(),
-            WS_POPUP_VISIBLE,
-            0,
-            0,
-            1,
-            1,
-            null,
-            null,
-            null,
-            null,
-         )
-      };
-      assert!(!hwnd.is_null(), "{}", std::io::Error::last_os_error());
+      let hwnd = open_unseen(WS_POPUP_VISIBLE);
+      // SAFETY: `hwnd` is a live window of this thread. It becomes the active
+      // one of the thread only, not of the desktop.
+      let _ = unsafe { SetActiveWindow(hwnd) };
       ensure_attached_on_ui_thread();
       assert_eq!(attached(), hwnd);
       Self(hwnd)
@@ -181,6 +207,52 @@ fn no_f1_toggled_by_the_config_watcher_reaches_the_ui_thread() {
 
    std::thread::spawn(|| set_no_f1(false)).join().unwrap();
    assert_eq!(app.press(WM_KEYDOWN, VK_F1), [(WM_KEYDOWN, VK_F1)]);
+}
+
+/// Whether this thread takes Ctrl and Shift for held.
+fn held() -> [bool; 2] {
+   [VK_CONTROL, VK_SHIFT].map(|key| {
+      // SAFETY: Only asks for the state of a key.
+      unsafe { GetKeyState(key as i32) < 0 }
+   })
+}
+
+#[test]
+fn the_upload_shortcut_holds_its_modifiers_for_one_key() {
+   let _env = TestEnv::acquire();
+   let _app = AppWindow::open();
+   assert!(upload_shortcut::press());
+   let mut msg = Msg::zeroed();
+   let mut keys = Vec::new();
+   // SAFETY: Pumps this thread's own queue into `msg`, which outlives every
+   // call.
+   unsafe {
+      while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+         if (WM_KEYDOWN..=WM_KEYLAST).contains(&msg.message) {
+            keys.push((msg.message, msg.wparam, held()));
+         }
+         let _ = DispatchMessageW(&msg);
+      }
+   }
+   assert_eq!(keys, [(WM_KEYDOWN, upload_shortcut::VK_U, [true, true])]);
+   assert_eq!(held(), [false, false]);
+   for key in [HeldActionKey::Ctrl, HeldActionKey::Shift] {
+      assert!(!keybinds::is_action_key_held(key), "{key:?}");
+   }
+}
+
+#[test]
+fn the_upload_shortcut_is_let_go_with_its_window() {
+   let _env = TestEnv::acquire();
+   let app = AppWindow::open();
+   assert!(upload_shortcut::press());
+   drop(app);
+   assert_eq!(held(), [false, false], "closed");
+
+   let _app = AppWindow::open();
+   assert!(upload_shortcut::press());
+   let _next = AppWindow::open();
+   assert_eq!(held(), [false, false], "another one took its place");
 }
 
 #[test]
@@ -366,4 +438,37 @@ fn ui_tap_trailing_timer_follows_the_subclass_to_a_new_window() {
    drop(second);
    drop(first);
    pump();
+}
+
+#[test]
+fn mouse_down_outside_blurs_focused_input_on_windows() {
+   use crate::native_input::{
+      InputField,
+      blur,
+      focus,
+      is_focused,
+   };
+
+   let _env = TestEnv::acquire();
+   blur();
+   let app = AppWindow::open();
+   for msg in [
+      WM_LBUTTONDOWN,
+      WM_RBUTTONDOWN,
+      WM_NCLBUTTONDOWN,
+      WM_NCRBUTTONDOWN,
+   ] {
+      focus(InputField::PluginSearch, "");
+      assert!(is_focused(InputField::PluginSearch));
+      // SAFETY: Posts a mouse-down message to this thread's own test window.
+      unsafe {
+         assert_ne!(PostMessageW(app.0, msg, 0, 0), 0);
+      }
+      pump();
+      assert!(
+         !is_focused(InputField::PluginSearch),
+         "message {msg:#x} must blur a focused input when nothing refocused it"
+      );
+   }
+   blur();
 }

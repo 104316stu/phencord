@@ -153,9 +153,7 @@ pub(crate) struct MessagePayload {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct OutgoingCmdPayload {
    #[serde(default)]
-   pub(crate) content:    Option<String>,
-   #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub(crate) channel_id: Option<String>,
+   pub(crate) content: Option<String>,
 }
 
 struct BoundedSeqVisitor<T, const CAP: usize> {

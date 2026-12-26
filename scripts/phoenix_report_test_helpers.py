@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import phoenix_report_fields as prf
+
 
 def patch(rva: int = 100) -> dict[str, Any]:
     return {"rva": rva, "orig_bytes": [1, 2, 3, 4], "patch_bytes": [5, 6, 7, 8]}
@@ -17,13 +19,18 @@ def fill(fields: tuple[str, ...], start: int = 100) -> dict[str, int]:
     return {name: start + idx for idx, name in enumerate(fields)}
 
 
-def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int = 52) -> dict[str, Any]:
+def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int = 53) -> dict[str, Any]:
     gpui: dict[str, Any] = fill(cpr.GPUI_REQUIRED_INTS, 1000)
     gpui["style"] = {"bytes": 648, "display": 631, "flex_direction": 632, "align_self": 634}
     ui_tap = fill(cpr.UI_TAP_FIELDS, 2000)
+    ui_tap["mouse_move_vec_off"] = 2014
+    ui_tap["mouse_exit_vec_off"] = 2015
     ui_tap["style_alloc_size"] = 640
     ui_tap["hover_style_off"] = 1176
+    ui_tap["keep_boxes_patch"] = patch(2050)
     gpui["ui_tap"] = ui_tap
+    gpui["img_file_kind"] = 1
+    gpui["img_object_fit"] = {"handle_off": 134, "fill": 3, "contain": 0, "cover": 1}
     rstyle = fill(cpr.THEME_P2_RESOLVED_STYLE_FIELDS, 16)
     rstyle["size_bytes"] = 632
     node = fill(cpr.THEME_P2_NODE_FIELDS, 3000)
@@ -33,10 +40,12 @@ def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int =
         "fonts": fill(cpr.THEME_P2_FONT_FIELDS, 3200),
         "node": node,
     }
+    gpui["window_background"] = fill(cpr.WINDOW_BACKGROUND_V53_FIELDS["pe", "x64"], 3300)
     settings: dict[str, Any] = fill(cpr.SETTINGS_REQUIRED_INTS, 4000)
     settings.update(
         visibility_guards=[], is_page_visible_rva=4100, push_rva=None,
         entry_grow_one_rva=4200, sidebar_entries_rva=4300,
+        host_state_drop_rva=4350,
         overlay_vec_push_rva=None, overlay_grow_one_rva=4400,
         icons={"names": ["Settings"]},
     )
@@ -47,10 +56,10 @@ def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int =
     ph["shell_execute_slot_rvas"] = [6000] if fmt == "pe" else []
     ph["taskbar_overlay_patch"] = patch(6100) if (fmt == "pe" and arch == "x64") else None
     ph["tray_unread_patch"] = patch(6200) if (fmt == "pe" and arch == "x64") else None
-    ph["presence_loop"] = fill(cpr.PH_PRESENCE_LOOP_FIELDS, 5200)
+    ph["presence_loop"] = fill(cpr.PH_PRESENCE_LOOP_FIELDS + prf.PH_PRESENCE_LOOP_V54_FIELDS, 5200)
     ph["client"] = fill(cpr.PH_CLIENT_FIELDS, 5300)
     ph["telemetry"] = {k: site(5400 + i) for i, k in enumerate(cpr.PH_TELEMETRY_SITES)}
-    comp: dict[str, Any] = fill(cpr.PH_COMPOSER_FIELDS, 5500)
+    comp: dict[str, Any] = fill(cpr.PH_COMPOSER_FIELDS + prf.PH_COMPOSER_V54_FIELDS, 5500)
     for k in cpr.PH_COMPOSER_SITES:
         comp[k] = site(5600)
     ph["composer"] = comp
@@ -66,7 +75,8 @@ def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int =
         + cpr.PH_WAVE4E_REQUIRED_FIELDS
         + cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS
         + cpr.PH_SCHEMA_V50_REQUIRED_FIELDS
-        + cpr.PH_CHANNEL_LIST_V52_REQUIRED_FIELDS,
+        + cpr.PH_CHANNEL_LIST_V52_REQUIRED_FIELDS
+        + prf.PH_SCHEMA_V54_WAVE3_REQUIRED_FIELDS,
         5900,
     )
     w3["blocked_row_builder_rvas"] = [5950, 5951]
@@ -82,6 +92,7 @@ def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int =
     actions["rest"] = rest
     actions["store"] = fill(cpr.ACTIONS_STORE_FIELDS, 7200)
     actions["ops"] = fill(cpr.ACTIONS_OPS_FIELDS, 7300)
+    actions["ops"]["mark_guilds_read_fn_rva"] = None
     menus = fill(cpr.MENU_FIELDS, 8000)
     menus.update(menu_item_stride=544, msg_target_msg_off=128, hosted_item_stride=232)
     return {

@@ -53,12 +53,12 @@ Allowed types:
 - `chore` - routine maintenance
 - `revert` - reverting a previous commit
 
-Suggested scopes: `sigscan`, `loader`, `hook`, `installer`, `launcher`, `updater`, `themes`, `backdrop`, `host`, `wasm-host`, `sdk`, `common`, `plugins`, `ci`, `docs`.
+Suggested scopes: `sigscan`, `loader`, `hook`, `installer`, `launcher`, `updater`, `themes`, `backdrop`, `host`, `wasm-host`, `sdk`, `common`, `plugins`, `site`, `ci`, `docs`.
 
 Examples:
 - `feat(sigscan): add reversible PE32+ import table patcher for Windows`
 - `fix(installer): prevent double mutation during rapid clicks`
-- `build(deps): update tao and wry to resolve advisories`
+- `build(deps): update wasmtime to resolve advisories`
 - `docs: add macOS Gatekeeper quick install note`
 
 ## Pull Request Standard
@@ -92,4 +92,12 @@ cargo +nightly fmt --all -- --check
 cargo test --workspace
 cargo test -p phencord-sigscan --features all-targets
 cargo clippy --workspace --all-targets -- -D warnings
+```
+
+For the website and the lists of plugins no Rust is needed:
+
+```sh
+python3 -m unittest discover -s scripts -p 'test_*.py'
+python3 scripts/build_site.py --out /tmp/phencord-www
+python3 -m http.server --directory /tmp/phencord-www # then open http://localhost:8000/
 ```

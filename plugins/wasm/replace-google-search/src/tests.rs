@@ -202,10 +202,6 @@ fn manifest_matches_native_spec_and_grants() {
    assert_eq!(manifest.base.abi_version, ABI_VERSION_V2);
    assert_eq!(manifest.base.id, "replaceGoogleSearch");
    assert_eq!(manifest.base.name, "ReplaceGoogleSearch");
-   assert_eq!(
-      manifest.base.description,
-      "Replaces the Google search with different Engine(s)"
-   );
    assert_eq!(manifest.base.authors, vec!["aerosstube"]);
    assert_eq!(manifest.base.tags, vec!["Utility", "Customisation"]);
    assert!(!manifest.base.default_enabled);

@@ -38,6 +38,8 @@ use phencord_sdk::{
 };
 
 pub const MAX_TOAST_BYTES: usize = 256;
+/// What surely fits into the two lines that Discord shows of a toast.
+const TOAST_CHARS: usize = 60;
 const MAX_CONCURRENT_REVOKES: usize = 3;
 const MAX_PENDING_OPS: usize = 16;
 
@@ -60,7 +62,7 @@ struct RevokeBatchState {
 #[phencord_sdk::plugin_v2(
     id = "friendInvites",
     name = "FriendInvites",
-    description = "Create and manage friend invite links via slash commands (/create friend invite, /view friend invites, /revoke friend invites).",
+    description = "Makes, lists and cancels friend invite links. Type /friendinvite create, view or revoke in the message box.",
     authors = ["aerosstube"],
     tags = ["Friends", "Commands"],
     default_enabled = false,
@@ -168,28 +170,25 @@ impl FriendInvites {
       }
    }
 
+   /// The codes of all invites, with how often each was used while there is
+   /// room for that.
    fn format_list_summary(invites: &[FriendInvite]) -> String {
-      let mut out = format!("Active invites ({}): ", invites.len());
-      let mut first = true;
-      for inv in invites {
-         let Some(code) = inv.code.as_deref() else {
-            continue;
-         };
-         let link = format!("https://discord.gg/{code}");
-         let entry = match (inv.uses, inv.max_uses) {
-            (Some(uses), Some(max)) if max > 0 => format!("{link} ({uses}/{max})"),
-            _ => link,
-         };
-         let sep = if first { "" } else { ", " };
-         if out.len() + sep.len() + entry.len() > MAX_TOAST_BYTES.saturating_sub(3) {
-            out.push_str("...");
-            break;
-         }
-         out.push_str(sep);
-         out.push_str(&entry);
-         first = false;
-      }
-      clamp_utf8(&out, MAX_TOAST_BYTES)
+      let codes = invites.iter().filter_map(|invite| invite.code.clone());
+      let codes = codes.collect::<Vec<_>>().join(", ");
+      let used = invites.iter().filter_map(|invite| {
+         let code = invite.code.as_deref()?;
+         Some(match (invite.uses, invite.max_uses) {
+            (Some(uses), Some(max)) if max > 0 => format!("{code} ({uses}/{max})"),
+            _ => code.to_owned(),
+         })
+      });
+      let used = used.collect::<Vec<_>>().join(", ");
+      let texts = [
+         format!("Friend invites: {used}"),
+         format!("Friend invites: {codes}"),
+      ];
+      let short = texts.into_iter().find(|text| text.len() <= TOAST_CHARS);
+      clamp_utf8(&short.unwrap_or(codes), MAX_TOAST_BYTES)
    }
 
    fn handle_create_resp(

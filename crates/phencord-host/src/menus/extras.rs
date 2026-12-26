@@ -8,8 +8,9 @@
    all(target_os = "windows", target_arch = "x86_64"),
    all(target_os = "macos", target_arch = "aarch64")
 ))]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{
-   AtomicUsize,
+   AtomicU64,
    Ordering,
 };
 
@@ -24,7 +25,10 @@ use phencord_hook::InlineHook;
    all(target_os = "macos", target_arch = "aarch64")
 ))]
 use super::MenuAddrs;
-use super::registry;
+use super::{
+   registry,
+   search_number::search_number,
+};
 use crate::plugins::api::menus::{
    SearchQueryPolicy,
    SearchSortMode,
@@ -35,6 +39,9 @@ pub(super) const SEARCH_OFFSET_OFF: usize = 0x140;
 pub(super) const SEARCH_MENTION_EVERYONE_OFF: usize = 0x145;
 pub(super) const SEARCH_SORT_OFF: usize = 0x146;
 pub(super) const SEARCH_INCLUDE_NSFW_OFF: usize = 0x147;
+
+/// The search whose order the person has picked, see [`is_picked`].
+static PICKED: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(any(
    all(target_os = "windows", target_arch = "x86_64"),
@@ -211,6 +218,15 @@ fn decode_opt_bool(tag: u8) -> Option<bool> {
    }
 }
 
+/// Whether the person has picked the order of this search. Discord starts each
+/// one with the newest messages, so any other order was picked, and from then
+/// on the newest ones may be too, until another search begins.
+fn is_picked(search: u64, sort: u8) -> bool {
+   let picked = sort != 0 || PICKED.load(Ordering::Relaxed) == search;
+   PICKED.store(if picked { search } else { 0 }, Ordering::Relaxed);
+   picked
+}
+
 /// Applies `policy` onto a live `SearchQuery` buffer, records a snapshot, and
 /// returns the saved `(orig_sort, orig_include_nsfw)` bytes so the caller can
 /// restore them after serialization.
@@ -244,6 +260,7 @@ pub(super) unsafe fn apply_search_query_policy(
          SearchSortMode::Oldest => Some(1u8),
          SearchSortMode::Relevant => Some(2u8),
       };
+      let target_sort = target_sort.filter(|_| !is_picked(search_number(query), orig_sort));
       if let Some(s) = target_sort {
          eff_sort = s;
          *query.add(SEARCH_SORT_OFF) = s;

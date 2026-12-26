@@ -30,7 +30,7 @@ const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 #[phencord_sdk::plugin_v2(
     id = "imageLink",
     name = "ImageLink",
-    description = "Never hide image links in messages, even if it's the only content",
+    description = "Keeps the address visible when a message holds nothing but a picture link",
     authors = ["aerosstube"],
     tags = ["Media", "Appearance"],
     default_enabled = false,

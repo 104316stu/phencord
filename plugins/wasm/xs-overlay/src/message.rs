@@ -86,6 +86,20 @@ pub(crate) struct IncomingAuthorPayload {
 }
 
 #[derive(Debug, Default, Deserialize)]
+pub(crate) struct MentionedMemberPayload {
+   pub nick: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MentionPayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub id:          Option<String>,
+   pub username:    Option<String>,
+   pub global_name: Option<String>,
+   pub member:      Option<MentionedMemberPayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct IncomingAttachmentPayload {
    #[serde(default)]
    pub filename:     Option<String>,
@@ -107,6 +121,8 @@ pub(crate) struct IncomingMessagePayload {
    pub author:            Option<IncomingAuthorPayload>,
    #[serde(default, deserialize_with = "deserialize_null_default")]
    pub is_self:           bool,
+   #[serde(default, deserialize_with = "deserialize_null_default")]
+   pub mentions:          Vec<MentionPayload>,
    #[serde(
       rename = "recipients",
       default,
@@ -129,6 +145,23 @@ pub(crate) struct IncomingMessagePayload {
    pub stickers_len:      usize,
    #[serde(rename = "embeds", default, deserialize_with = "deserialize_array_len")]
    pub embeds_len:        usize,
+}
+
+impl IncomingMessagePayload {
+   /// The name of somebody the message mentions, the way Discord shows it.
+   pub(crate) fn name_of(&self, user_id: &str) -> Option<&str> {
+      let mut mentions = self.mentions.iter();
+      let user = mentions.find(|user| user.id.as_deref() == Some(user_id))?;
+      let nick = user
+         .member
+         .as_ref()
+         .and_then(|member| member.nick.as_deref());
+      let names = [nick, user.global_name.as_deref(), user.username.as_deref()];
+      names
+         .into_iter()
+         .flatten()
+         .find(|name| !name.trim().is_empty())
+   }
 }
 
 pub(crate) fn snowflake_timestamp_ms(id: &str) -> Option<u64> {

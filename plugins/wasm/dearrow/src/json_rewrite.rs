@@ -31,13 +31,23 @@ const MAX_JSON_DEPTH: usize = 64;
 /// message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundEmbed {
+   /// Its place among all embeds of the message.
+   pub index:          usize,
    pub video_id:       String,
    pub original_title: Option<String>,
 }
 
-/// Scans `embeds` in an incoming Discord message JSON without allocating a DOM
-/// tree.
-pub fn scan_youtube_embeds(payload_json: &str) -> Vec<FoundEmbed> {
+/// What an incoming message says about videos.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoundMessage {
+   pub id:      Option<String>,
+   pub content: Option<String>,
+   /// `None` when `"embeds"` was absent or not an array.
+   pub embeds:  Option<Vec<FoundEmbed>>,
+}
+
+/// Scans an incoming Discord message JSON without allocating a DOM tree.
+pub fn scan_message(payload_json: &str) -> FoundMessage {
    struct EmbedVisitor;
    impl<'de> Visitor<'de> for EmbedVisitor {
       type Value = Option<FoundEmbed>;
@@ -88,6 +98,7 @@ pub fn scan_youtube_embeds(payload_json: &str) -> Vec<FoundEmbed> {
             return Ok(None);
          };
          Ok(Some(FoundEmbed {
+            index:          0,
             video_id:       vid,
             original_title: title,
          }))
@@ -99,57 +110,60 @@ pub fn scan_youtube_embeds(payload_json: &str) -> Vec<FoundEmbed> {
          d.deserialize_any(EmbedVisitor).map(Self)
       }
    }
-   struct EmbedsList(Vec<FoundEmbed>);
+   struct EmbedsList(Option<Vec<FoundEmbed>>);
    impl<'de> serde::Deserialize<'de> for EmbedsList {
       fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
          struct V;
          impl<'de> Visitor<'de> for V {
-            type Value = Vec<FoundEmbed>;
+            type Value = Option<Vec<FoundEmbed>>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                f.write_str("a Discord embeds array or any ignored value")
             }
             fn visit_none<E>(self) -> Result<Self::Value, E> {
-               Ok(Vec::new())
+               Ok(None)
             }
             fn visit_unit<E>(self) -> Result<Self::Value, E> {
-               Ok(Vec::new())
+               Ok(None)
             }
             fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
                d.deserialize_any(self)
             }
             fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-               Ok(Vec::new())
+               Ok(None)
             }
             fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-               Ok(Vec::new())
+               Ok(None)
             }
             fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-               Ok(Vec::new())
+               Ok(None)
             }
             fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-               Ok(Vec::new())
+               Ok(None)
             }
             fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-               Ok(Vec::new())
+               Ok(None)
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-               Ok(Vec::new())
+               Ok(None)
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                let mut out = Vec::new();
                let mut seen = 0usize;
                while let Some(elem) = seq.next_element::<Option<EmbedWrap>>()? {
-                  seen += 1;
                   if let Some(EmbedWrap(Some(found))) = elem {
-                     out.push(found);
+                     out.push(FoundEmbed {
+                        index: seen,
+                        ..found
+                     });
                   }
+                  seen += 1;
                   if seen >= MAX_EMBEDS_SCAN {
                      while seq.next_element::<IgnoredAny>()?.is_some() {}
                      break;
                   }
                }
-               Ok(out)
+               Ok(Some(out))
             }
          }
          d.deserialize_any(V).map(Self)
@@ -157,18 +171,20 @@ pub fn scan_youtube_embeds(payload_json: &str) -> Vec<FoundEmbed> {
    }
    struct RootVisitor;
    impl<'de> Visitor<'de> for RootVisitor {
-      type Value = Vec<FoundEmbed>;
+      type Value = FoundMessage;
       fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
          f.write_str("a Discord message object")
       }
       fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-         let mut found = Vec::new();
+         let mut found = FoundMessage::default();
          while let Some(k) = map.next_key::<&str>()? {
-            if k == "embeds" {
-               let EmbedsList(list) = map.next_value::<EmbedsList>()?;
-               found = list;
-            } else {
-               let _ = map.next_value::<IgnoredAny>()?;
+            match k {
+               "id" => found.id = map.next_value::<LenientOptStr>()?.0,
+               "content" => found.content = map.next_value::<LenientOptStr>()?.0,
+               "embeds" => found.embeds = map.next_value::<EmbedsList>()?.0,
+               _ => {
+                  let _ = map.next_value::<IgnoredAny>()?;
+               },
             }
          }
          Ok(found)
@@ -281,9 +297,9 @@ fn collect_object_fields(b: &[u8], obj_start: usize) -> Option<(usize, Vec<JsonF
    }
 }
 
-/// Losslessly rewrites `"title"` and `"thumbnail.url"` inside matching YouTube
-/// embeds. Preserves every other JSON field byte-for-byte with zero
-/// `serde_json::Value` DOM.
+/// Losslessly rewrites `"title"` and the addresses in `"thumbnail"` inside
+/// matching YouTube embeds. Preserves every other JSON field byte-for-byte with
+/// zero `serde_json::Value` DOM.
 pub fn rewrite_youtube_embeds(
    payload_json: &str,
    entries: &HashMap<&str, &DearrowEntry>,
@@ -326,7 +342,11 @@ pub fn rewrite_youtube_embeds(
             if let Some(ref new_thumb) = entry.thumbnail_url {
                if let Some(&(_, ths, _)) = fields.iter().find(|(k, ..)| k == "thumbnail") {
                   if let Some((_, th_fields)) = collect_object_fields(b, ths) {
-                     if let Some(&(_, us, ue)) = th_fields.iter().find(|(k, ..)| k == "url") {
+                     // Discord draws `proxy_url`.
+                     let addresses = th_fields
+                        .iter()
+                        .filter(|(k, ..)| k == "url" || k == "proxy_url");
+                     for &(_, us, ue) in addresses {
                         if let Ok(encoded) = serde_json::to_string(new_thumb) {
                            patches.push((us, ue, encoded));
                         }

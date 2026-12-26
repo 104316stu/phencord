@@ -68,7 +68,7 @@ struct KeepChannelRuntime {
 #[phencord_sdk::plugin_v2(
     id = "keepCurrentChannel",
     name = "KeepCurrentChannel",
-    description = "Attempt to navigate to the channel you were in before switching accounts or loading Discord.",
+    description = "Reopens your last channel when Discord starts or you switch accounts",
     authors = ["aerosstube"],
     tags = ["Utility", "Organisation"],
     default_enabled = false,

@@ -23,7 +23,7 @@ pub const POLICY_ALWAYS_ANIMATE: u32 = 1 << 16;
 #[phencord_sdk::plugin_v2(
     id = "alwaysAnimate",
     name = "AlwaysAnimate",
-    description = "Animates anything that can be animated",
+    description = "Keeps GIFs, emoji and stickers moving even when Discord's settings would stop them",
     authors = ["aerosstube"],
     tags = ["Appearance", "Fun"],
     default_enabled = false,

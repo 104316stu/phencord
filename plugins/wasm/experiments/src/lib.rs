@@ -27,7 +27,7 @@ const STORE_KEY_STATE: &str = "state";
 #[phencord_sdk::plugin_v2(
     id = "experiments",
     name = "Experiments",
-    description = "Enable Access to Experiments & other dev-only features in Discord!",
+    description = "Shows Discord's hidden Experiments, Build Overrides and Developer Options pages in settings",
     authors = ["aerosstube"],
     tags = ["Developers", "Utility"],
     needs = [DynamicTheme, LocalStore],

@@ -3,6 +3,7 @@
 #[forbid(unsafe_code)] pub mod config;
 #[forbid(unsafe_code)] pub mod exe_hash;
 #[forbid(unsafe_code)] pub mod health;
+#[forbid(unsafe_code)] pub mod holiday;
 #[forbid(unsafe_code)] pub mod local_time;
 #[forbid(unsafe_code)] pub mod logging;
 #[forbid(unsafe_code)] pub mod paths;

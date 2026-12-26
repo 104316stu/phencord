@@ -351,11 +351,21 @@ pub fn fetch_phoenix_manifest(platform: &str, arch: &str) -> Result<PhoenixManif
 pub fn download_and_extract_phoenix_with_progress<F>(
    manifest: &PhoenixManifest,
    dest_dir: &Path,
-   mut on_progress: F,
+   on_progress: F,
 ) -> Result<PathBuf>
 where
    F: FnMut(u64, Option<u64>),
 {
+   download_and_extract(manifest, dest_dir, on_progress, || Ok(()))
+}
+
+#[cfg(feature = "phoenix-download")]
+fn download_and_extract(
+   manifest: &PhoenixManifest,
+   dest_dir: &Path,
+   mut on_progress: impl FnMut(u64, Option<u64>),
+   before_swap: impl FnOnce() -> Result<()>,
+) -> Result<PathBuf> {
    validate_platform_arch(&manifest.platform, &manifest.arch)?;
    validate_discord_distro_cdn_url(&manifest.url)?;
    let expected_sha = validate_sha256_hex(&manifest.sha256)?;
@@ -386,6 +396,7 @@ where
       MAX_DECOMPRESSED_BYTES,
       MAX_ARCHIVE_ENTRIES,
       &mut on_progress,
+      before_swap,
    )
 }
 
@@ -410,12 +421,26 @@ pub fn download_and_install_phoenix(
    manifest: &PhoenixManifest,
    managed_dir: &Path,
 ) -> Result<PathBuf> {
+   download_and_install_phoenix_with_progress(manifest, managed_dir, |_, _| {}, || Ok(()))
+}
+
+/// [`download_and_install_phoenix`] that also calls
+/// `on_progress(downloaded, expected_total)` while streaming, and `before_swap`
+/// when the new build is complete and is about to take the place of the old
+/// one. An error from there leaves the old one as it is.
+#[cfg(feature = "phoenix-download")]
+pub fn download_and_install_phoenix_with_progress(
+   manifest: &PhoenixManifest,
+   managed_dir: &Path,
+   on_progress: impl FnMut(u64, Option<u64>),
+   before_swap: impl FnOnce() -> Result<()>,
+) -> Result<PathBuf> {
    #[cfg(target_os = "macos")]
    {
-      macos_install::download_and_install_macos(manifest, managed_dir)
+      macos_install::download_and_install_macos(manifest, managed_dir, on_progress, before_swap)
    }
    #[cfg(not(target_os = "macos"))]
    {
-      download_and_extract_phoenix(manifest, managed_dir)
+      download_and_extract(manifest, managed_dir, on_progress, before_swap)
    }
 }

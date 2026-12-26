@@ -18,7 +18,14 @@ use serde::{
 
 pub const RELATIONSHIP_TYPE_PENDING_INCOMING: u8 = 3;
 pub const MAX_RELATIONSHIPS: usize = 2048;
+pub const MAX_NON_PENDING_RELATIONSHIPS: usize = 4096;
 const MAX_SCANNED_RELATIONSHIPS: usize = 16_384;
+
+#[derive(Debug, Default)]
+pub struct ReadyRelationships {
+   pub pending:   Vec<RelationshipPayload>,
+   pub other_ids: Vec<String>,
+}
 
 /// Streaming deserializer accepting a valid Discord snowflake string, unsigned
 /// integer, or `null` without allocating a `serde_json::Value` DOM.
@@ -96,28 +103,29 @@ where
 
 /// Null-tolerant streaming bounded deserializer for `READY.relationships`.
 /// Scans up to `MAX_SCANNED_RELATIONSHIPS`, retains at most `MAX_RELATIONSHIPS`
-/// valid pending-incoming entries, and drains any remainder with `IgnoredAny`.
+/// valid pending-incoming entries plus up to `MAX_NON_PENDING_RELATIONSHIPS`
+/// known non-pending user IDs, and drains any remainder with `IgnoredAny`.
 fn deserialize_bounded_relationships<'de, D>(
    deserializer: D,
-) -> Result<Vec<RelationshipPayload>, D::Error>
+) -> Result<ReadyRelationships, D::Error>
 where
    D: Deserializer<'de>,
 {
    struct RelationshipsVisitor;
 
    impl<'de> Visitor<'de> for RelationshipsVisitor {
-      type Value = Vec<RelationshipPayload>;
+      type Value = ReadyRelationships;
 
       fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
          f.write_str("an array of relationship objects or null")
       }
 
       fn visit_none<E>(self) -> Result<Self::Value, E> {
-         Ok(Vec::new())
+         Ok(ReadyRelationships::default())
       }
 
       fn visit_unit<E>(self) -> Result<Self::Value, E> {
-         Ok(Vec::new())
+         Ok(ReadyRelationships::default())
       }
 
       fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
@@ -125,19 +133,24 @@ where
       }
 
       fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-         let mut out = Vec::new();
+         let mut out = ReadyRelationships::default();
          let mut scanned = 0usize;
-         while scanned < MAX_SCANNED_RELATIONSHIPS && out.len() < MAX_RELATIONSHIPS {
+         while scanned < MAX_SCANNED_RELATIONSHIPS && out.pending.len() < MAX_RELATIONSHIPS {
             let Some(item) = seq.next_element::<Option<RelationshipPayload>>()? else {
                return Ok(out);
             };
             scanned += 1;
             if let Some(rel) = item {
-               if rel.kind == Some(RELATIONSHIP_TYPE_PENDING_INCOMING)
-                  && rel.user_id.is_some()
-                  && rel.since.as_deref().and_then(format_since_chip).is_some()
-               {
-                  out.push(rel);
+               if rel.kind == Some(RELATIONSHIP_TYPE_PENDING_INCOMING) {
+                  if rel.user_id.is_some()
+                     && rel.since.as_deref().and_then(format_since_chip).is_some()
+                  {
+                     out.pending.push(rel);
+                  }
+               } else if let Some(uid) = rel.user_id {
+                  if out.other_ids.len() < MAX_NON_PENDING_RELATIONSHIPS {
+                     out.other_ids.push(uid);
+                  }
                }
             }
          }
@@ -152,7 +165,7 @@ where
 #[derive(Debug, Deserialize)]
 pub struct ReadyPayload {
    #[serde(default, deserialize_with = "deserialize_bounded_relationships")]
-   pub relationships: Vec<RelationshipPayload>,
+   pub relationships: ReadyRelationships,
 }
 
 #[derive(Debug, Deserialize)]

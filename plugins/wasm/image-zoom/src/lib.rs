@@ -55,7 +55,7 @@ pub struct ImageZoomSettings {
    #[setting(
       key = "zoom",
       label = "Max Zoom",
-      description = "Maximum zoom level in the media viewer",
+      description = "How many times larger the viewer can make an image. Discord's own limit stays if it is higher.",
       default = 50.0,
       min = 1.0,
       max = 50.0,
@@ -68,7 +68,7 @@ pub struct ImageZoomSettings {
    #[setting(
       key = "zoomSpeed",
       label = "Zoom Speed",
-      description = "How fast the scroll wheel zooms",
+      description = "How fast the mouse wheel zooms, where 1 is Discord's own speed",
       default = 1.0,
       min = 0.1,
       max = 5.0,
@@ -81,7 +81,7 @@ pub struct ImageZoomSettings {
    #[setting(
       key = "invertScroll",
       label = "Invert Scroll",
-      description = "Invert scroll wheel zoom direction",
+      description = "Reverse the direction in which the mouse wheel zooms",
       default = false,
       requires_restart = false
    )]
@@ -131,7 +131,7 @@ impl ImageZoomState {
 #[phencord_sdk::plugin_v2(
     id = "imageZoom",
     name = "ImageZoom",
-    description = "Unlocks media viewer zoom up to 50x with configurable scroll speed and direction",
+    description = "Zooms in on images in the viewer up to 50x, with adjustable scroll speed",
     authors = ["aerosstube"],
     tags = ["Media", "Utility"],
     default_enabled = false,

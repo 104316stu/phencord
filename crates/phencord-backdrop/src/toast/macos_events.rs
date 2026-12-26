@@ -48,6 +48,7 @@ use super::{
       sel,
    },
    macos_window::begin_exit_if_matching,
+   skin,
 };
 
 extern "C" fn toast_view_draw_rect(this: Id, _cmd: Sel, _dirty: CGRect) {
@@ -79,7 +80,7 @@ extern "C" fn toast_view_draw_rect(this: Id, _cmd: Sel, _dirty: CGRect) {
       unsafe {
          let _pool = AutoreleasePool::new();
          let bounds = msg_send_rect(this, sel(c"bounds"));
-         draw_toast_card(bounds, &mode);
+         draw_toast_card(bounds, &skin::worn(), &mode);
       }
    }));
 }
@@ -199,7 +200,7 @@ pub(super) unsafe fn dispatch_click_for_window(win_id: usize, view: Id, pt: CGPo
                               .unwrap_or_else(PoisonError::into_inner)
                               .request_click_dismiss(win_id);
                            if should_exit_gen.is_some() {
-                              fire_dismiss = Some((Arc::clone(on_dismiss), DismissKind::Later));
+                              fire_update = Some(Arc::clone(on_update));
                            }
                         } else if sm.on_primary_click() {
                            sess.anim.sync_progress(sm.progress(), true, Instant::now());

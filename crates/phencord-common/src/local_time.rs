@@ -64,6 +64,11 @@ impl LocalZone {
       load_system_zone()
    }
 
+   /// Year, month and day on the wall calendar.
+   pub fn date_at(&self, unix: i64) -> (i64, u32, u32) {
+      civil_from_days((unix + self.utc_offset_at(unix)).div_euclid(SECS_PER_DAY))
+   }
+
    /// Parses a POSIX `TZ` rule string such as `CET-1CEST,M3.5.0,M10.5.0/3`.
    pub fn from_posix_tz(tz: &str) -> Option<Self> {
       let rule = parse_posix_tz(tz)?;

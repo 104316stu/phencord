@@ -76,45 +76,34 @@ fn user_menu(user_id: Option<&str>, guild_id: Option<&str>) -> MenuTarget {
 }
 
 #[test]
-fn targets_all_three_verified_anchors_and_handles_default_right_click_flow() {
+fn targets_the_name_alone_and_handles_default_right_click_flow() {
    let mut host = MockHostV2::for_plugin::<AccountPanelServerProfile>();
    host.v1.current_user_id = Some(SELF_UID.to_owned());
    let mut h = TestHarnessV2::<AccountPanelServerProfile>::with_host(host);
    h.enable().expect("enable");
 
-   assert_eq!(h.host().ui_targets, vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-         ANCHOR_ACCOUNT_TRIGGER.to_owned()
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-         ANCHOR_ACCOUNT_TARGET.to_owned()
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation(ANCHOR_ACCOUNT_ROW.to_owned())),
-   ]);
+   // Not `account-row`, which has the settings button in it.
+   assert_eq!(h.host().ui_targets, vec![UiTarget::Leaf(
+      UiLeafTarget::IdOrAutomation("account-trigger".to_owned())
+   )]);
    assert_eq!(h.host().menu_contributors, vec![MenuKind::User]);
 
-   for anchor in [
-      ANCHOR_ACCOUNT_TRIGGER,
-      ANCHOR_ACCOUNT_TARGET,
-      ANCHOR_ACCOUNT_ROW,
-   ] {
-      let ops = h.dispatch_ui(&snap_for(anchor));
-      assert_eq!(ops.len(), 1, "default mode attaches right-click only");
-      let UiOp::AttachMouseDown(b) = &ops[0] else {
-         panic!("expected AttachMouseDown");
-      };
-      assert_eq!(b.action_id, ACTION_ALT_CLICK);
-      assert_eq!(b.button, MouseButton::Right);
-      assert_eq!(b.phase, DispatchPhase::Capture);
-      assert_eq!(b.target_id.as_deref(), Some(anchor));
-   }
+   let ops = h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_TRIGGER));
+   assert_eq!(ops.len(), 1, "default mode attaches right-click only");
+   let UiOp::AttachMouseDown(b) = &ops[0] else {
+      panic!("expected AttachMouseDown");
+   };
+   assert_eq!(b.action_id, ACTION_ALT_CLICK);
+   assert_eq!(b.button, MouseButton::Right);
+   assert_eq!(b.phase, DispatchPhase::Capture);
+   assert_eq!(b.target_id.as_deref(), Some(ANCHOR_ACCOUNT_TRIGGER));
 
    // Right-click triggers request_visible_channel -> StoreQuery::Channel ->
    // openProfile with resolved guildId.
    let verdict = h.dispatch_ui_mouse_action(&mouse_ev(
       ACTION_ALT_CLICK,
       MouseButton::Right,
-      ANCHOR_ACCOUNT_ROW,
+      ANCHOR_ACCOUNT_TRIGGER,
    ));
    assert!(verdict.stop_propagation);
    let req_id = h.host().next_req_id;
@@ -171,7 +160,7 @@ fn prioritize_mode_swaps_left_server_and_right_main_clicks() {
    let mut h = TestHarnessV2::<AccountPanelServerProfile>::with_host(host);
    h.enable().expect("enable");
 
-   let ops = h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_TARGET));
+   let ops = h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_TRIGGER));
    assert_eq!(ops.len(), 2);
    assert!(matches!(&ops[0], UiOp::AttachMouseDown(b) if b.button == MouseButton::Right));
    assert!(matches!(&ops[1], UiOp::AttachMouseDown(b) if b.button == MouseButton::Left));
@@ -181,7 +170,7 @@ fn prioritize_mode_swaps_left_server_and_right_main_clicks() {
    let right_verdict = h.dispatch_ui_mouse_action(&mouse_ev(
       ACTION_ALT_CLICK,
       MouseButton::Right,
-      ANCHOR_ACCOUNT_TARGET,
+      ANCHOR_ACCOUNT_TRIGGER,
    ));
    assert!(right_verdict.stop_propagation);
    assert_eq!(h.plugin().last_mode(), ProfileMode::Main);
@@ -198,7 +187,7 @@ fn prioritize_mode_swaps_left_server_and_right_main_clicks() {
    let left_verdict = h.dispatch_ui_mouse_action(&mouse_ev(
       ACTION_PRIMARY_CLICK,
       MouseButton::Left,
-      ANCHOR_ACCOUNT_TARGET,
+      ANCHOR_ACCOUNT_TRIGGER,
    ));
    assert!(left_verdict.stop_propagation);
    let req_id = h.host().next_req_id;
@@ -230,10 +219,10 @@ fn live_setting_toggle_dm_menu_fail_closed_and_rest_profile_self_filter() {
    h.enable().expect("enable");
 
    // Toggle prioritizeServerProfile live without restarting.
-   assert_eq!(h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_ROW)).len(), 1);
+   assert_eq!(h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_TRIGGER)).len(), 1);
    h.set_setting("prioritizeServerProfile", SettingValue::Bool(true));
    assert_eq!(h.plugin().last_mode(), ProfileMode::Server);
-   assert_eq!(h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_ROW)).len(), 2);
+   assert_eq!(h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_TRIGGER)).len(), 2);
    assert_eq!(
       h.dispatch_build_menu_items(&user_menu(Some(SELF_UID), Some(GUILD_ID)))
          .len(),
@@ -241,7 +230,7 @@ fn live_setting_toggle_dm_menu_fail_closed_and_rest_profile_self_filter() {
    );
    h.set_setting("prioritizeServerProfile", SettingValue::Bool(false));
    assert_eq!(h.plugin().last_mode(), ProfileMode::Main);
-   assert_eq!(h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_ROW)).len(), 1);
+   assert_eq!(h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_TRIGGER)).len(), 1);
    assert_eq!(
       h.dispatch_build_menu_items(&user_menu(Some(SELF_UID), Some(GUILD_ID)))
          .len(),

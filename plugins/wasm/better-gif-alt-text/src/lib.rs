@@ -3,8 +3,10 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
+mod captions;
 mod gif;
 
+use captions::Captions;
 pub use gif::derive_gif_alt_text;
 use gif::{
    is_generic_gif_description,
@@ -13,27 +15,37 @@ use gif::{
 };
 use phencord_sdk::{
    Cx,
+   CxV2,
    NoSettings,
    Plugin,
    PluginError,
    PluginManifest,
+   PluginManifestV2,
+   PluginV2,
+   UiLeafTarget,
+   UiTarget,
+   UiTextOp,
+   UiTextSnapshot,
    Verdict,
 };
 use serde_json::Value;
 
-#[phencord_sdk::plugin(
+#[phencord_sdk::plugin_v2(
     id = "betterGifAltText",
     name = "BetterGifAltText",
-    description = "Change GIF alt text from simply being 'GIF' to containing the gif tags / filename",
+    description = "Gives GIFs a description made from their file name or link",
     authors = ["aerosstube"],
     tags = ["Media", "Accessibility", "Customisation"],
     default_enabled = false,
     requires_restart = false,
     needs = [IncomingMessage],
+    needs_v2 = [UiTapText],
+    hooks = [IncomingMessage, UiText],
 )]
 #[derive(Debug, Default)]
 pub struct BetterGifAltText {
-   enabled: bool,
+   enabled:  bool,
+   captions: Captions,
 }
 
 fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
@@ -53,6 +65,13 @@ fn may_contain_gif(payload_json: &str) -> bool {
       || contains_ascii_ci(bytes, b"klipy.com")
 }
 
+fn message_id(msg: &Value) -> Option<u64> {
+   msg.get("id").and_then(|id| {
+      id.as_u64()
+         .or_else(|| id.as_str().and_then(|id| id.parse().ok()))
+   })
+}
+
 impl Plugin for BetterGifAltText {
    type Settings = NoSettings;
 
@@ -61,26 +80,67 @@ impl Plugin for BetterGifAltText {
    }
 
    fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+      Ok(())
+   }
+}
+
+impl PluginV2 for BetterGifAltText {
+   fn manifest_v2() -> PluginManifestV2 {
+      BetterGifAltText::manifest_v2()
+   }
+
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       self.enabled = true;
+      // Where Phencord cannot change texts, the badges still work.
+      let _ = cx
+         .ui_tap()
+         .set_ui_text_scopes(&[UiTarget::Leaf(UiLeafTarget::Id("{}/reveal".to_owned()))]);
       Ok(())
    }
 
-   fn disable(&mut self, _cx: &mut Cx<'_, Self::Settings>) {
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.enabled = false;
+      self.captions.clear();
+      let _ = cx.ui_tap().set_ui_text_scopes(&[]);
    }
 
-   fn on_incoming_message(
+   fn on_ui_text(
       &mut self,
-      _cx: &mut Cx<'_, Self::Settings>,
+      _cx: &mut CxV2<'_, Self::Settings>,
+      snap: &UiTextSnapshot,
+   ) -> Vec<UiTextOp> {
+      if !self.enabled {
+         return Vec::new();
+      }
+      let caption = self.captions.caption(snap);
+      caption.map(UiTextOp::SetText).into_iter().collect()
+   }
+
+   fn on_incoming_message_v2(
+      &mut self,
+      _cx: &mut CxV2<'_, Self::Settings>,
       payload_json: &str,
    ) -> Verdict {
-      if !self.enabled || !may_contain_gif(payload_json) {
+      if !self.enabled {
+         return Verdict::Pass;
+      }
+      if !may_contain_gif(payload_json) {
+         if !self.captions.is_empty() && payload_json.contains("\"embeds\"") {
+            if let Ok(msg) = serde_json::from_str::<Value>(payload_json) {
+               if msg.get("embeds").and_then(Value::as_array).is_some() {
+                  if let Some(id) = message_id(&msg) {
+                     self.captions.learn(id, Vec::new());
+                  }
+               }
+            }
+         }
          return Verdict::Pass;
       }
       let Ok(mut msg) = serde_json::from_str::<Value>(payload_json) else {
          return Verdict::Pass;
       };
       let mut modified = false;
+      let mut captions = Vec::new();
 
       if let Some(attachments) = msg.get_mut("attachments").and_then(Value::as_array_mut) {
          for att in attachments {
@@ -143,11 +203,14 @@ impl Plugin for BetterGifAltText {
                   .and_then(|v| v.get("url"))
                   .and_then(Value::as_str),
             ];
-            let Some(alt_text) = candidate_urls
+            let alt = candidate_urls
                .into_iter()
                .flatten()
-               .find_map(derive_gif_alt_text)
-            else {
+               .find_map(derive_gif_alt_text);
+            if embed_obj.get("type").and_then(Value::as_str) == Some("gifv") {
+               captions.push(alt.clone());
+            }
+            let Some(alt_text) = alt else {
                continue;
             };
             for key in ["video", "thumbnail", "image"] {
@@ -159,6 +222,9 @@ impl Plugin for BetterGifAltText {
                   modified = true;
                }
             }
+         }
+         if let Some(id) = message_id(&msg) {
+            self.captions.learn(id, captions);
          }
       }
 

@@ -63,6 +63,21 @@ pub fn ancestor_message_id(ancestors: &[UiAncestorInfo]) -> Option<u64> {
    None
 }
 
+/// The channel of `message_id`, Discord writes it into the name of the row,
+/// `chat-messages-<channel>-<message>`.
+pub fn ancestor_channel_id(ancestors: &[UiAncestorInfo], message_id: u64) -> Option<&str> {
+   let message = message_id.to_string();
+   ancestors.iter().find_map(|anc| {
+      let (channel, row) = anc
+         .automation_id
+         .as_deref()?
+         .strip_prefix("chat-messages-")?
+         .split_once('-')?;
+      let known = row == message && !channel.is_empty();
+      (known && channel.bytes().all(|b| b.is_ascii_digit())).then_some(channel)
+   })
+}
+
 pub fn node_message_id(node: &UiNodeSnapshot) -> Option<u64> {
    ancestor_message_id(&node.ancestors).or_else(|| {
       [node.id_name.as_deref(), node.automation_id.as_deref()]
@@ -245,6 +260,13 @@ pub fn decode_copyable_text(bytes: &[u8]) -> Result<String, &'static str> {
       .map_err(|_| "Cannot copy non-UTF-8 binary file")
 }
 
+/// The number of the file whose name and buttons are in the row `row_id`,
+/// `….ktext-<number>.1`.
+pub fn text_preview_index(row_id: &str) -> Option<usize> {
+   let (_, after) = row_id.split_once(".ktext-")?;
+   after.strip_suffix(".1")?.parse().ok()
+}
+
 /// Matches Discord Phoenix plaintext preview controls row
 /// (`.ktext-<att_idx>.1`), attachment id, or `chat-row-<msg_id>-<att_idx>`
 /// suffix.
@@ -267,12 +289,8 @@ pub fn match_attachment_for_row<'a>(
          return None;
       }
    }
-   if let Some((_, after_ktext)) = id_str.split_once(".ktext-") {
-      let (idx_str, part) = after_ktext.split_once('.')?;
-      if part != "1" {
-         return None;
-      }
-      let att_idx = idx_str.parse::<usize>().ok()?;
+   if id_str.contains(".ktext-") {
+      let att_idx = text_preview_index(id_str)?;
       return items
          .iter()
          .enumerate()

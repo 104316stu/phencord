@@ -1,25 +1,14 @@
-//! Zero-DOM typed Gateway/REST message reference cache for `ReplyTimestamp`.
+//! Typed cache of the messages replies quote, for `ReplyTimestamp`.
 
 #![forbid(unsafe_code)]
 
-use std::{
-   collections::{
-      HashMap,
-      VecDeque,
-   },
-   fmt,
+use std::collections::{
+   HashMap,
+   VecDeque,
 };
 
 use phencord_sdk::deserialize_opt_id;
-use serde::{
-   Deserialize,
-   Deserializer,
-   de::{
-      IgnoredAny,
-      SeqAccess,
-      Visitor,
-   },
-};
+use serde::Deserialize;
 
 use crate::snowflake::{
    decode_snowflake_u64_ms,
@@ -30,8 +19,6 @@ use crate::snowflake::{
 pub const MAX_REPLY_REFS: usize = 2_048;
 /// Maximum cached `message_id -> creation_unix_ms` timestamps.
 pub const MAX_MSG_TIMESTAMPS: usize = 2_048;
-/// Maximum messages parsed from a single REST `ChannelMessages` array response.
-pub const MAX_REST_MESSAGES: usize = 200;
 /// Maximum formatted reply timestamps cached across frames.
 pub const MAX_FORMAT_CACHE: usize = 256;
 
@@ -55,51 +42,6 @@ pub(crate) struct MessagePayload {
    pub(crate) message_reference:  Option<MessageRefPayload>,
    #[serde(default)]
    pub(crate) referenced_message: Option<Box<ReferencedMsgPayload>>,
-}
-
-struct BoundedMessageVec(Vec<MessagePayload>);
-
-impl<'de> Deserialize<'de> for BoundedMessageVec {
-   fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-      struct MsgSeqVisitor;
-      impl<'de> Visitor<'de> for MsgSeqVisitor {
-         type Value = BoundedMessageVec;
-
-         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("an array of Discord message objects")
-         }
-
-         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut out = Vec::new();
-            while out.len() < MAX_REST_MESSAGES {
-               let Some(msg) = seq.next_element::<MessagePayload>()? else {
-                  return Ok(BoundedMessageVec(out));
-               };
-               out.push(msg);
-            }
-            while seq.next_element::<IgnoredAny>()?.is_some() {}
-            Ok(BoundedMessageVec(out))
-         }
-      }
-      d.deserialize_seq(MsgSeqVisitor)
-   }
-}
-
-/// Parses a `ChannelMessages` REST JSON body (array or single object) without
-/// DOM allocation.
-pub(crate) fn parse_rest_messages(body_json: &str) -> Vec<MessagePayload> {
-   let trimmed = body_json.trim_start();
-   if trimmed.starts_with('[') {
-      serde_json::from_str::<BoundedMessageVec>(trimmed)
-         .map(|w| w.0)
-         .unwrap_or_default()
-   } else if trimmed.starts_with('{') {
-      serde_json::from_str::<MessagePayload>(trimmed)
-         .map(|m| vec![m])
-         .unwrap_or_default()
-   } else {
-      Vec::new()
-   }
 }
 
 #[derive(Debug, Default)]
@@ -162,31 +104,28 @@ impl ReplyTimestampCache {
       self.msg_timestamps.len()
    }
 
-   /// Records a message and any referenced parent message, returning `(msg_id,
-   /// ref_id, ref_ts_ms)`.
-   pub(crate) fn ingest_message(&mut self, msg: &MessagePayload) -> Option<(u64, u64, u64)> {
-      let msg_id = msg.id.as_deref().and_then(parse_snowflake_u64)?;
+   /// Records a message and the one it answers.
+   pub(crate) fn ingest_message(&mut self, msg: &MessagePayload) {
+      let Some(msg_id) = msg.id.as_deref().and_then(parse_snowflake_u64) else {
+         return;
+      };
       if let Some(ts) = decode_snowflake_u64_ms(msg_id) {
          self.msg_timestamps.insert(msg_id, ts, MAX_MSG_TIMESTAMPS);
       }
-
-      let ref_id = msg
-         .referenced_message
-         .as_deref()
-         .and_then(|r| r.id.as_deref())
+      let quoted = msg.referenced_message.as_deref();
+      let quoted = quoted.and_then(|r| r.id.as_deref());
+      let named = msg.message_reference.as_ref();
+      let named = named.and_then(|r| r.message_id.as_deref());
+      let ref_id = quoted
          .and_then(parse_snowflake_u64)
-         .or_else(|| {
-            msg.message_reference
-               .as_ref()
-               .and_then(|r| r.message_id.as_deref())
-               .and_then(parse_snowflake_u64)
-         })?;
-      let ref_ts = decode_snowflake_u64_ms(ref_id)?;
-      self.reply_refs.insert(msg_id, ref_id, MAX_REPLY_REFS);
-      self
-         .msg_timestamps
-         .insert(ref_id, ref_ts, MAX_MSG_TIMESTAMPS);
-      Some((msg_id, ref_id, ref_ts))
+         .or_else(|| named.and_then(parse_snowflake_u64));
+      if let Some((ref_id, ref_ts)) = ref_id.and_then(|id| Some((id, decode_snowflake_u64_ms(id)?)))
+      {
+         self.reply_refs.insert(msg_id, ref_id, MAX_REPLY_REFS);
+         self
+            .msg_timestamps
+            .insert(ref_id, ref_ts, MAX_MSG_TIMESTAMPS);
+      }
    }
 
    pub(crate) fn remove_message(&mut self, msg_id: u64) {
@@ -203,15 +142,6 @@ impl ReplyTimestampCache {
          .get(ref_id)
          .or_else(|| decode_snowflake_u64_ms(ref_id))?;
       Some((ref_id, ts))
-   }
-
-   /// Resolves a direct referenced message ID's creation timestamp from cache
-   /// or snowflake.
-   pub(crate) fn resolve_direct_timestamp(&self, ref_msg_id: u64) -> Option<u64> {
-      self
-         .msg_timestamps
-         .get(ref_msg_id)
-         .or_else(|| decode_snowflake_u64_ms(ref_msg_id))
    }
 }
 

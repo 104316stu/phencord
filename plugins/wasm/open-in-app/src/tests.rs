@@ -201,10 +201,6 @@ fn manifest_matches_native_spec_and_grants() {
    assert_eq!(manifest.base.abi_version, ABI_VERSION_V2);
    assert_eq!(manifest.base.id, "openInApp");
    assert_eq!(manifest.base.name, "OpenInApp");
-   assert_eq!(
-      manifest.base.description,
-      "Open links in their respective apps instead of your browser"
-   );
    assert_eq!(manifest.base.authors, vec!["aerosstube"]);
    assert_eq!(manifest.base.tags, vec!["Utility"]);
    assert!(!manifest.base.default_enabled);

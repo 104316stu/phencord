@@ -7,7 +7,10 @@ use std::{
    ffi::c_void,
    sync::{
       PoisonError,
-      atomic::Ordering,
+      atomic::{
+         AtomicUsize,
+         Ordering,
+      },
    },
 };
 
@@ -41,6 +44,7 @@ use super::{
       set_policy_state,
    },
 };
+use crate::test_hooks::retry_busy;
 
 struct StateGuard;
 
@@ -284,30 +288,29 @@ fn live_attach_into_wires_all_three_pure_float_leaves() {
       .unwrap_or_else(PoisonError::into_inner);
    let _guard = StateGuard::enter();
 
-   // SAFETY: Attaching temporary detours to local `#[inline(never)]` C float
-   // leaves with identical signatures; guards drop at end of test.
-   let (_h1, _h2, _h3) = unsafe {
-      (
-         phencord_hook::InlineHook::attach_into(
-            sample_max_zoom as *const () as usize,
-            detour_max_zoom_formula as *const () as usize,
-            &ORIG_MAX_ZOOM_FORMULA,
-         )
-         .expect("attach max_zoom"),
-         phencord_hook::InlineHook::attach_into(
-            sample_wheel_step as *const () as usize,
-            detour_zoom_wheel_step as *const () as usize,
-            &ORIG_ZOOM_WHEEL_STEP,
-         )
-         .expect("attach wheel_step"),
-         phencord_hook::InlineHook::attach_into(
-            sample_zoom_out as *const () as usize,
-            detour_zoom_out_step as *const () as usize,
-            &ORIG_ZOOM_OUT_STEP,
-         )
-         .expect("attach zoom_out"),
-      )
+   let attach = |target: usize, detour: usize, slot: &'static AtomicUsize| {
+      // SAFETY: Attaching temporary detours to local `#[inline(never)]` C float
+      // leaves with identical signatures; guards drop at end of test.
+      retry_busy(|| unsafe { phencord_hook::InlineHook::attach_into(target, detour, slot) })
    };
+   let _h1 = attach(
+      sample_max_zoom as *const () as usize,
+      detour_max_zoom_formula as *const () as usize,
+      &ORIG_MAX_ZOOM_FORMULA,
+   )
+   .expect("attach max_zoom");
+   let _h2 = attach(
+      sample_wheel_step as *const () as usize,
+      detour_zoom_wheel_step as *const () as usize,
+      &ORIG_ZOOM_WHEEL_STEP,
+   )
+   .expect("attach wheel_step");
+   let _h3 = attach(
+      sample_zoom_out as *const () as usize,
+      detour_zoom_out_step as *const () as usize,
+      &ORIG_ZOOM_OUT_STEP,
+   )
+   .expect("attach zoom_out");
 
    // Disabled -> native behavior preserved.
    assert_eq!(sample_max_zoom(core::ptr::null(), 1.0, 1.0, 1.0), 2.5);

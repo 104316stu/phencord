@@ -19,22 +19,13 @@ use super::{
    },
    style::{
       ALIGN_CENTER,
-      BG_PILL_FAV,
-      BG_PILL_NEUTRAL,
-      BG_QUICK_ACTION,
       BtnSize,
       BtnVariant,
-      CURSOR_POINTER,
-      FG_FAV_ACTIVE,
-      FG_FAV_INACTIVE,
-      FG_MODAL_PILL,
       ICON_SIZE_CUSTOM_TAG,
       JUSTIFY_CENTER,
       JUSTIFY_END,
-      OVERFLOW_HIDDEN,
       POSITION_ABSOLUTE,
       POSITION_RELATIVE,
-      fg_icon,
       gpui_px,
    },
    ui_kit::TooltipSide,
@@ -84,39 +75,6 @@ impl Builder {
          btn.put(icon_off, icon_id);
       }
       btn
-   }
-
-   /// Flat borderless Vencord `QuickAction` pill button inside
-   /// `QuickActionCard` (`#1a1b1e` fill, zero per-button border, native icon
-   /// left of label).
-   pub(super) fn quick_action_slot(
-      &self,
-      id: &str,
-      label: &str,
-      icon: Option<u16>,
-      action: Action,
-      fraction: f32,
-   ) -> RawDiv {
-      let mut btn =
-         self.button_with_icon(id, label, icon, BtnVariant::Secondary, BtnSize::Md, action);
-      if let Some(off) = self.sym.button_bg_off {
-         btn.put(off, 1u32);
-         btn.put(off + 4, BG_QUICK_ACTION);
-      }
-      if let Some(off) = self.sym.button_border_off {
-         btn.put(off, 1u32);
-         btn.put(off + 4, [0u32; 3]);
-      }
-      if let Some(off) = self.sym.button_height_off {
-         btn.put(off, 1u32);
-         btn.put(off + 4, 38.0f32);
-      }
-      if let Some(off) = self.sym.button_pad_x_off {
-         btn.put(off, 1u32);
-         btn.put(off + 4, 14.0f32);
-      }
-      let wrap = self.make_flex_col_slot(self.v_stack(0.0), fraction, None);
-      self.push_button(wrap, btn)
    }
 
    /// Native Discord `Mana::IconButton` (`icon_only = 1` + native animated
@@ -284,7 +242,16 @@ impl Builder {
       fallback: &str,
       action: Action,
    ) -> RawButton {
-      self.icon_button_styled(id, icon, fallback, "", 24.0, None, Some(fg_icon()), action)
+      self.icon_button_styled(
+         id,
+         icon,
+         fallback,
+         "",
+         24.0,
+         None,
+         Some(self.icon_colors()),
+         action,
+      )
    }
 
    /// Bare non-interactive icon glyph (leaves `on_click` unset so clicks pass
@@ -331,117 +298,94 @@ impl Builder {
       btn
    }
 
-   /// Circular Vencord-style modal header icon button (`★` Favorite, `🌐`
-   /// Website, `</>` Source) matching Vencord's `PluginModalButtons.css`
-   /// (`32×32`, dark circle, no border ring, gold star tint).
-   #[allow(clippy::too_many_arguments)]
-   pub(super) fn circle_icon_pill(
+   /// An icon in the head of a window, as bare as Discord's own cross there.
+   fn head_icon(
       &self,
       id: &str,
       icon: Option<u16>,
       fallback: &str,
       tooltip: &str,
-      highlighted: bool,
-      fg_rgba: (u32, u32),
+      colors: (u32, u32),
       action: Action,
-   ) -> RawDiv {
-      let mut wrap = self.flex(self.raw_div());
-      wrap = self.style_div(wrap, |s| {
-         s.size(gpui_px(34.0), gpui_px(34.0));
-         s.corner_radii(999.0, 999.0, 999.0, 999.0);
-         s.bg(self.pal.input_bg);
-         s.align_items(ALIGN_CENTER);
-         s.justify_content(JUSTIFY_CENTER);
-         s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
-         s.cursor(CURSOR_POINTER);
-      });
-      wrap = self.push_button(
-         wrap,
-         self.icon_button_styled(
-            id,
-            icon,
-            fallback,
-            tooltip,
-            34.0,
-            Some(if highlighted {
-               BG_PILL_FAV
-            } else {
-               BG_PILL_NEUTRAL
-            }),
-            Some(fg_rgba),
-            action,
-         ),
-      );
-      wrap
+   ) -> RawButton {
+      self.icon_button_styled(
+         id,
+         icon,
+         fallback,
+         tooltip,
+         32.0,
+         None,
+         Some(colors),
+         action,
+      )
    }
 
-   /// Top-right Vencord plugin modal header icon cluster: `★` Favorite, `🌐`
-   /// Website, `</>` Source, `✕` Close.
-   pub(super) fn modal_header_actions(&self, plugin_id: &str, is_favorite: bool) -> RawDiv {
-      let ic = self.sym.icons.as_ref();
-      let mut outer = self.style_div(self.h_row_auto(12.0, false), |s| {
-         s.flex_shrink(0.0);
-      });
-      let mut pills = self.h_row_auto(4.0, false);
-      pills = self.push_div(
-         pills,
-         self.circle_icon_pill(
+   /// The upper right corner of a plugin's window: favorite, its own icons,
+   /// close.
+   pub(super) fn window_icons<'a>(
+      &self,
+      plugin_id: &str,
+      is_favorite: bool,
+      more: impl IntoIterator<Item = (&'a str, Option<u16>, &'a str, &'a str, Action)>,
+   ) -> RawDiv {
+      let icons = self.sym.icons.as_ref();
+      let mut row = self.style_div(self.h_row_auto(4.0, false), |s| s.flex_shrink(0.0));
+      let (star, fallback, tooltip) = if is_favorite {
+         (icons.map(|i| i.star), "★", "Unfavorite plugin")
+      } else {
+         (
+            icons.map(|i| i.star_outline),
+            "☆",
+            "Keep this plugin at the top of the list",
+         )
+      };
+      row = self.push_button(
+         row,
+         self.head_icon(
             &format!("pc-mh-fav-{plugin_id}"),
-            ic.map(|i| if is_favorite { i.star } else { i.star_outline }),
-            if is_favorite { "★" } else { "☆" },
-            if is_favorite {
-               "Unfavorite plugin"
-            } else {
-               "Favorite plugin - pins it to the top of the plugin list"
-            },
-            is_favorite,
-            if is_favorite {
-               FG_FAV_ACTIVE
-            } else {
-               FG_FAV_INACTIVE
-            },
+            star,
+            fallback,
+            tooltip,
+            self.star_colors(is_favorite),
             Action::ToggleFavoritePlugin(plugin_id.to_owned()),
          ),
       );
-      pills = self.push_div(
-         pills,
-         self.circle_icon_pill(
-            &format!("pc-mh-web-{plugin_id}"),
-            ic.map(|i| i.globe),
+      for (id, icon, fallback, tooltip, action) in more {
+         let id = format!("pc-mh-{id}-{plugin_id}");
+         let colors = self.icon_colors();
+         row = self.push_button(
+            row,
+            self.head_icon(&id, icon, fallback, tooltip, colors, action),
+         );
+      }
+      self.push_button(row, self.window_cross(&format!("pc-mh-close-{plugin_id}")))
+   }
+
+   pub(super) fn window_cross(&self, id: &str) -> RawButton {
+      let cross = self.sym.icons.as_ref().map(|i| i.close_large);
+      let colors = self.icon_colors();
+      self.head_icon(id, cross, "✕", "Close", colors, Action::ClosePluginModal)
+   }
+
+   /// The icons of a native plugin's window.
+   pub(super) fn modal_header_actions(&self, plugin_id: &str, is_favorite: bool) -> RawDiv {
+      let icons = self.sym.icons.as_ref();
+      self.window_icons(plugin_id, is_favorite, [
+         (
+            "web",
+            icons.map(|i| i.globe),
             "🌐",
             "Open plugin website",
-            false,
-            FG_MODAL_PILL,
             Action::PluginWebsite,
          ),
-      );
-      pills = self.push_div(
-         pills,
-         self.circle_icon_pill(
-            &format!("pc-mh-src-{plugin_id}"),
-            ic.map(|i| i.code),
+         (
+            "src",
+            icons.map(|i| i.code),
             "</>",
             "View plugin source code",
-            false,
-            FG_MODAL_PILL,
             Action::PluginSource,
          ),
-      );
-      outer = self.push_div(outer, pills);
-      outer = self.push_button(
-         outer,
-         self.icon_button_styled(
-            &format!("pc-mh-close-{plugin_id}"),
-            ic.map(|i| i.close_large),
-            "✕",
-            "Close",
-            32.0,
-            None,
-            Some(fg_icon()),
-            Action::ClosePluginModal,
-         ),
-      );
-      outer
+      ])
    }
 
    pub(super) fn bare_switch(&self, id: &str, checked: bool, action: Action) -> RawDiv {
@@ -459,6 +403,8 @@ impl Builder {
       let out = self.flex(out);
       self.style_div(out, |s| {
          s.size(gpui_px(44.0), gpui_px(24.0));
+         s.min_height(gpui_px(24.0));
+         s.padding(0.0, 0.0, 0.0, 0.0);
          s.gap(0.0, 0.0);
          s.flex_shrink(0.0);
          s.align_items(ALIGN_CENTER);

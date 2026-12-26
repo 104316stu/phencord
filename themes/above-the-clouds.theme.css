@@ -1,0 +1,59 @@
+/**
+ * @name Above the Clouds
+ * @author aerosstube
+ * @description Peaks over a sea of clouds in the first sun, made for light mode
+ * @version 1.0.0
+ */
+:root {
+  --phencord-bg-image: "backgrounds/above-the-clouds.webp";
+  --phencord-bg-fit: "cover";
+  --phencord-bg-blur: 0;
+}
+
+.theme-dark {
+  --background-tertiary: #0a1119;
+  --background-secondary: #0f1822;
+  --background-primary: #172330;
+  --background-floating: #1c2a39;
+  --background-modifier-hover: rgba(170, 206, 236, 0.09);
+  --background-modifier-selected: rgba(170, 206, 236, 0.17);
+  --ui-border-color: rgba(170, 206, 236, 0.13);
+
+  --text-1: #f3f8fc;
+  --text-2: #d0dce6;
+  --text-3: #93a4b4;
+  --text-4: #5a6c7d;
+  --interactive-normal: #b9c7d4;
+  --interactive-hover: #f3f8fc;
+
+  --accent: #ffb070;
+  --text-link: #8fcdf5;
+  --text-brand: #ffb070;
+
+  --phencord-bg-opacity: 0.64;
+  --phencord-bg-dim: 0.48;
+}
+
+.theme-light {
+  --background-tertiary: #d6e4ec;
+  --background-secondary: #eaf2f7;
+  --background-primary: #f9fcfe;
+  --background-floating: #ffffff;
+  --background-modifier-hover: rgba(18, 66, 100, 0.1);
+  --background-modifier-selected: rgba(18, 66, 100, 0.16);
+  --ui-border-color: rgba(18, 66, 100, 0.14);
+
+  --text-1: #10222f;
+  --text-2: #2b4150;
+  --text-3: #506772;
+  --text-4: #9bafbd;
+  --interactive-normal: #45606f;
+  --interactive-hover: #10222f;
+
+  --accent: #c0622c;
+  --text-link: #1a699c;
+  --text-brand: #c0622c;
+
+  --phencord-bg-opacity: 0.62;
+  --phencord-bg-dim: 0;
+}

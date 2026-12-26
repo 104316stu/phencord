@@ -1,7 +1,5 @@
 //! Unit tests ported from native `TypingIndicator` tests.
 
-#[path = "tests_extra.rs"] mod tests_extra;
-
 use std::collections::BTreeMap;
 
 use phencord_sdk::{
@@ -22,38 +20,29 @@ use phencord_sdk::{
    ThemeToken,
    UiAncestorInfo,
    UiBadge,
-   UiColor,
    UiElement,
    UiLeafElement,
-   UiLeafTarget,
    UiMenuItem,
    UiNodeSnapshot,
    UiOp,
    UiPanelItem,
    UiTarget,
    UiTextSnapshot,
-   UiTextSpec,
 };
 use serde_json::json;
 
-use crate::{
-   TypingIndicator,
-   TypingIndicatorMode,
-   TypingIndicatorSettings,
-   TypingUserInfo,
-   filter_channel_typers,
-   typing_indicator_element,
-};
+use crate::TypingIndicator;
 
 #[derive(Default)]
 struct MockUiHost {
-   unix_ms:          u64,
-   settings:         BTreeMap<String, SettingValue>,
-   ui_targets:       Vec<UiTarget>,
-   ui_text_scopes:   Vec<UiTarget>,
-   notified_views:   Vec<u64>,
-   refresh_requests: usize,
-   css:              Option<String>,
+   unix_ms:              u64,
+   settings:             BTreeMap<String, SettingValue>,
+   ui_targets:           Vec<UiTarget>,
+   ui_text_scopes:       Vec<UiTarget>,
+   notified_views:       Vec<u64>,
+   refresh_requests:     usize,
+   timers:               Vec<u64>,
+   visible_channel_reqs: Vec<u64>,
 }
 
 impl SettingReader for MockUiHost {
@@ -157,12 +146,10 @@ impl HostApi for MockUiHost {
    fn unregister_menu_item(&mut self, _: &str) -> Result<(), HostError> {
       Ok(())
    }
-   fn set_css(&mut self, css: &str) -> Result<(), HostError> {
-      self.css = Some(css.to_owned());
+   fn set_css(&mut self, _: &str) -> Result<(), HostError> {
       Ok(())
    }
    fn clear_css(&mut self) -> Result<(), HostError> {
-      self.css = None;
       Ok(())
    }
    fn set_semantic_tokens(&mut self, _: &[ThemeToken]) -> Result<(), HostError> {
@@ -186,9 +173,23 @@ impl HostApiV2 for MockUiHost {
       self.ui_text_scopes = scopes.to_vec();
       Ok(())
    }
+   fn set_timer(&mut self, interval_ms: u64, repeating: bool) -> Result<u64, HostError> {
+      assert!(!repeating);
+      self.timers.push(interval_ms);
+      Ok(self.timers.len() as u64)
+   }
+   fn cancel_timer(&mut self, _: u64) -> Result<(), HostError> {
+      self.timers.clear();
+      Ok(())
+   }
    fn notify_view(&mut self, view_id: u64) -> Result<(), HostError> {
       self.notified_views.push(view_id);
       Ok(())
+   }
+   fn request_visible_channel(&mut self) -> Result<u64, HostError> {
+      let id = (self.visible_channel_reqs.len() + 1) as u64;
+      self.visible_channel_reqs.push(id);
+      Ok(id)
    }
 }
 
@@ -200,379 +201,509 @@ fn ev(name: &str, payload: serde_json::Value) -> GatewayEvent {
    }
 }
 
+const LAB: u64 = 120_000_000_000_000_001;
+const MIA: u64 = 110_000_000_000_000_002;
+const LEO: u64 = 110_000_000_000_000_003;
+const GENERAL: u64 = 130_000_000_000_000_002;
+const RUST: u64 = 130_000_000_000_000_071;
+const VOICE: u64 = 130_000_000_000_000_011;
+const DM: u64 = 170_000_000_000_000_002;
+
+fn typing(channel: u64, user: u64) -> GatewayEvent {
+   let mut start = json!({
+      "channel_id": channel.to_string(),
+      "user_id": user.to_string(),
+   });
+   if channel != DM {
+      start["guild_id"] = LAB.to_string().into();
+      start["member"] = json!({ "user": { "id": user.to_string(), "avatar": "0af9" } });
+   }
+   ev("TYPING_START", start)
+}
+
+fn node(id_name: &str, number: u64, automation: Option<&str>) -> UiNodeSnapshot {
+   UiNodeSnapshot {
+      node_handle:        0,
+      matched_target_idx: 0,
+      id_name:            Some(id_name.to_owned()),
+      id_number:          Some(number),
+      automation_id:      automation.map(str::to_owned),
+      label:              None,
+      child_count:        5,
+      background_rgba:    None,
+      view_id:            None,
+      nearest_id:         None,
+      ancestors:          Vec::new(),
+   }
+}
+
+/// The name in the row of a text channel, as Discord 2.0.102043 numbers it.
+fn name_in_row(row: u64, end: &str) -> UiNodeSnapshot {
+   let mut name = node(&format!("mh.kchannel-list.k74.0.{end}"), 0, None);
+   name.id_number = None;
+   name.ancestors = vec![UiAncestorInfo {
+      id_name:       Some("el".to_owned()),
+      id_number:     Some(row),
+      automation_id: Some("sidebar-channel".to_owned()),
+      label:         Some("rust (text channel)".to_owned()),
+   }];
+   name
+}
+
+fn row(number: u64) -> UiNodeSnapshot {
+   node("el", number, Some("sidebar-channel"))
+}
+
+/// The pictures and texts of what is put into a row.
+fn parts(ops: &[UiOp]) -> Vec<String> {
+   let element = match ops {
+      [] => return Vec::new(),
+      [UiOp::PushElement(element)] => element,
+      [UiOp::InsertElement(put)] => &put.element,
+      other => panic!("{other:?}"),
+   };
+   let leaves = match element {
+      UiElement::Leaf(leaf) => std::slice::from_ref(leaf),
+      UiElement::Row(row) => &row.children,
+      other => panic!("{other:?}"),
+   };
+   leaves
+      .iter()
+      .map(|leaf| {
+         match leaf {
+            UiLeafElement::Text(text) => text.text.clone(),
+            UiLeafElement::Icon(icon) => icon.icon_name.clone(),
+            other => panic!("{other:?}"),
+         }
+      })
+      .collect()
+}
+
+struct Lab {
+   host:   MockUiHost,
+   plugin: TypingIndicator,
+}
+
+impl Lab {
+   fn new() -> Self {
+      let mut lab = Self {
+         host:   MockUiHost {
+            unix_ms: 50_000,
+            ..Default::default()
+         },
+         plugin: TypingIndicator::default(),
+      };
+      lab.plugin
+         .apply_enable(&mut CxV2::new(&mut lab.host))
+         .unwrap();
+      lab.send(ev(
+         "READY",
+         json!({
+            "user": { "id": "1" },
+            "users": [{ "id": LEO.to_string(), "avatar": "77" }],
+            "guilds": [{ "id": LAB.to_string(), "channels": [
+               { "id": GENERAL.to_string(), "name": "general" },
+               { "id": RUST.to_string(), "name": "rust" }
+            ] }]
+         }),
+      ));
+      lab
+   }
+
+   fn send(&mut self, event: GatewayEvent) {
+      self
+         .plugin
+         .handle_gateway_event(&mut CxV2::new(&mut self.host), &event);
+   }
+
+   fn lay_out(&mut self, node: &UiNodeSnapshot) -> Vec<UiOp> {
+      self.plugin.on_ui(&mut CxV2::new(&mut self.host), node)
+   }
+
+   fn set(&mut self, key: &str, value: SettingValue) {
+      self.host.settings.insert(key.to_owned(), value);
+   }
+}
+
 #[test]
-fn manifest_and_filters_match_native_typing_indicator() {
+fn manifest_asks_for_what_the_dots_need() {
    let m = TypingIndicator::manifest_v2();
    assert_eq!(m.base.id, "typingIndicator");
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.needs, vec![
       Grant::Gateway,
-      Grant::DynamicTheme,
-      Grant::Time
+      Grant::Time,
+      Grant::UiSurface
    ]);
-   assert_eq!(m.needs_v2, vec![GrantV2::UiTapLayout, GrantV2::UiTapText]);
+   assert_eq!(m.needs_v2, vec![
+      GrantV2::UiTapLayout,
+      GrantV2::UiTapText,
+      GrantV2::Navigation,
+      GrantV2::Timers
+   ]);
    assert!(m.hooks.contains(ImplementedHooks::GATEWAY_EVENT));
    assert!(m.hooks.contains(ImplementedHooks::UI_LAYOUT));
    assert!(m.hooks.contains(ImplementedHooks::UI_TEXT));
-
-   let settings = TypingIndicatorSettings {
-      include_current_channel: false,
-      include_muted_channels:  false,
-      include_ignored_users:   false,
-      include_blocked_users:   false,
-      indicator_mode:          "2".to_owned(),
-   };
-   let typers = vec![
-      TypingUserInfo {
-         user_id:      "1".into(),
-         display_name: "Alice".into(),
-         avatar_url:   Some("https://cdn.discordapp.com/a.png".into()),
-         role_color:   Some("#5865f2".into()),
-         is_blocked:   false,
-         is_ignored:   false,
-      },
-      TypingUserInfo {
-         user_id:      "2".into(),
-         display_name: "BlockedUser".into(),
-         avatar_url:   None,
-         role_color:   None,
-         is_blocked:   true,
-         is_ignored:   false,
-      },
-   ];
-   assert!(filter_channel_typers("ch1", Some("ch1"), false, &typers, &settings).is_empty());
-   let visible = filter_channel_typers("ch2", Some("ch1"), false, &typers, &settings);
-   assert_eq!(visible.len(), 1);
-   assert_eq!(visible[0].display_name, "Alice");
-   assert_eq!(
-      TypingIndicatorMode::from_setting(&settings.indicator_mode),
-      TypingIndicatorMode::Avatars
-   );
+   assert!(m.hooks.contains(ImplementedHooks::ASYNC_CALLBACKS));
+   assert!(m.hooks.contains(ImplementedHooks::TIMER_CALLBACK));
 }
 
 #[test]
-fn clears_only_author_on_message_create_and_handles_unignore() {
-   let mut host = MockUiHost {
-      unix_ms: 10_000,
-      ..Default::default()
-   };
-   let mut p = TypingIndicator::default();
-   p.apply_enable(&mut CxV2::new(&mut host)).unwrap();
-   assert!(
-      host
-         .ui_targets
-         .contains(&UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-            "rail-guild".to_owned()
-         )))
-   );
-   assert!(
-      host
-         .ui_targets
-         .contains(&UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-            "rail-dm-".to_owned()
-         )))
-   );
+fn the_row_of_a_text_channel_is_known_by_the_name_in_it() {
+   let mut lab = Lab::new();
+   lab.send(typing(RUST, MIA));
+   lab.host.refresh_requests = 0;
 
-   let ch = 120_000_000_000_000_021u64;
-   let alice = 100_000_000_000_000_002u64;
-   let bob = 100_000_000_000_000_003u64;
-   let carol = 100_000_000_000_000_004u64;
-   let row_view = (700u64 << 32) | 1u64;
+   // The row comes before its name, so the first frame has no dots.
+   assert!(lab.lay_out(&row(7)).is_empty());
+   let name = name_in_row(7, "kch-130000000000000071.2");
+   assert!(lab.lay_out(&name).is_empty());
+   assert_eq!(lab.host.refresh_requests, 1);
+   let ops = lab.lay_out(&row(7));
+   assert!(matches!(ops[0], UiOp::PushElement(_)));
+   assert_eq!(parts(&ops), ["avatar:110000000000000002/0af9", "•••"]);
+   assert!(lab.lay_out(&name).is_empty());
+   assert_eq!(lab.host.refresh_requests, 1);
 
-   let _ = p.on_ui(&mut CxV2::new(&mut host), &UiNodeSnapshot {
-      node_handle:        0,
-      matched_target_idx: 1,
-      id_name:            Some("ch-wrap".to_owned()),
-      id_number:          Some(ch),
-      automation_id:      None,
-      label:              None,
-      child_count:        1,
-      background_rgba:    None,
-      view_id:            Some(row_view),
-      nearest_id:         None,
-      ancestors:          vec![],
-   });
-
-   for uid in [alice, bob] {
-      p.handle_gateway_event(
-         &mut CxV2::new(&mut host),
-         &ev(
-            "TYPING_START",
-            json!({ "channel_id": ch.to_string(), "user_id": uid.to_string() }),
-         ),
-      );
+   // Neither another row nor a category gets them.
+   lab.lay_out(&name_in_row(8, "kch-130000000000000002.2"));
+   lab.lay_out(&name_in_row(9, "kcat-130000000000000071.0"));
+   for number in [8, 9] {
+      assert!(lab.lay_out(&row(number)).is_empty());
    }
-   host.notified_views.clear();
-   assert_eq!(p.active_typers_in_channel(&ch.to_string(), 10_000).len(), 2);
-
-   // Non-typer sending a message must NOT clear active typers or notify view.
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "MESSAGE_CREATE",
-         json!({ "channel_id": ch.to_string(), "author": { "id": carol.to_string() } }),
-      ),
-   );
-   assert!(host.notified_views.is_empty());
-   assert_eq!(p.active_typers_in_channel(&ch.to_string(), 10_000).len(), 2);
-
-   // Alice sending clears only Alice and notifies row_view.
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "MESSAGE_CREATE",
-         json!({ "channel_id": ch.to_string(), "author": { "id": alice.to_string() } }),
-      ),
-   );
-   assert_eq!(host.notified_views, vec![row_view]);
-   assert_eq!(p.active_typers_in_channel(&ch.to_string(), 10_000), vec![
-      bob.to_string()
-   ]);
-
-   // Bob sending clears channel completely.
-   host.notified_views.clear();
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "MESSAGE_CREATE",
-         json!({ "channel_id": ch.to_string(), "author": { "id": bob.to_string() } }),
-      ),
-   );
-   assert_eq!(host.notified_views, vec![row_view]);
-   assert!(
-      p.active_typers_in_channel(&ch.to_string(), 10_000)
-         .is_empty()
-   );
-
-   // Ignore -> unignore -> ignore -> remove updates visibility.
-   let def = TypingIndicatorSettings {
-      include_current_channel: true,
-      include_muted_channels:  false,
-      include_ignored_users:   false,
-      include_blocked_users:   false,
-      indicator_mode:          "3".to_owned(),
-   };
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "TYPING_START",
-         json!({ "channel_id": ch.to_string(), "user_id": carol.to_string() }),
-      ),
-   );
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "RELATIONSHIP_ADD",
-         json!({ "user_id": carol.to_string(), "type": 0, "user_ignored": true }),
-      ),
-   );
-   assert!(p.visible_typers_for_channel(ch, 10_000, &def).is_empty());
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "RELATIONSHIP_UPDATE",
-         json!({ "user_id": carol.to_string(), "type": 0, "user_ignored": false }),
-      ),
-   );
-   assert_eq!(p.visible_typers_for_channel(ch, 10_000, &def).len(), 1);
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "RELATIONSHIP_ADD",
-         json!({ "user_id": carol.to_string(), "type": 0, "user_ignored": true }),
-      ),
-   );
-   assert!(p.visible_typers_for_channel(ch, 10_000, &def).is_empty());
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "RELATIONSHIP_REMOVE",
-         json!({ "user_id": carol.to_string() }),
-      ),
-   );
-   assert_eq!(p.visible_typers_for_channel(ch, 10_000, &def).len(), 1);
-
-   p.apply_disable(&mut CxV2::new(&mut host));
-   assert!(host.ui_targets.is_empty());
-   assert!(host.css.is_none());
 }
 
 #[test]
-fn tracks_view_id_maps_channel_rows_and_honors_filters() {
-   let mut host = MockUiHost {
-      unix_ms: 20_000,
-      ..Default::default()
+fn voice_channels_servers_and_people_say_their_number() {
+   let mut lab = Lab::new();
+   for event in [typing(VOICE, MIA), typing(DM, LEO)] {
+      lab.send(event);
+   }
+   let ops = lab.lay_out(&node("ch", VOICE, Some("sidebar-channel")));
+   assert!(matches!(&ops[0], UiOp::InsertElement(put) if put.index == 3));
+   assert_eq!(parts(&ops), ["avatar:110000000000000002/0af9", "•••"]);
+   for place in [
+      node("guild", LAB, Some("rail-guild")),
+      node("udm", DM, Some("rail-dm")),
+   ] {
+      assert_eq!(parts(&lab.lay_out(&place)), ["⋮"], "{place:?}");
+   }
+   for place in [
+      node("guild", LAB + 1, Some("rail-guild")),
+      node("udm", DM + 1, Some("rail-dm")),
+      node("ch", VOICE + 1, Some("sidebar-channel")),
+   ] {
+      assert!(lab.lay_out(&place).is_empty(), "{place:?}");
+   }
+}
+
+#[test]
+fn the_mode_chooses_between_pictures_and_dots() {
+   let mut lab = Lab::new();
+   for user in [LEO, 4, 5, 6] {
+      let mut start = typing(VOICE, user);
+      if user != LEO {
+         start.payload_json = start.payload_json.replace("\"0af9\"", "null");
+      }
+      lab.send(start);
+   }
+   let place = node("ch", VOICE, Some("sidebar-channel"));
+   for (mode, wanted) in [
+      ("1", vec!["•••"]),
+      ("2", vec![
+         "avatar:110000000000000003/0af9",
+         "avatar:4",
+         "avatar:5",
+      ]),
+   ] {
+      lab.set("indicatorMode", SettingValue::String(mode.to_owned()));
+      assert_eq!(parts(&lab.lay_out(&place)), wanted);
+   }
+}
+
+#[test]
+fn dots_go_after_a_message_or_ten_seconds() {
+   let mut lab = Lab::new();
+   let place = node("ch", VOICE, Some("sidebar-channel"));
+   lab.send(typing(VOICE, MIA));
+   assert_eq!(lab.host.timers, [10_000]);
+   lab.host.unix_ms += 4_000;
+   lab.send(typing(VOICE, LEO));
+   let refreshed = lab.host.refresh_requests;
+   // Discord repeats the event, that is nothing new to draw.
+   lab.send(typing(VOICE, LEO));
+   // Nor is what the person at this computer does.
+   lab.send(typing(VOICE, 1));
+   assert_eq!(lab.host.refresh_requests, refreshed);
+   assert_eq!(lab.host.timers.len(), 1);
+
+   lab.host.unix_ms += 6_000;
+   lab.plugin.on_timer(&mut CxV2::new(&mut lab.host), 1, 0);
+   assert_eq!(lab.host.refresh_requests, refreshed + 1);
+   assert_eq!(parts(&lab.lay_out(&place)), [
+      "avatar:110000000000000003/0af9",
+      "•••"
+   ]);
+   // Leo has four seconds left.
+   assert_eq!(lab.host.timers, [10_000, 4_000]);
+
+   let message = |user: u64| {
+      ev(
+         "MESSAGE_CREATE",
+         json!({ "channel_id": VOICE.to_string(), "author": { "id": user.to_string() } }),
+      )
    };
-   host
-      .settings
-      .insert("includeCurrentChannel".into(), SettingValue::Bool(false));
-   host
-      .settings
-      .insert("includeMutedChannels".into(), SettingValue::Bool(false));
-   host
-      .settings
-      .insert("includeBlockedUsers".into(), SettingValue::Bool(false));
+   lab.send(message(MIA));
+   assert!(!lab.lay_out(&place).is_empty());
+   lab.send(message(LEO));
+   assert!(lab.lay_out(&place).is_empty());
+   lab.plugin.on_timer(&mut CxV2::new(&mut lab.host), 2, 0);
+   assert_eq!(lab.host.timers.len(), 2);
+}
 
-   let mut p = TypingIndicator::default();
-   p.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+#[test]
+fn hidden_people_and_channels_follow_the_settings() {
+   let mut lab = Lab::new();
+   lab.send(ev(
+      "READY",
+      json!({
+         "guilds": [{ "id": LAB.to_string(), "channels": [{ "id": VOICE.to_string() }] }],
+         "relationships": [
+            { "id": MIA.to_string(), "type": 2 },
+            { "user_id": LEO.to_string(), "type": 0, "user_ignored": true }
+         ],
+         "user_guild_settings": { "entries": [{
+            "guild_id": LAB.to_string(),
+            "channel_overrides": [{ "channel_id": RUST.to_string(), "muted": true }]
+         }] }
+      }),
+   ));
+   lab.lay_out(&name_in_row(7, "kch-130000000000000071.2"));
+   let voice = node("ch", VOICE, Some("sidebar-channel"));
+   for event in [typing(VOICE, MIA), typing(VOICE, LEO), typing(RUST, 9)] {
+      lab.send(event);
+   }
+   assert!(lab.lay_out(&voice).is_empty());
+   assert!(lab.lay_out(&row(7)).is_empty());
+   let server = node("guild", LAB, Some("rail-guild"));
+   assert!(lab.lay_out(&server).is_empty());
 
-   let guild_id = 110_000_000_000_000_001u64;
-   let general_id = 120_000_000_000_000_001u64;
-   let links_id = 120_000_000_000_000_002u64;
-   let muted_id = 120_000_000_000_000_003u64;
-   let alice_id = 100_000_000_000_000_002u64;
-   let blocked_id = 100_000_000_000_000_004u64;
+   lab.set("includeBlockedUsers", SettingValue::Bool(true));
+   assert_eq!(parts(&lab.lay_out(&voice)).len(), 2);
+   lab.set("includeIgnoredUsers", SettingValue::Bool(true));
+   assert_eq!(parts(&lab.lay_out(&voice)).len(), 3);
+   lab.set("includeMutedChannels", SettingValue::Bool(true));
+   assert_eq!(parts(&lab.lay_out(&row(7))).len(), 2);
 
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "READY",
-         json!({
-             "guilds": [{
-                 "id": guild_id.to_string(),
-                 "channels": [
-                     { "id": general_id.to_string(), "name": "general" },
-                     { "id": links_id.to_string(), "name": "links" },
-                     { "id": muted_id.to_string(), "name": "muted-ch" }
-                 ]
-             }],
-             "relationships": [{ "user_id": blocked_id.to_string(), "type": 2 }],
-             "user_guild_settings": {
-                 "entries": [{
-                     "guild_id": guild_id.to_string(),
-                     "muted": false,
-                     "channel_overrides": [{ "channel_id": muted_id.to_string(), "muted": true }]
-                 }]
-             }
-         }),
-      ),
-   );
-
-   let links_el_hash = 987_654_321u64;
-   let _ = p.on_ui_text(&mut CxV2::new(&mut host), &UiTextSnapshot {
+   // The host adds the open channel to the line about typing.
+   let line = UiTextSnapshot {
       matched_scope_idx: 0,
-      text:              "links".to_owned(),
-      context:           TextContext::ChannelName,
+      text:              "Mia is typing...".to_owned(),
+      context:           TextContext::TypingBar,
       has_plain_color:   false,
       id_path:           vec![
-         format!("channel-list-box:{guild_id}"),
-         format!("el:{links_el_hash}"),
+         "chat-typing-channel".to_owned(),
+         format!("chat-typing-channel:{VOICE}"),
       ],
       ancestor_divs:     2,
       runs:              vec![],
-   });
-
-   for (cid, uid) in [
-      (links_id, alice_id),
-      (muted_id, alice_id),
-      (links_id, blocked_id),
-   ] {
-      p.handle_gateway_event(
-         &mut CxV2::new(&mut host),
-         &ev(
-            "TYPING_START",
-            json!({
-                "guild_id": guild_id.to_string(),
-                "channel_id": cid.to_string(),
-                "user_id": uid.to_string()
-            }),
-         ),
-      );
-   }
-   assert_eq!(
-      p.active_typers_in_channel(&links_id.to_string(), 20_000)
-         .len(),
-      2
-   );
-
-   let row_view = (625u64 << 32) | 1u64;
-   let ops = p.on_ui(&mut CxV2::new(&mut host), &UiNodeSnapshot {
-      node_handle:        0,
-      matched_target_idx: 0,
-      id_name:            Some("el".to_owned()),
-      id_number:          Some(links_el_hash),
-      automation_id:      None,
-      label:              None,
-      child_count:        3,
-      background_rgba:    None,
-      view_id:            Some(row_view),
-      nearest_id:         None,
-      ancestors:          vec![UiAncestorInfo {
-         id_name:       Some("channel-list-box".to_owned()),
-         id_number:     Some(guild_id),
-         automation_id: None,
-         label:         None,
-      }],
-   });
-   assert_eq!(p.tracked_channel_view(links_id), Some(row_view));
-   assert_eq!(ops, vec![UiOp::PushElement(UiElement::Leaf(
-      UiLeafElement::Text(UiTextSpec {
-         text:         "•••".to_owned(),
-         color:        Some(UiColor::SemanticToken("strong".to_owned())),
-         font_size_px: Some(12.0),
-         bold:         true,
-         tooltip:      None,
-      })
-   ))]);
-
-   let settings = TypingIndicatorSettings {
-      include_current_channel: false,
-      include_muted_channels:  false,
-      include_ignored_users:   false,
-      include_blocked_users:   false,
-      indicator_mode:          "3".to_owned(),
    };
-   let vis_links = p.visible_typers_for_channel(links_id, 20_000, &settings);
-   assert_eq!(vis_links.len(), 1);
-   assert_eq!(vis_links[0].user_id, alice_id.to_string());
+   lab.plugin.on_ui_text(&mut CxV2::new(&mut lab.host), &line);
+   assert!(!lab.lay_out(&voice).is_empty());
+   lab.set("includeCurrentChannel", SettingValue::Bool(false));
+   assert!(lab.lay_out(&voice).is_empty());
+   assert!(!lab.lay_out(&row(7)).is_empty());
+}
+
+#[test]
+fn nothing_stays_after_the_plugin_is_turned_off() {
+   let mut lab = Lab::new();
+   lab.send(typing(VOICE, MIA));
+   lab.plugin.apply_disable(&mut CxV2::new(&mut lab.host));
+   assert!(lab.host.ui_targets.is_empty());
+   assert!(lab.host.ui_text_scopes.is_empty());
+   assert!(lab.host.timers.is_empty());
    assert!(
-      p.visible_typers_for_channel(muted_id, 20_000, &settings)
+      lab.lay_out(&node("ch", VOICE, Some("sidebar-channel")))
          .is_empty()
    );
+}
 
-   p.record_current_channel(links_id);
+#[test]
+fn a_row_that_shows_another_channel_follows_it() {
+   let mut lab = Lab::new();
+   lab.lay_out(&name_in_row(7, "kch-130000000000000071.2"));
+   lab.lay_out(&name_in_row(7, "kch-130000000000000002.2"));
+   let refreshed = lab.host.refresh_requests;
+   lab.send(typing(GENERAL, MIA));
+   // Nothing else would draw the dots.
+   assert_eq!(lab.host.refresh_requests, refreshed + 1);
+   assert!(!lab.lay_out(&row(7)).is_empty());
+}
+
+#[test]
+fn switching_to_a_quiet_channel_updates_current_channel_and_refreshes() {
+   let mut lab = Lab::new();
+   lab.lay_out(&name_in_row(7, "kch-130000000000000002.2"));
+   lab.lay_out(&name_in_row(8, "kch-130000000000000071.2"));
+
+   // Turning off includeCurrentChannel asks the host for the open channel.
+   lab.set("includeCurrentChannel", SettingValue::Bool(false));
+   lab.plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut lab.host),
+      "includeCurrentChannel",
+      &SettingValue::Bool(false),
+   );
+   let req1 = *lab.host.visible_channel_reqs.last().expect("visible req");
+   lab.plugin.on_visible_channel(
+      &mut CxV2::new(&mut lab.host),
+      req1,
+      Some(&GENERAL.to_string()),
+   );
+
+   lab.send(typing(GENERAL, MIA));
+   assert!(lab.lay_out(&row(7)).is_empty());
+
+   // Switching to quiet channel RUST lays out channel-header and updates
+   // current_channel so GENERAL shows its indicator again.
+   lab.host.unix_ms += 500;
+   let header = node("channel-header", 0, None);
+   let refreshed = lab.host.refresh_requests;
+   assert!(lab.lay_out(&header).is_empty());
+   let req2 = *lab.host.visible_channel_reqs.last().expect("second req");
+   assert_ne!(req2, req1);
+   lab.plugin
+      .on_visible_channel(&mut CxV2::new(&mut lab.host), req2, Some(&RUST.to_string()));
+   assert_eq!(lab.host.refresh_requests, refreshed + 1);
+   assert!(!lab.lay_out(&row(7)).is_empty());
+
+   // Typing in RUST stays hidden while RUST is open, then shows if the user
+   // leaves to Home (no visible chat pane).
+   lab.host.unix_ms += 500;
+   lab.send(typing(RUST, LEO));
+   assert!(lab.lay_out(&row(8)).is_empty());
+   let req3 = *lab.host.visible_channel_reqs.last().expect("third req");
+   assert_ne!(req3, req2);
+   let refreshed = lab.host.refresh_requests;
+   lab.plugin
+      .on_visible_channel(&mut CxV2::new(&mut lab.host), req3, None);
+   assert_eq!(lab.host.refresh_requests, refreshed + 1);
+   assert!(!lab.lay_out(&row(8)).is_empty());
+
+   // Learning current_channel from typing-row also refreshes the sidebar row.
+   let refreshed = lab.host.refresh_requests;
+   let line = UiTextSnapshot {
+      matched_scope_idx: 0,
+      text:              "Leo is typing...".to_owned(),
+      context:           TextContext::TypingBar,
+      has_plain_color:   false,
+      id_path:           vec![format!("chat-typing-channel:{RUST}")],
+      ancestor_divs:     2,
+      runs:              vec![],
+   };
+   lab.plugin.on_ui_text(&mut CxV2::new(&mut lab.host), &line);
+   assert_eq!(lab.host.refresh_requests, refreshed + 1);
+   assert!(lab.lay_out(&row(8)).is_empty());
+}
+
+#[test]
+fn reused_row_leaving_an_active_channel_for_a_quiet_one_requests_refresh() {
+   let mut lab = Lab::new();
+   lab.lay_out(&name_in_row(7, "kch-130000000000000071.2"));
+   lab.send(typing(RUST, MIA));
+   assert!(!lab.lay_out(&row(7)).is_empty());
+
+   // The virtualized row now shows quiet GENERAL: its parent row drew stale
+   // RUST dots first, so learning the new channel must request a refresh.
+   let refreshed = lab.host.refresh_requests;
    assert!(
-      p.visible_typers_for_channel(links_id, 20_000, &settings)
+      lab.lay_out(&name_in_row(7, "kch-130000000000000002.2"))
          .is_empty()
    );
-   assert_eq!(
-      typing_indicator_element(TypingIndicatorMode::Dots, 1),
-      UiElement::Leaf(UiLeafElement::Text(UiTextSpec {
-         text:         "•••".to_owned(),
-         color:        Some(UiColor::SemanticToken("strong".to_owned())),
-         font_size_px: Some(12.0),
-         bold:         true,
-         tooltip:      None,
-      }))
-   );
+   assert_eq!(lab.host.refresh_requests, refreshed + 1);
+   assert!(lab.lay_out(&row(7)).is_empty());
+}
 
-   // Tracked channel TYPING_START notifies exact view; untracked falls back to
-   // refresh.
-   host.notified_views.clear();
-   host.refresh_requests = 0;
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "TYPING_START",
-         json!({ "channel_id": links_id.to_string(), "user_id": alice_id.to_string() }),
-      ),
-   );
-   assert_eq!(host.notified_views, vec![row_view]);
-   assert_eq!(host.refresh_requests, 0);
+#[test]
+fn channel_actions_shows_dots_immediately_and_avoids_mh_duplicate() {
+   let mut lab = Lab::new();
+   lab.send(typing(RUST, MIA));
 
-   p.handle_gateway_event(
-      &mut CxV2::new(&mut host),
-      &ev(
-         "TYPING_START",
-         json!({ "channel_id": "120000000000000099", "user_id": alice_id.to_string() }),
-      ),
-   );
-   assert_eq!(host.refresh_requests, 1);
+   let mut actions = node("el", 42, Some(&format!("channel-actions-{RUST}")));
+   actions.view_id = Some(99);
+   let ops = lab.lay_out(&actions);
+   assert!(matches!(&ops[0], UiOp::InsertElement(put) if put.index == 0));
+   assert_eq!(parts(&ops), ["avatar:110000000000000002/0af9", "•••"]);
 
-   p.apply_disable(&mut CxV2::new(&mut host));
+   // Invalid or zero channel-actions suffixes are ignored.
+   for bad in [
+      "channel-actions-0",
+      "channel-actions-abc",
+      "channel-actions-",
+   ] {
+      assert!(lab.lay_out(&node("el", 1, Some(bad))).is_empty(), "{bad}");
+   }
+
+   // Once channel-actions-* has been observed, legacy mh.kchannel-list. nodes
+   // must not learn rows or draw a duplicate indicator on the parent row.
+   let refreshed = lab.host.refresh_requests;
    assert!(
-      p.active_typers_in_channel(&links_id.to_string(), 20_000)
+      lab.lay_out(&name_in_row(7, "kch-130000000000000071.2"))
          .is_empty()
    );
-   assert_eq!(p.tracked_channel_view(links_id), None);
+   assert_eq!(lab.host.refresh_requests, refreshed);
+   assert!(lab.lay_out(&row(7)).is_empty());
+}
+
+#[test]
+fn guild_rail_notify_does_not_suppress_channel_list_refresh() {
+   let mut lab = Lab::new();
+   let other_guild = LAB + 1;
+   let other_ch: u64 = 130000000000000099;
+   lab.send(ev(
+      "GUILD_CREATE",
+      json!({ "id": other_guild.to_string(), "channels": [{ "id": other_ch.to_string() }] }),
+   ));
+
+   // Server rail views are observed before any channel row has been seen.
+   let mut rail_lab = node("guild", LAB, Some("rail-guild"));
+   rail_lab.view_id = Some(41);
+   assert!(lab.lay_out(&rail_lab).is_empty());
+   let mut rail_other = node("guild", other_guild, Some("rail-guild"));
+   rail_other.view_id = Some(42);
+   assert!(lab.lay_out(&rail_other).is_empty());
+
+   // Typing in RUST has no tracked channel view yet: notifying the guild rail
+   // must still trigger a refresh so the channel list paints.
+   lab.host.notified_views.clear();
+   let refreshed = lab.host.refresh_requests;
+   lab.send(typing(RUST, MIA));
+   assert_eq!(lab.host.notified_views, vec![41]);
+   assert_eq!(lab.host.refresh_requests, refreshed + 1);
+
+   // Once RUST's channel-actions view is recorded, the channel list is notified
+   // directly and no full-window refresh is needed.
+   let mut actions = node("el", 42, Some(&format!("channel-actions-{RUST}")));
+   actions.view_id = Some(99);
+   assert!(!lab.lay_out(&actions).is_empty());
+   lab.host.notified_views.clear();
+   let refreshed = lab.host.refresh_requests;
+   lab.send(typing(RUST, LEO));
+   assert_eq!(lab.host.notified_views, vec![99, 41]);
+   assert_eq!(lab.host.refresh_requests, refreshed);
+
+   // Typing in another (non-visible) guild notifies its rail view without a
+   // full-window refresh.
+   lab.host.notified_views.clear();
+   let refreshed = lab.host.refresh_requests;
+   lab.send(ev(
+      "TYPING_START",
+      json!({
+         "channel_id": other_ch.to_string(),
+         "guild_id": other_guild.to_string(),
+         "user_id": MIA.to_string(),
+      }),
+   ));
+   assert_eq!(lab.host.notified_views, vec![42]);
+   assert_eq!(lab.host.refresh_requests, refreshed);
 }

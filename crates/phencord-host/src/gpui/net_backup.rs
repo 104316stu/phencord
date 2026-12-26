@@ -482,6 +482,10 @@ fn sanitize_imported_config(
    imported.updates.dismissed_phoenix_sha = local.updates.dismissed_phoenix_sha.clone();
    imported.updates.dismissed_phoenix_version = local.updates.dismissed_phoenix_version.clone();
    imported.safe_mode = local.safe_mode;
+   imported.holiday = phencord_common::holiday::Holiday {
+      year: local.holiday.year,
+      ..Default::default()
+   };
 
    // Require `backdrop.image` to stay strictly contained inside Phencord's root
    // directory.
@@ -536,15 +540,19 @@ pub(super) fn apply_settings_json(paths: &PhencordPaths, raw: &str) -> Result<()
       reject_symlink_or_non_file(&qcss_path)?;
    }
 
-   {
+   let active_theme = {
       let _guard = CONFIG_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
       let local = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
+      let had_open_holiday = local.is_holiday_open();
       let sanitized = sanitize_imported_config(paths, &local, imported_cfg);
       CONFIG_DIRTY.store(false, Ordering::Release);
       let prev_write = crate::mark_self_config_write(&sanitized);
       if let Err(e) = sanitized.save(&paths.config_file) {
          crate::restore_self_config_write(prev_write);
          return Err(e.to_string());
+      }
+      if had_open_holiday {
+         crate::holiday::withdraw();
       }
       update_cached_config(&sanitized);
       super::cache::set_cached_config_gen(crate::wasm_bridge::next_config_gen());
@@ -554,6 +562,13 @@ pub(super) fn apply_settings_json(paths: &PhencordPaths, raw: &str) -> Result<()
             return Err(format!("failed to write quickcss.css: {e}"));
          }
       }
+      sanitized.active_theme
+   };
+
+   if let Some(theme) = active_theme.as_deref() {
+      if let Err(e) = crate::gallery::unpack(paths, theme) {
+         log::warn!("settings import: failed to unpack built-in theme {theme}: {e:#}");
+      }
    }
 
    #[cfg(not(test))]
@@ -561,4 +576,153 @@ pub(super) fn apply_settings_json(paths: &PhencordPaths, raw: &str) -> Result<()
    #[cfg(test)]
    super::cache::invalidate_ui_caches();
    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+   use phencord_common::{
+      BackdropConfig,
+      holiday::{
+         Before,
+         Holiday,
+      },
+   };
+
+   use super::*;
+
+   #[test]
+   fn apply_settings_json_ignores_imported_holiday_and_clears_open_local_question() {
+      let dir = std::env::temp_dir().join(format!(
+         "phencord-import-holiday-test-{}",
+         std::process::id()
+      ));
+      let _ = fs::remove_dir_all(&dir);
+      let paths = PhencordPaths::from_root(dir.clone());
+      paths.ensure_dirs().unwrap();
+
+      // 1. Fresh local config (holiday year 0) must not adopt foreign holiday
+      //    year or `before` from an imported settings bundle.
+      let foreign = PhencordConfig {
+         active_theme: Some("midnight.theme.css".to_owned()),
+         holiday: Holiday {
+            year:   2027,
+            before: Some(Before {
+               theme:    Some("foreign-old.theme.css".to_owned()),
+               backdrop: BackdropConfig {
+                  enabled: true,
+                  image: Some("backgrounds/foreign.png".to_owned()),
+                  ..BackdropConfig::default()
+               },
+            }),
+            after:  Some(Before::default()),
+         },
+         ..PhencordConfig::default()
+      };
+      let bundle = SettingsBundle {
+         version:          "0.3.9".to_owned(),
+         exported_at_unix: 1,
+         config:           foreign.clone(),
+         quickcss:         None,
+      };
+      apply_settings_json(&paths, &serde_json::to_string(&bundle).unwrap()).unwrap();
+      let saved = PhencordConfig::load_or_default(&paths.config_file).unwrap();
+      assert_eq!(saved.holiday, Holiday::default());
+      assert_eq!(saved.active_theme.as_deref(), Some("midnight.theme.css"));
+
+      // 2. Existing local holiday year is kept, while an open local `before` is
+      //    cleared so the next start does not revert the imported look.
+      let mut local = saved;
+      local.holiday = Holiday {
+         year:   2027,
+         before: Some(Before {
+            theme:    Some("old.theme.css".to_owned()),
+            backdrop: BackdropConfig::default(),
+         }),
+         after:  Some(Before::default()),
+      };
+      local.save(&paths.config_file).unwrap();
+
+      let import2 = PhencordConfig {
+         active_theme: Some("gruvbox-dark.theme.css".to_owned()),
+         holiday: Holiday {
+            year:   2030,
+            before: Some(Before {
+               theme:    Some("other.theme.css".to_owned()),
+               backdrop: BackdropConfig::default(),
+            }),
+            after:  None,
+         },
+         ..PhencordConfig::default()
+      };
+      apply_settings_json(&paths, &serde_json::to_string(&import2).unwrap()).unwrap();
+      let saved2 = PhencordConfig::load_or_default(&paths.config_file).unwrap();
+      assert_eq!(saved2.holiday, Holiday {
+         year: 2027,
+         ..Holiday::default()
+      });
+      assert_eq!(
+         saved2.active_theme.as_deref(),
+         Some("gruvbox-dark.theme.css")
+      );
+
+      // Also verify ChooseWallpaperImage ends an open holiday question.
+      let mut cfg_wp = PhencordConfig::default();
+      cfg_wp.start_in_holidays(Some(2027), "new-year.theme.css");
+      assert!(cfg_wp.is_holiday_open());
+      super::super::dispatch::apply_chosen_wallpaper(&mut cfg_wp, "backgrounds/cat.png".to_owned());
+      assert!(!cfg_wp.is_holiday_open());
+      assert!(cfg_wp.backdrop.enabled);
+      assert_eq!(
+         cfg_wp.backdrop.image.as_deref(),
+         Some("backgrounds/cat.png")
+      );
+
+      let _ = fs::remove_dir_all(&dir);
+   }
+
+   #[test]
+   fn apply_settings_json_unpacks_missing_built_in_theme_files() {
+      let dir = std::env::temp_dir().join(format!(
+         "phencord-import-builtin-theme-test-{}",
+         std::process::id()
+      ));
+      let _ = fs::remove_dir_all(&dir);
+      let paths = PhencordPaths::from_root(dir.clone());
+      paths.ensure_dirs().unwrap();
+
+      let imported = PhencordConfig {
+         active_theme: Some("northern-lights.theme.css".to_owned()),
+         ..PhencordConfig::default()
+      };
+      let bundle = SettingsBundle {
+         version:          "0.3.9".to_owned(),
+         exported_at_unix: 1,
+         config:           imported,
+         quickcss:         None,
+      };
+
+      assert!(!paths.themes_dir.join("northern-lights.theme.css").exists());
+      assert!(!paths.backgrounds_dir.join("northern-lights.webp").exists());
+
+      apply_settings_json(&paths, &serde_json::to_string(&bundle).unwrap()).unwrap();
+
+      assert!(
+         paths.themes_dir.join("northern-lights.theme.css").is_file(),
+         "imported built-in theme css must be unpacked onto disk"
+      );
+      assert!(
+         paths.backgrounds_dir.join("northern-lights.webp").is_file(),
+         "imported built-in theme wallpaper must be unpacked onto disk"
+      );
+
+      // Importing a non-built-in theme succeeds without creating files.
+      let custom = PhencordConfig {
+         active_theme: Some("user-custom-only.theme.css".to_owned()),
+         ..PhencordConfig::default()
+      };
+      apply_settings_json(&paths, &serde_json::to_string(&custom).unwrap()).unwrap();
+      assert!(!paths.themes_dir.join("user-custom-only.theme.css").exists());
+
+      let _ = fs::remove_dir_all(&dir);
+   }
 }

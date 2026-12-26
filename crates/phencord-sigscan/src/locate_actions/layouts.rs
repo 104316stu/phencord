@@ -268,9 +268,11 @@ pub(super) fn derive_app_platform_and_weak_self(
    let mut aw_funcs = active_win_funcs.clone();
    let mut aw_refs = active_win_ref_vas.to_vec();
    if aw_funcs.is_empty() && img.arch == Arch::X64 && !active_win_target_vas.is_empty() {
-      for (site, func) in find_x64_xmm_rip_refs(img, active_win_target_vas) {
-         aw_funcs.insert(func);
-         aw_refs.push(site);
+      for site in crate::index::x64_xmm_rip_refs(img, active_win_target_vas) {
+         if let Some(r) = img.find_function(site) {
+            aw_funcs.insert((r.start, r.end));
+            aw_refs.push(site);
+         }
       }
    }
    let (aw_plat_off, active_slot) = match only(aw_funcs.iter().copied()) {
@@ -315,25 +317,6 @@ fn decode_open_url_platform_off(img: &BinaryImage<'_>, va: u64) -> Option<usize>
    loads
       .windows(2)
       .find_map(|w| (w[1] == w[0] + 8).then_some(w[0] as usize))
-}
-
-fn find_x64_xmm_rip_refs(img: &BinaryImage<'_>, targets: &HashSet<u64>) -> Vec<(u64, Func)> {
-   let mut out = Vec::new();
-   let bytes = img.text.bytes;
-   let base = img.text.va;
-   for i in 0..bytes.len().saturating_sub(7) {
-      if bytes[i] == 0x0F && bytes[i + 1] == 0x10 && (bytes[i + 2] & 0xC7) == 0x05 {
-         let disp = i32::from_le_bytes(bytes[i + 3..i + 7].try_into().unwrap_or([0; 4]));
-         let site = base + i as u64;
-         let dst = (site + 7).wrapping_add(disp as i64 as u64);
-         if targets.contains(&dst) {
-            if let Some(r) = img.find_function(site) {
-               out.push((site, (r.start, r.end)));
-            }
-         }
-      }
-   }
-   out
 }
 
 fn decode_active_window_slot(

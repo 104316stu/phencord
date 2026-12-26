@@ -414,6 +414,9 @@ pub trait PluginV2: Plugin {
       cx.with_v1(|v1| self.on_edit_message(v1, content))
    }
 
+   /// Hears every message Discord reads. A plugin that is switched on later
+   /// hears the last ones first, see
+   /// [`was_read_before`](crate::helpers::was_read_before).
    fn on_incoming_message_v2(
       &mut self,
       cx: &mut CxV2<'_, Self::Settings>,

@@ -27,7 +27,7 @@ pub struct AutoDndSettings {
    #[setting(
         key = "statusToSet",
         label = "Status To Set",
-        description = "Status to set while playing a game",
+        description = "Status you get while you play a game. If you are invisible, nothing changes.",
         default = "dnd",
         options = [
             ("Online", "online"),
@@ -155,7 +155,7 @@ pub fn resolve_auto_dnd_transition(
 #[phencord_sdk::plugin_v2(
     id = "autoDndWhilePlaying.discordDesktop",
     name = "AutoDNDWhilePlaying",
-    description = "Automatically updates your online status (online, idle, dnd) when launching games",
+    description = "Switches you to Do Not Disturb during games and restores your old status afterwards, unless you picked another one while playing",
     authors = ["aerosstube"],
     tags = ["Activity", "Utility"],
     default_enabled = false,

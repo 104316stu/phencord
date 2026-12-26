@@ -1,0 +1,59 @@
+/**
+ * @name Cord Garden
+ * @author aerosstube
+ * @description A garden raked in cord, warm stones on deep teal
+ * @version 1.0.0
+ */
+:root {
+  --phencord-bg-image: "backgrounds/cord-garden.webp";
+  --phencord-bg-fit: "cover";
+  --phencord-bg-blur: 0;
+}
+
+.theme-dark {
+  --background-tertiary: #04161a;
+  --background-secondary: #06232a;
+  --background-primary: #0a2f36;
+  --background-floating: #0c343b;
+  --background-modifier-hover: rgba(124, 216, 208, 0.09);
+  --background-modifier-selected: rgba(124, 216, 208, 0.17);
+  --ui-border-color: rgba(124, 216, 208, 0.13);
+
+  --text-1: #f3fbf9;
+  --text-2: #cfe4e2;
+  --text-3: #8db1b0;
+  --text-4: #54797b;
+  --interactive-normal: #b4cfcd;
+  --interactive-hover: #f3fbf9;
+
+  --accent: #f2895f;
+  --text-link: #6fd6cf;
+  --text-brand: #f2895f;
+
+  --phencord-bg-opacity: 0.76;
+  --phencord-bg-dim: 0.12;
+}
+
+.theme-light {
+  --background-tertiary: #d5e6e5;
+  --background-secondary: #eaf3f2;
+  --background-primary: #f6fbfa;
+  --background-floating: #ffffff;
+  --background-modifier-hover: rgba(6, 74, 82, 0.1);
+  --background-modifier-selected: rgba(6, 74, 82, 0.16);
+  --ui-border-color: rgba(6, 74, 82, 0.14);
+
+  --text-1: #06252b;
+  --text-2: #21444a;
+  --text-3: #496a6b;
+  --text-4: #8fabad;
+  --interactive-normal: #3b5f64;
+  --interactive-hover: #06252b;
+
+  --accent: #c65a30;
+  --text-link: #0b6e74;
+  --text-brand: #c65a30;
+
+  --phencord-bg-opacity: 0.84;
+  --phencord-bg-dim: 0;
+}

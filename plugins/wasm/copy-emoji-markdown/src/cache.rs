@@ -37,7 +37,6 @@ pub const MAX_CACHED_GUILD_EMOJIS: usize = 2048;
 const MAX_GUILDS_IN_READY: usize = 128;
 const MAX_EMOJIS_PER_GUILD_PAYLOAD: usize = 512;
 const MAX_REACTIONS_PER_MESSAGE: usize = 32;
-const MAX_REST_MESSAGES_PER_BATCH: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GuildEmojiMeta {
@@ -148,40 +147,6 @@ fn deserialize_ready_guilds<'de, D: Deserializer<'de>>(
    d: D,
 ) -> Result<Vec<GuildEmojisPayload>, D::Error> {
    Ok(deserialize_opt_bounded_vec(d, MAX_GUILDS_IN_READY)?.unwrap_or_default())
-}
-
-/// Parses a `ChannelMessages` REST body (array or single message object)
-/// without a DOM.
-pub(crate) fn parse_channel_messages_json(raw: &str) -> Vec<MessagePayload> {
-   let trimmed = raw.trim_start();
-   if trimmed.starts_with('[') {
-      struct MsgListVisitor;
-      impl<'de> Visitor<'de> for MsgListVisitor {
-         type Value = Vec<MessagePayload>;
-         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a JSON array of messages")
-         }
-         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut out = Vec::new();
-            while out.len() < MAX_REST_MESSAGES_PER_BATCH {
-               let Some(msg) = seq.next_element::<MessagePayload>()? else {
-                  return Ok(out);
-               };
-               out.push(msg);
-            }
-            while seq.next_element::<IgnoredAny>()?.is_some() {}
-            Ok(out)
-         }
-      }
-      let mut de = serde_json::Deserializer::from_str(trimmed);
-      de.deserialize_seq(MsgListVisitor).unwrap_or_default()
-   } else if trimmed.starts_with('{') {
-      serde_json::from_str::<MessagePayload>(trimmed)
-         .into_iter()
-         .collect()
-   } else {
-      Vec::new()
-   }
 }
 
 #[derive(Debug, Default)]
@@ -323,53 +288,35 @@ impl EmojiCache {
       out
    }
 
-   pub(crate) fn record_message(&mut self, msg: &MessagePayload, is_update: bool) {
+   /// Takes in what Discord knows about a message now. A partial update can
+   /// omit `content` or `reactions`.
+   pub(crate) fn record_message(&mut self, msg: &MessagePayload) {
       let Some(id) = msg.id.as_deref().and_then(validate_snowflake) else {
          return;
       };
-      let mut entry = if is_update {
-         let existing = self.messages.get(id);
-         let content = match msg.content.as_deref() {
-            Some(text) => {
-               let mut extracted = Vec::new();
-               extract_custom_emojis_from_content(text, &mut extracted);
-               extracted
-            },
-            None => existing.map(|e| e.content.clone()).unwrap_or_default(),
-         };
-         let reactions = match msg.reactions.as_deref() {
-            Some(rxs) => self.extract_reaction_emojis(rxs),
-            None => existing.map(|e| e.reactions.clone()).unwrap_or_default(),
-         };
-         CachedMessageEmojis {
-            content,
-            reactions,
-            combined: Vec::new(),
-         }
-      } else {
-         let mut content = Vec::new();
-         if let Some(text) = msg.content.as_deref() {
-            extract_custom_emojis_from_content(text, &mut content);
-         }
-         let reactions = msg
-            .reactions
-            .as_deref()
-            .map(|rxs| self.extract_reaction_emojis(rxs))
-            .unwrap_or_default();
-         CachedMessageEmojis {
-            content,
-            reactions,
-            combined: Vec::new(),
-         }
+      let known = self.messages.get(id);
+      let content = match msg.content.as_deref() {
+         Some(text) => {
+            let mut out = Vec::new();
+            extract_custom_emojis_from_content(text, &mut out);
+            out
+         },
+         None => known.map(|e| e.content.clone()).unwrap_or_default(),
+      };
+      let mut entry = CachedMessageEmojis {
+         content,
+         reactions: match msg.reactions.as_deref() {
+            Some(reactions) => self.extract_reaction_emojis(reactions),
+            None => known.map(|e| e.reactions.clone()).unwrap_or_default(),
+         },
+         combined: Vec::new(),
       };
       entry.rebuild_combined();
       if entry.combined.is_empty() {
-         if is_update && (msg.content.is_some() || msg.reactions.is_some()) {
-            self.remove_message(id);
-         }
-         return;
+         self.remove_message(id);
+      } else {
+         self.insert_message_entry(id, entry);
       }
-      self.insert_message_entry(id, entry);
    }
 
    pub(crate) fn add_reaction(&mut self, payload: &ReactionEventPayload) {

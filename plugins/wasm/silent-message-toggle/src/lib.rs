@@ -6,6 +6,7 @@
 use phencord_sdk::{
    Cx,
    CxV2,
+   ParentTarget,
    Plugin,
    PluginError,
    PluginManifest,
@@ -17,6 +18,7 @@ use phencord_sdk::{
    UiColor,
    UiElement,
    UiIconButtonSpec,
+   UiInsert,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
@@ -27,8 +29,9 @@ use phencord_sdk::{
 use serde_json::Value;
 
 pub const ACTION_TOGGLE_SILENT: &str = "toggle_silent";
-pub const SILENT_PREFIX: &str = "@silent ";
-pub const DISCORD_MAX_CHARS: usize = 2000;
+/// The flag of a message that reaches people without a notification. Discord
+/// sets it itself when somebody types `@silent` in front of a message.
+pub const SUPPRESS_NOTIFICATIONS: u64 = 1 << 12;
 const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
@@ -36,50 +39,25 @@ pub struct SilentMessageToggleSettings {
    #[setting(
       key = "persistState",
       label = "Persist State",
-      description = "Whether to persist the state of the silent message toggle when changing channels",
+      description = "Keep sending silently after you open another channel",
       default = false
    )]
    pub persist_state: bool,
    #[setting(
       key = "autoDisable",
       label = "Auto Disable",
-      description = "Automatically disable the silent message toggle again after sending one",
+      description = "Go back to normal messages after one silent message",
       default = true
    )]
    pub auto_disable:  bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum SilentRewrite {
-   Skip,
-   AlreadySilent,
-   Prefixed(String),
-}
-
-fn rewrite_silent_content(content: &str) -> SilentRewrite {
-   let trimmed = content.trim_start();
-   if trimmed.is_empty() || trimmed.starts_with('/') {
-      return SilentRewrite::Skip;
-   }
-   if let Some(rest) = trimmed.strip_prefix("@silent") {
-      if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-         return SilentRewrite::AlreadySilent;
-      }
-   }
-   if SILENT_PREFIX.chars().count() + content.chars().count() > DISCORD_MAX_CHARS {
-      return SilentRewrite::Skip;
-   }
-   let mut out = String::with_capacity(SILENT_PREFIX.len() + content.len());
-   out.push_str(SILENT_PREFIX);
-   out.push_str(content);
-   SilentRewrite::Prefixed(out)
-}
-
-/// Targets `composer-area` via either `element_id` or `automation_id`.
+/// The row with the gift, GIF and emoji buttons in the message box.
 pub fn silent_toggle_targets() -> Vec<UiTarget> {
-   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-      "composer-area".to_owned(),
-   ))]
+   vec![UiTarget::ParentOf(ParentTarget {
+      child: UiLeafTarget::Id("emoji-tooltip".to_owned()),
+      depth: 1,
+   })]
 }
 
 /// Builds the composer toggle button using `BellSlash` when silent and `Bell`
@@ -137,7 +115,7 @@ fn find_chat_pane_key(ancestors: &[UiAncestorInfo]) -> u64 {
 #[phencord_sdk::plugin_v2(
     id = "silentMessageToggle",
     name = "SilentMessageToggle",
-    description = "Adds a button to the chat bar to toggle sending a silent message.",
+    description = "Puts a bell button by the message box for sending without a notification",
     authors = ["aerosstube"],
     tags = ["Chat", "Utility"],
     default_enabled = false,
@@ -203,7 +181,8 @@ impl PluginV2 for SilentMessageToggle {
    }
 
    fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.enabled || node.matched_target_idx != 0 {
+      // Where one may not write, Discord leaves the row empty.
+      if !self.enabled || node.matched_target_idx != 0 || node.child_count == 0 {
          return Vec::new();
       }
       let pane_key = find_chat_pane_key(&node.ancestors);
@@ -217,7 +196,10 @@ impl PluginV2 for SilentMessageToggle {
          }
          self.last_pane_key = pane_key;
       }
-      vec![UiOp::PushElement(silent_toggle_button(self.silent))]
+      vec![UiOp::InsertElement(UiInsert {
+         index:   0,
+         element: silent_toggle_button(self.silent),
+      })]
    }
 
    fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
@@ -239,34 +221,27 @@ impl PluginV2 for SilentMessageToggle {
       let Ok(mut msg) = serde_json::from_str::<Value>(payload_json) else {
          return Verdict::Pass;
       };
-      let Some(content) = msg.get("content").and_then(Value::as_str) else {
+      let Some(message) = msg
+         .as_object_mut()
+         .filter(|m| m.get("content").is_some_and(Value::is_string))
+      else {
          return Verdict::Pass;
       };
-      let auto_disable = cx.settings().auto_disable;
-      match rewrite_silent_content(content) {
-         SilentRewrite::Skip => Verdict::Pass,
-         SilentRewrite::AlreadySilent => {
-            if auto_disable {
-               self.silent = false;
-               let _ = cx.ui().request_refresh();
-            }
-            Verdict::Pass
-         },
-         SilentRewrite::Prefixed(updated) => {
-            let Some(obj) = msg.as_object_mut() else {
-               return Verdict::Pass;
-            };
-            obj.insert("content".to_owned(), Value::String(updated));
-            let Ok(encoded) = serde_json::to_string(&msg) else {
-               return Verdict::Pass;
-            };
-            if auto_disable {
-               self.silent = false;
-               let _ = cx.ui().request_refresh();
-            }
-            Verdict::Modified(encoded)
-         },
+      let flags = message.get("flags").and_then(Value::as_u64).unwrap_or(0);
+      let verdict = if flags & SUPPRESS_NOTIFICATIONS != 0 {
+         Verdict::Pass
+      } else {
+         message.insert("flags".to_owned(), (flags | SUPPRESS_NOTIFICATIONS).into());
+         let Ok(encoded) = serde_json::to_string(&msg) else {
+            return Verdict::Pass;
+         };
+         Verdict::Modified(encoded)
+      };
+      if cx.settings().auto_disable {
+         self.silent = false;
+         let _ = cx.ui().request_refresh();
       }
+      verdict
    }
 }
 

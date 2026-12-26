@@ -1,0 +1,104 @@
+title: Phencord: plugins, themes and wallpapers for Discord Phoenix
+description: A free mod for Discord Phoenix, the new native Discord. {{counted}} Vencord-style plugins, .theme.css themes and wallpapers for Windows and Mac, part of it for Linux.
+sources: README.md docs/PLUGINS.md docs/site/pages/home.html
+
+<section class="hero">
+{{phoenix}}
+<div class="bird"><div data-bird data-bird-stage=".bird"></div></div>
+<div class="words">
+{{cord-down}}
+<h1>Plugins, themes and wallpapers for Discord Phoenix</h1>
+<p class="lead"><a href="/phoenix/">Discord's new native app</a> does not load <a href="/vencord/">Vencord or BetterDiscord</a>. Phencord is a free mod made for it, with {{counted}} plugins.</p>
+</div>
+{{get hero}}
+<p class="also">Version {{version}}, free and open source, for <a href="/install/#files">Windows, macOS and Linux</a>.<br>Your regular Discord stays as it is.<br>Mods are against Discord's terms, and the file is not signed. <a href="/install/#before-you-install">Read this first</a></p>
+<button class="hint" type="button" data-dyes="{{dyes}}" hidden>Click the bird for other colors</button>
+<script type="module" src="/bird.js"></script>
+</section>
+
+<figure class="compare">
+<div class="frame">
+{{compare discord-phoenix-with-phencord | discord-phoenix | Discord Phoenix with Phencord. A mountain wallpaper shows through the chat, the list includes channels you cannot open, and names appear next to the reactions | The same window in plain Discord Phoenix}}
+</div>
+<figcaption>Drag the cord. Phencord is on the left, plain Discord Phoenix on the right. The people and the server are made up.</figcaption>
+</figure>
+
+<section class="part">
+<div class="side">
+<div>
+<h2>{{counted}} plugins with the names you know</h2>
+<p>The names and ideas come from Vencord, the code is new and written in Rust. You turn plugins on in Discord's own settings, most of them without a restart.</p>
+<p class="go"><a href="/plugins/">All plugins, and what works on your system</a></p>
+</div>
+{{shot phencord-plugins-page | Phencord's Plugins page in the Discord Phoenix settings, with a switch for every plugin | half | coral}}
+</div>
+<ul class="known">
+{{known fakenitro | sends emoji and stickers from any server as pictures.}}
+{{known show-hidden-channels | lists channels you cannot open and shows who is in the voice channels.}}
+{{known message-logger | shows what a message said before it was edited. Deleted messages are not kept.}}
+{{known who-reacted | shows names next to each reaction.}}
+{{known silent-typing | hides that you are typing.}}
+{{known no-track | stops the usage reports Discord sends about you.}}
+{{known clear-urls | takes the tracking parts out of links you send.}}
+{{known volume-booster | makes a quiet friend up to four times as loud.}}
+{{known image-zoom | zooms in on pictures up to 50x.}}
+</ul>
+</section>
+
+<section class="part">
+<div class="side low">
+<h2>Twelve themes are built in</h2>
+<p class="soft">Seven of them bring a wallpaper. Your .theme.css files made for Vencord and BetterDiscord work here too, they change the colors but not the layout. <a href="/themes/">All themes, and how to add your own</a></p>
+</div>
+{{wallpaper-themes}}
+</section>
+
+<section class="part side flip">
+{{shot wallpaper-30 | A chat in Discord Phoenix with a mountain sunset behind the messages | half | lilac}}
+<div>
+<h2>Or your own picture behind the whole window</h2>
+<p>Phencord makes a theme of it, with colors that go with the picture. You choose how much of it shows through. Works on Windows and on Macs with Apple Silicon.</p>
+<p class="go"><a href="/wallpapers/">Set a wallpaper</a></p>
+</div>
+</section>
+
+<section class="part">
+<div class="sheet">
+<h2 id="what-works-where">What works where</h2>
+{{where}}
+<p class="soft">Counted for Discord Phoenix {{phoenix-version}} by reading the code of each plugin. On Windows and on a Mac with Apple Silicon we also tried most of them in Discord. On Windows on ARM and Linux on ARM, Phencord has no settings pages yet.</p>
+</div>
+</section>
+
+<section class="part side">
+<div>
+<h2>The installer does the rest</h2>
+<p>It downloads a separate Discord Phoenix and adds Phencord to it. You only have to sign in.</p>
+<p class="go"><a href="/install/">Install, update, remove</a></p>
+</div>
+{{window installer-half | The installer in the middle of the download. Half of a phoenix is strung with cord on a board, the rest is only pins, and the card with the cord says 127 of 254 MB}}
+</section>
+
+<section class="part">
+<div class="sheet">
+<h2>Read this before you install</h2>
+<div class="notes">
+<div><h3>Your account</h3><p>Client mods are against Discord's Terms of Service. If losing your account would hurt, do not use one.</p></div>
+<div><h3>Windows and macOS will warn you</h3><p>The files are not signed, because a certificate costs money every year. <a href="/install/#the-warnings">What to click</a></p></div>
+<div><h3>What plugins are allowed to do</h3><p>All of them except FakeNitro run in a sandbox and cannot open your files. FakeNitro is native code like Phencord itself, and it is on from the start.</p></div>
+<div><h3>What it sends</h3><p>Nothing about you. Phencord only asks GitHub and Discord for new versions. A few plugins use an online service of their own once you turn them on.</p></div>
+</div>
+</div>
+</section>
+
+<section class="part questions">
+<h2>Questions</h2>
+<div>
+{{readme Questions}}
+</div>
+</section>
+
+<section class="part end">
+<h2>Try it next to your regular Discord</h2>
+<div class="both">{{get}}{{tag Source code | {github}}}</div>
+</section>

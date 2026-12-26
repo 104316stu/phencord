@@ -10,20 +10,39 @@ use std::{
 };
 
 use phencord_common::PhencordPaths;
+use phencord_sigscan::{
+   Arch,
+   BinaryFormat,
+   BinaryImage,
+   ScanReport,
+   locate_all,
+   patcher,
+};
 use phencord_updater::{
+   BUILD_STAMP,
+   BuiltinPluginsCheck,
+   CURRENT_VERSION,
    ReleaseInfo,
    UpdateChannel,
    github::expected_release_asset_pattern,
 };
 
 use super::{
+   InstalledBuild,
    ops::{
       cleanup_managed_dirs,
-      launch_phencord,
+      fits,
       prewarm_signatures,
+      uninstall_with,
    },
    payload::materialize_payload_file,
-   target::validate_phoenix_target,
+   target::{
+      collect_snapshot,
+      collect_snapshot_in,
+      compare_build,
+      plugin_trouble,
+      validate_phoenix_target,
+   },
    update::{
       can_self_update_release,
       open_external_url,
@@ -100,12 +119,10 @@ fn validate_phoenix_target_rejects_arbitrary_binaries() {
    let arbitrary = root.join("evil.sh");
    fs::write(&arbitrary, "#!/bin/sh\necho pwn\n").unwrap();
    assert!(validate_phoenix_target(&arbitrary).is_err());
-   assert!(launch_phencord(&arbitrary, false).is_err());
 
    #[cfg(unix)]
    {
       assert!(validate_phoenix_target(Path::new("/bin/sh")).is_err());
-      assert!(launch_phencord(Path::new("/bin/sh"), false).is_err());
    }
 
    // Fake bundle containing a shell script instead of native binary must be
@@ -322,26 +339,13 @@ fn find_all_installs_deduplicates_by_canonical_executable() {
          "#!/bin/sh\nexec \"$(dirname \"$0\")/bin/discord-phoenix\" \"$@\"\n",
       )
       .unwrap();
-      super::target::push_install_if_unique(
-         &mut found,
-         &mut seen,
-         "Discord Development",
-         elf,
-         false,
-      );
-      super::target::push_install_if_unique(
-         &mut found,
-         &mut seen,
-         "Discord Development",
-         wrapper,
-         false,
-      );
+      super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", elf);
+      super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", wrapper);
       super::target::push_install_if_unique(
          &mut found,
          &mut seen,
          "Discord Development",
          root.clone(),
-         false,
       );
       assert_eq!(found.len(), 1);
    }
@@ -354,20 +358,8 @@ fn find_all_installs_deduplicates_by_canonical_executable() {
       fs::write(app.join("Contents/Info.plist"), b"<plist/>").unwrap();
       // Minimal Mach-O 64-bit little-endian magic header (`MH_MAGIC_64`).
       fs::write(&exe, 0xFEED_FACFu32.to_le_bytes()).unwrap();
-      super::target::push_install_if_unique(
-         &mut found,
-         &mut seen,
-         "Discord Development",
-         app,
-         false,
-      );
-      super::target::push_install_if_unique(
-         &mut found,
-         &mut seen,
-         "Discord Development",
-         exe,
-         false,
-      );
+      super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", app);
+      super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", exe);
       assert_eq!(found.len(), 1);
    }
 
@@ -380,15 +372,8 @@ fn find_all_installs_deduplicates_by_canonical_executable() {
          &mut seen,
          "Discord Development",
          root.clone(),
-         false,
       );
-      super::target::push_install_if_unique(
-         &mut found,
-         &mut seen,
-         "Discord Development",
-         exe,
-         false,
-      );
+      super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", exe);
       assert_eq!(found.len(), 1);
    }
 
@@ -525,6 +510,48 @@ fn cleanup_managed_dirs_removes_builtin_preserves_user_data_and_blocks_symlink()
    let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn an_uninstall_takes_the_files_only_after_discord_is_clean() {
+   let root = temp_dir("uninstall-order");
+   let paths = PhencordPaths::from_root(root.join("home"));
+   paths.ensure_dirs().unwrap();
+   let plugin = paths.builtin_plugins_dir().join("builtin.wasm");
+   let put_plugin = || {
+      fs::create_dir_all(paths.builtin_plugins_dir()).unwrap();
+      fs::write(&plugin, b"B").unwrap();
+   };
+   let clean = || Ok("Discord is clean.".to_owned());
+   let clean_up = || cleanup_managed_dirs(&paths);
+
+   // Discord cannot be changed, and Phencord in it goes on with its plugins.
+   put_plugin();
+   let failed = uninstall_with(|| Err(anyhow::anyhow!("locked")), || true, clean_up);
+   assert_eq!(failed.unwrap_err().to_string(), "locked");
+   assert!(plugin.exists() && paths.cache_dir.exists());
+
+   // Another Discord goes on with the same plugins.
+   let said = uninstall_with(clean, || false, clean_up);
+   assert_eq!(said.unwrap(), "Discord is clean.");
+   assert!(plugin.exists() && paths.cache_dir.exists());
+
+   let said = uninstall_with(clean, || true, clean_up);
+   assert_eq!(said.unwrap(), "Discord is clean.");
+   assert!(!plugin.exists() && !paths.cache_dir.exists());
+
+   // Something is in the way of the plugins. The rest goes all the same.
+   fs::create_dir_all(&paths.cache_dir).unwrap();
+   fs::write(paths.builtin_plugins_dir(), b"a file").unwrap();
+   let said = uninstall_with(clean, || true, clean_up).unwrap();
+   assert!(said.starts_with("Discord is clean. (some files"), "{said}");
+   assert!(!paths.cache_dir.exists());
+   fs::remove_file(paths.builtin_plugins_dir()).unwrap();
+   fs::write(&paths.cache_dir, b"a file").unwrap();
+   let said = uninstall_with(clean, || true, clean_up).unwrap();
+   assert!(said.contains("failed to remove"), "{said}");
+
+   let _ = fs::remove_dir_all(&root);
+}
+
 /// Smallest arm64 Mach-O the scanner parses, 64 bytes of code and no symbols.
 fn tiny_macho() -> Vec<u8> {
    let mut buf = vec![0u8; 0x140];
@@ -596,4 +623,198 @@ fn install_scans_once_and_leaves_the_report_for_the_first_start() {
    assert_eq!(fs::read_to_string(report).unwrap(), json.trim_end());
 
    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_installer_offers_its_own_build_but_never_goes_back() {
+   let state = |stamp: Option<&str>| compare_build(BUILD_STAMP, stamp).0;
+   assert_eq!(
+      compare_build(BUILD_STAMP, Some(BUILD_STAMP)),
+      (InstalledBuild::Current, Some(CURRENT_VERSION.to_owned()))
+   );
+   // Libraries before v0.3.6 do not say what they are.
+   assert_eq!(
+      compare_build(BUILD_STAMP, None),
+      (InstalledBuild::Older, None)
+   );
+   assert_eq!(
+      state(Some("phencord-build[0.0.1 beta 0123abc]")),
+      InstalledBuild::Older
+   );
+   assert_eq!(
+      state(Some("phencord-build[999.0.0 beta 0123abc]")),
+      InstalledBuild::Newer
+   );
+   let other_commit = format!("phencord-build[{CURRENT_VERSION} nightly 0000000]");
+   assert_eq!(state(Some(&other_commit)), InstalledBuild::Older);
+}
+
+#[test]
+fn a_nightly_build_is_between_two_releases_and_after_yesterday() {
+   // From the oldest to the newest.
+   let builds = [
+      "phencord-build[0.3.6 beta 1111111]",
+      "phencord-build[0.3.7-nightly.20261223.9 nightly 2222222]",
+      "phencord-build[0.3.7-nightly.20261224.10 nightly 3333333]",
+      "phencord-build[0.3.7-nightly.20261224.11 nightly 4444444]",
+      "phencord-build[0.3.7 beta 5555555]",
+      "phencord-build[0.3.8-nightly.20261225.12 nightly 6666666]",
+   ];
+   for (own_age, own) in builds.iter().enumerate() {
+      for (there_age, there) in builds.iter().enumerate() {
+         let expected = match there_age.cmp(&own_age) {
+            std::cmp::Ordering::Less => InstalledBuild::Older,
+            std::cmp::Ordering::Equal => InstalledBuild::Current,
+            std::cmp::Ordering::Greater => InstalledBuild::Newer,
+         };
+         let (state, _) = compare_build(own, Some(there));
+         assert_eq!(state, expected, "{own} finds {there}");
+      }
+   }
+}
+
+/// A Discord Phoenix without Phencord, as this system has it.
+fn plain_phoenix(root: &std::path::Path) -> PathBuf {
+   #[cfg(target_os = "macos")]
+   {
+      let app = root.join("Discord Development.app");
+      let exe = app.join("Contents/MacOS/Discord Development");
+      fs::create_dir_all(exe.parent().unwrap()).unwrap();
+      fs::write(app.join("Contents/Info.plist"), b"<plist/>").unwrap();
+      fs::write(&exe, 0xFEED_FACFu32.to_le_bytes()).unwrap();
+      app
+   }
+   #[cfg(target_os = "windows")]
+   {
+      let exe = root.join("DiscordDevelopment.exe");
+      fs::write(&exe, b"MZ\x90\x00").unwrap();
+      exe
+   }
+   #[cfg(all(unix, not(target_os = "macos")))]
+   {
+      let exe = root.join("bin/discord-phoenix");
+      fs::create_dir_all(exe.parent().unwrap()).unwrap();
+      fs::write(&exe, b"\x7fELF\x02\x01\x01\x00").unwrap();
+      exe
+   }
+}
+
+#[test]
+fn a_discord_named_by_the_user_is_on_the_list_and_chosen() {
+   let root = temp_dir("chosen");
+   let app = plain_phoenix(&root);
+
+   let snap = collect_snapshot(Some(&app)).unwrap();
+   let path = app.display().to_string();
+   assert_eq!(snap.chosen.as_deref(), Some(path.as_str()));
+   let install = snap.installs.iter().find(|i| i.path == path).unwrap();
+   assert_eq!(install.label, "Chosen by you");
+   assert_eq!(
+      (install.phencord, install.phencord_version.as_deref()),
+      (InstalledBuild::None, None)
+   );
+   assert!(!install.is_usual);
+
+   // Without a word from the page it is one of the usual places, if any, and a
+   // wrong path is an error.
+   let before = snap.number;
+   let snap = collect_snapshot(None).unwrap();
+   assert!(snap.number > before);
+   assert!(snap.installs.iter().all(|i| i.path != path));
+   assert_eq!(snap.chosen.is_some(), !snap.installs.is_empty());
+   assert!(collect_snapshot(Some(&root.join("nothing"))).is_err());
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+/// Scripts make the settings before Phencord is in Discord for the first time.
+#[test]
+fn phencord_was_here_when_it_has_run_in_discord() {
+   let root = temp_dir("was-here");
+   let paths = PhencordPaths::from_root(root.join("home"));
+   let was_here = || collect_snapshot_in(&paths, None).unwrap().was_here;
+   assert!(!was_here());
+   paths.ensure_dirs().unwrap();
+   fs::write(&paths.config_file, "{}").unwrap();
+   assert!(!was_here());
+   fs::write(&paths.log_file, "").unwrap();
+   assert!(was_here());
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_usual_discord_is_refused_until_it_has_phencord_from_before() {
+   let root = temp_dir("usual");
+   let app = plain_phoenix(&root);
+   let exe = validate_phoenix_target(&app).unwrap().canon_exe;
+   let resources = if cfg!(target_os = "macos") {
+      "../Resources"
+   } else {
+      "resources"
+   };
+   let resources = exe.with_file_name(resources);
+   fs::create_dir_all(&resources).unwrap();
+   assert!(validate_phoenix_target(&app).is_ok());
+
+   fs::write(resources.join("app.asar"), b"").unwrap();
+   // Without a library to put in, so nothing is changed or signed here.
+   let patch = || patcher::patch_install(&app, &root.join("no library"));
+   for refused in [validate_phoenix_target(&app).map(drop), patch().map(drop)] {
+      let said = refused.unwrap_err().to_string();
+      assert!(said.starts_with("This is the usual Discord."), "{said}");
+   }
+
+   #[cfg(target_os = "macos")]
+   {
+      let mut program = tiny_macho();
+      patcher::macho_inject_load_dylib(&mut program, patcher::MACOS_DYLIB_LOAD_PATH).unwrap();
+      fs::write(&exe, program).unwrap();
+      fs::write(exe.with_file_name("libphencord.dylib"), b"").unwrap();
+      assert!(patcher::is_patched(&app));
+      let snap = collect_snapshot(Some(&app)).unwrap();
+      let mut installs = snap.installs.iter();
+      let removable = installs.find(|i| Some(&i.path) == snap.chosen.as_ref());
+      let removable = removable.unwrap();
+      assert!(removable.is_usual && removable.phencord == InstalledBuild::Older);
+      let said = patch().unwrap_err().to_string();
+      assert!(said.starts_with("This is the usual Discord."), "{said}");
+   }
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn discord_for_arm_has_no_pages_to_look_for_except_on_a_mac() {
+   let bytes = tiny_macho();
+   let mut report = locate_all(&BinaryImage::from_bytes(&bytes).unwrap());
+   assert!(!fits(&report));
+   report.access_gate = Ok(Default::default());
+   let fits_as = |format, arch| {
+      fits(&ScanReport {
+         format,
+         arch,
+         ..report.clone()
+      })
+   };
+   assert!(fits_as(BinaryFormat::Pe, Arch::Arm64));
+   assert!(fits_as(BinaryFormat::Elf, Arch::Arm64));
+   assert!(!fits_as(BinaryFormat::MachO, Arch::Arm64));
+   assert!(!fits_as(BinaryFormat::Pe, Arch::X64));
+
+   report.settings = Ok(Default::default());
+   assert!(!fits(&report));
+   report.gpui = Ok(Default::default());
+   assert!(fits(&report));
+}
+
+#[test]
+fn damaged_plugins_are_told_in_numbers() {
+   let tell = |bad, all| plugin_trouble(Some(BuiltinPluginsCheck { all, bad }));
+   assert_eq!(tell(0, 140), None);
+   assert_eq!(
+      tell(3, 140).unwrap(),
+      "3 of 140 plugin files are missing or damaged."
+   );
+   // Nothing left, or not even the list of them.
+   assert_eq!(tell(140, 140).unwrap(), "The plugin files are missing.");
+   assert_eq!(plugin_trouble(None), tell(140, 140));
 }

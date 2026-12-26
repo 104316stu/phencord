@@ -34,17 +34,16 @@ pub(super) fn locate_page_setters(
          if page_offset < 0x1000 {
             // `strb w1, [x0, #page_offset]` = 0x3900_0001 | (page_offset << 10)
             let pat = 0x3900_0001u32 | ((page_offset as u32) << 10);
-            for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-               let w = u32::from_le_bytes(*chunk);
+            candidates = crate::index::rodata::scan_u32_words(bytes, |idx, w, local| {
                if w == pat {
-                  let va = base_va + (i as u64) * 4;
-                  if let Some(range) = img.find_function(va) {
-                     if va.saturating_sub(range.start) <= 48 {
-                        candidates.push(range.start);
+                  let va = base_va + (idx as u64) * 4;
+                  if let Some(r) = img.find_function(va) {
+                     if va.saturating_sub(r.start) <= 48 {
+                        local.push(r.start);
                      }
                   }
                }
-            }
+            });
          }
       },
       Arch::X64 => {
@@ -52,22 +51,33 @@ pub(super) fn locate_page_setters(
          // off], dl` (Win64: 88 91 <off32>)
          let off_bytes = (page_offset as u32).to_le_bytes();
          if bytes.len() >= 8 {
-            for i in 0..bytes.len() - 7 {
-               let sysv = bytes[i] == 0x40
-                  && bytes[i + 1] == 0x88
-                  && bytes[i + 2] == 0xB7
-                  && bytes[i + 3..i + 7] == off_bytes;
-               let win =
-                  bytes[i] == 0x88 && bytes[i + 1] == 0x91 && bytes[i + 2..i + 6] == off_bytes;
-               if sysv || win {
-                  let va = base_va + i as u64;
-                  if let Some(range) = img.find_function(va) {
-                     if va.saturating_sub(range.start) <= 48 {
-                        candidates.push(range.start);
+            candidates =
+               crate::index::rodata::scan_all_pattern_matches(bytes, &off_bytes, |p, local| {
+                  let hit_i = if p >= 3
+                     && p < bytes.len() - 4
+                     && bytes[p - 3] == 0x40
+                     && bytes[p - 2] == 0x88
+                     && bytes[p - 1] == 0xB7
+                  {
+                     Some(p - 3)
+                  } else if p >= 2
+                     && p < bytes.len() - 5
+                     && bytes[p - 2] == 0x88
+                     && bytes[p - 1] == 0x91
+                  {
+                     Some(p - 2)
+                  } else {
+                     None
+                  };
+                  if let Some(i) = hit_i {
+                     let va = base_va + i as u64;
+                     if let Some(r) = img.find_function(va) {
+                        if va.saturating_sub(r.start) <= 48 {
+                           local.push(r.start);
+                        }
                      }
                   }
-               }
-            }
+               });
          }
       },
    }
@@ -202,31 +212,37 @@ fn locate_delegated_page_setters(img: &BinaryImage<'_>, page_offset: usize) -> V
    match img.arch {
       Arch::Arm64 if page_offset < 0x1000 => {
          let imm_bits = (page_offset as u32) << 10;
-         for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-            let w = u32::from_le_bytes(*chunk);
+         let hits = crate::index::rodata::scan_u32_words(bytes, |idx, w, local| {
             if (w & 0xFFFF_FC00) == (0x3900_0000 | imm_bits) && ((w >> 5) & 0x1F) != 31 {
-               if let Some(r) = img.find_function(base_va + (i as u64) * 4) {
+               if let Some(r) = img.find_function(base_va + (idx as u64) * 4) {
                   if (0x80..=0x300).contains(&(r.end - r.start)) {
-                     helpers.insert(r.start);
+                     local.push(r.start);
                   }
                }
             }
-         }
+         });
+         helpers.extend(hits);
       },
       Arch::X64 => {
          let off_bytes = (page_offset as u32).to_le_bytes();
-         for i in 2..bytes.len().saturating_sub(4) {
-            if bytes[i..i + 4] == off_bytes
-               && bytes[i - 2] == 0x88
-               && (bytes[i - 1] & 0xC0) == 0x80
-               && (bytes[i - 1] & 7) != 4
-            {
-               if let Some(r) = img.find_function(base_va + (i as u64) - 2) {
-                  if (0x80..=0x300).contains(&(r.end - r.start)) {
-                     helpers.insert(r.start);
+         let end_i = bytes.len().saturating_sub(4);
+         if end_i > 2 {
+            let hits =
+               crate::index::rodata::scan_all_pattern_matches(bytes, &off_bytes, |i, local| {
+                  if i >= 2
+                     && i < end_i
+                     && bytes[i - 2] == 0x88
+                     && (bytes[i - 1] & 0xC0) == 0x80
+                     && (bytes[i - 1] & 7) != 4
+                  {
+                     if let Some(r) = img.find_function(base_va + (i as u64) - 2) {
+                        if (0x80..=0x300).contains(&(r.end - r.start)) {
+                           local.push(r.start);
+                        }
+                     }
                   }
-               }
-            }
+               });
+            helpers.extend(hits);
          }
       },
       _ => return Vec::new(),

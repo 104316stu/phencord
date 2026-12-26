@@ -39,15 +39,14 @@ const MAX_PENDING_OPS: usize = 16;
 
 #[derive(Clone, Debug)]
 struct PendingAction {
-   guild_id:  String,
-   pause:     bool,
-   until_iso: Option<String>,
+   guild_id: String,
+   pause:    bool,
 }
 
 #[phencord_sdk::plugin_v2(
     id = "pauseInvitesForever",
     name = "PauseInvitesForever",
-    description = "Brings back the option to pause invites indefinitely that stupit Discord removed.",
+    description = "Adds server menu entries that pause invites for a day or resume them",
     authors = ["aerosstube"],
     tags = ["Servers"],
     default_enabled = false,
@@ -127,7 +126,7 @@ impl PluginV2 for PauseInvitesForever {
       vec![
          DynamicMenuItem {
             item_id:  ITEM_PAUSE_INVITES.to_owned(),
-            label:    "Pause Invites (Max)".to_owned(),
+            label:    "Pause Invites for 24 Hours".to_owned(),
             sublabel: Some("Disables guild invites for 24h".to_owned()),
             danger:   true,
             disabled: false,
@@ -180,14 +179,12 @@ impl PluginV2 for PauseInvitesForever {
       } else {
          None
       };
-      let route = RestRoute::PutGuildIncidents(guild_id.clone(), until_iso.clone(), None);
+      let route = RestRoute::PutGuildIncidents(guild_id.clone(), until_iso, None);
       match cx.rest().rest_send(&route) {
          Ok(req_id) => {
-            self.pending.insert(req_id, PendingAction {
-               guild_id,
-               pause,
-               until_iso,
-            });
+            self
+               .pending
+               .insert(req_id, PendingAction { guild_id, pause });
          },
          Err(HostError::LimitExceeded) => {
             self.toast(cx, "Rate limited; try again shortly", ToastKind::Warning);
@@ -213,11 +210,7 @@ impl PluginV2 for PauseInvitesForever {
       match res {
          Ok(resp) if (200..300).contains(&resp.status_code) => {
             if action.pause {
-               let msg = match action.until_iso.as_deref() {
-                  Some(ts) => format!("Paused invites until {ts}"),
-                  None => "Paused server invites (max)".to_owned(),
-               };
-               self.toast(cx, &msg, ToastKind::Success);
+               self.toast(cx, "Paused invites for 24 hours", ToastKind::Success);
             } else {
                self.toast(cx, "Resumed server invites", ToastKind::Success);
             }

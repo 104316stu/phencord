@@ -62,7 +62,7 @@ impl Settings for OnePingSettings {
          SettingDef {
             key:              "channelToAffect".to_owned(),
             label:            "Channel To Affect".to_owned(),
-            description:      "Select the type of DM for the plugin to affect".to_owned(),
+            description:      "Which chats play only one sound until you read them".to_owned(),
             kind:             SettingKind::Select(SelectSpec {
                default_val: "both_dms".to_owned(),
                options:     vec![
@@ -85,14 +85,14 @@ impl Settings for OnePingSettings {
          SettingDef {
             key:              "allowMentions".to_owned(),
             label:            "Allow Mentions".to_owned(),
-            description:      "Receive audio pings for @mentions".to_owned(),
+            description:      "Play a sound for every message that mentions you, not only for the first one".to_owned(),
             kind:             SettingKind::Bool(false),
             requires_restart: false,
          },
          SettingDef {
             key:              "allowEveryone".to_owned(),
             label:            "Allow Everyone".to_owned(),
-            description:      "Receive audio pings for @everyone and @here in group DMs".to_owned(),
+            description:      "Play a sound for every @everyone and @here in group chats, not only for the first message".to_owned(),
             kind:             SettingKind::Bool(false),
             requires_restart: false,
          },

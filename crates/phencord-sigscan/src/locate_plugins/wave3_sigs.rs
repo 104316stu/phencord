@@ -102,6 +102,10 @@ pub struct Wave3HookSigs {
    pub media_pip_gate_2_rva:               Option<u64>,
    /// Chat sticky media PiP settings toggle gate (`track_exposure = 0`).
    pub media_pip_gate_3_rva:               Option<u64>,
+   /// Saved values of the floating player, `(session) -> u64`: size in the
+   /// lowest four bytes, then the corner, then `1` for on and `2` for off
+   /// (`PictureInPicture`).
+   pub media_pip_settings_rva:             Option<u64>,
    /// Voice message recording gate (checks audio backend + experiment).
    pub voice_msg_recording_gate_rva:       Option<u64>,
    /// Voice message recording direct experiment evaluation.
@@ -188,26 +192,6 @@ pub struct Wave3HookSigs {
    pub chat_pane_reply_rva:                Option<u64>,
    /// `ChatPaneOps` slot `+0x10` Edit handler RVA.
    pub chat_pane_edit_rva:                 Option<u64>,
-   /// Monomorphized mention-pill icon builders referencing `"mention-icon"`,
-   /// `"mention-guild-icon"`, and `"game-mention-icon"` (`mentionAvatars`).
-   pub mention_pill_builder_rvas:          Vec<u64>,
-   /// Bounds-reporter overlay builder invoked inside the `leyline`
-   /// `{}/word-splits` + `{}/link-target` pill renderer (`mentionAvatars`).
-   pub mention_bounds_overlay_rva:         Option<u64>,
-   /// `Div::children` push helper immediately following
-   /// `mention_bounds_overlay_rva` (`mentionAvatars`).
-   pub mention_div_children_rva:           Option<u64>,
-   /// `user-mention:` binder reachable at minimum call depth from the
-   /// `message-content` renderer (`mentionAvatars`).
-   pub bind_user_mention_rva:              Option<u64>,
-   /// Chat `message-content` `user-mention:` `Rc<dyn Fn() -> SharedString>`
-   /// closure vtable (`size == 8, align == 8`, `mentionAvatars` direct capture
-   /// read).
-   pub user_mention_vtable_rva:            Option<u64>,
-   /// Chat `message-content` `role-mention:` `Rc<dyn Fn() -> SharedString>`
-   /// closure vtable (`size == 8, align == 8`, `mentionAvatars` direct capture
-   /// read).
-   pub role_mention_vtable_rva:            Option<u64>,
    /// Hands out the channel list of a server, from its cache while nothing has
    /// changed: `(state, guild_id, &key, now_ms, ..4) -> [usize; 3]`
    /// (`showHiddenChannels`).
@@ -263,11 +247,61 @@ pub struct Wave3HookSigs {
    /// Adds a piece of text with something about it: `(&all, text, len, &style,
    /// &about)` (`messageLogger`).
    pub edit_note_rva:                      Option<u64>,
+   /// Builds the GIF picker that the message box opens since `2.0.102043`:
+   /// `(sret; config, init, cx)` (`BetterGifPicker`).
+   pub gif_view_new_rva:                   Option<u64>,
+   /// Asks for the GIFs of its page: `(&mut picker, Option<Query>, &mut cx)`.
+   /// `None` loads the home page, an empty query the favorites.
+   pub gif_view_load_rva:                  Option<u64>,
+   /// Size of that picker (`0x488` on `2.0.102043`).
+   pub gif_view_struct_len:                Option<usize>,
+   /// The page it starts on, one byte: `0xFF` home, `1` Favorites (`0x480` on
+   /// `2.0.102043`).
+   pub gif_view_page_off:                  Option<usize>,
+   /// Builds the emoji picker that opens since `2.0.102043`:
+   /// `(sret; ctx, config, on_pick, cx)` (`SuperReactionTweaks`).
+   pub emoji_view_new_rva:                 Option<u64>,
+   /// Size of that picker (`0x15a8` on `2.0.102043`).
+   pub emoji_view_struct_len:              Option<usize>,
+   /// What it was opened for, one byte: `0` a reaction, else an emoji for the
+   /// message box (`0xd8` on `2.0.102043`).
+   pub emoji_view_intention_off:           Option<usize>,
+   /// Its "Super Reactions" switch, one byte (`0x15a2` on `2.0.102043`).
+   pub emoji_view_burst_off:               Option<usize>,
+   /// Whether a pick in that picker goes out as a Super Reaction: `(&picker) ->
+   /// bool`, `false` with the switch off or without Nitro.
+   pub emoji_view_sends_burst_rva:         Option<u64>,
+   /// Turns seconds into the unit and count of a text like "8 years ago":
+   /// `(sret; seconds: f64, precise: bool) -> (unit, is_many, count: f64)`
+   /// (`DontRoundMyTimestamps`).
+   pub relative_time_rva:                  Option<u64>,
+   /// At which second that text changes next: `(seconds: u64, precise: bool) ->
+   /// u64` (`DontRoundMyTimestamps`).
+   pub relative_time_next_rva:             Option<u64>,
+   /// Tiles of the pictures of one message: `(sret; count, max_width: f64) ->
+   /// Vec<(width: f64, height: f64, is_cut: bool, kind: u8)>` (`NoMosaic`).
+   pub mosaic_targets_rva:                 Option<u64>,
+   /// Address of the compressed preview for the one of a lossless preview:
+   /// `(sret; url) -> Option<String>`, `None` leaves the address as it is
+   /// (`FixImagesQuality`).
+   pub lossy_preview_rva:                  Option<u64>,
+   /// Draws an avatar with its status dot: `(sret; &mut props, window, cx)`
+   /// (`ColorSighted`).
+   pub avatar_render_rva:                  Option<u64>,
+   /// Status in these properties, one byte: `0` online, `1` idle, `2` do not
+   /// disturb, `3` offline, `4` streaming, `0xFF` no dot (`0x17a` on
+   /// `2.0.102043`).
+   pub avatar_status_off:                  Option<usize>,
+   /// Whether that person is on a phone, one byte (`0x16c` on `2.0.102043`).
+   pub avatar_mobile_off:                  Option<usize>,
+   /// Color of the dot, `Option<u32>` as `0xRRGGBBAA` with its tag in front
+   /// (`0x68` on `2.0.102043`).
+   pub avatar_color_off:                   Option<usize>,
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 81;
-   pub const TOTAL_OFFSET_FIELDS: usize = 11;
+   pub const TOTAL_FIELDS: usize = 86;
+   pub const TOTAL_OFFSET_FIELDS: usize = 19;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
    pub fn all_fields(&self) -> [(&'static str, Option<u64>); Self::TOTAL_FIELDS] {
@@ -310,6 +344,7 @@ impl Wave3HookSigs {
          ("media_pip_gate_1_rva", self.media_pip_gate_1_rva),
          ("media_pip_gate_2_rva", self.media_pip_gate_2_rva),
          ("media_pip_gate_3_rva", self.media_pip_gate_3_rva),
+         ("media_pip_settings_rva", self.media_pip_settings_rva),
          (
             "voice_msg_recording_gate_rva",
             self.voice_msg_recording_gate_rva,
@@ -377,14 +412,6 @@ impl Wave3HookSigs {
          ("chat_pane_ops_get_rva", self.chat_pane_ops_get_rva),
          ("chat_pane_reply_rva", self.chat_pane_reply_rva),
          ("chat_pane_edit_rva", self.chat_pane_edit_rva),
-         (
-            "mention_bounds_overlay_rva",
-            self.mention_bounds_overlay_rva,
-         ),
-         ("mention_div_children_rva", self.mention_div_children_rva),
-         ("bind_user_mention_rva", self.bind_user_mention_rva),
-         ("user_mention_vtable_rva", self.user_mention_vtable_rva),
-         ("role_mention_vtable_rva", self.role_mention_vtable_rva),
          ("channel_list_memo_rva", self.channel_list_memo_rva),
          ("channel_list_rows_rva", self.channel_list_rows_rva),
          ("channel_access_rva", self.channel_access_rva),
@@ -401,6 +428,18 @@ impl Wave3HookSigs {
          ("edit_lower_rva", self.edit_lower_rva),
          ("edit_parse_rva", self.edit_parse_rva),
          ("edit_note_rva", self.edit_note_rva),
+         ("gif_view_new_rva", self.gif_view_new_rva),
+         ("gif_view_load_rva", self.gif_view_load_rva),
+         ("emoji_view_new_rva", self.emoji_view_new_rva),
+         (
+            "emoji_view_sends_burst_rva",
+            self.emoji_view_sends_burst_rva,
+         ),
+         ("relative_time_rva", self.relative_time_rva),
+         ("relative_time_next_rva", self.relative_time_next_rva),
+         ("mosaic_targets_rva", self.mosaic_targets_rva),
+         ("lossy_preview_rva", self.lossy_preview_rva),
+         ("avatar_render_rva", self.avatar_render_rva),
       ]
    }
 
@@ -424,12 +463,19 @@ impl Wave3HookSigs {
          ("gif_picker_flag_off", self.gif_picker_flag_off),
          ("dm_call_avatar_icon_off", self.dm_call_avatar_icon_off),
          ("dm_menu_pin_tag", self.dm_menu_pin_tag),
+         ("gif_view_struct_len", self.gif_view_struct_len),
+         ("gif_view_page_off", self.gif_view_page_off),
+         ("emoji_view_struct_len", self.emoji_view_struct_len),
+         ("emoji_view_intention_off", self.emoji_view_intention_off),
+         ("emoji_view_burst_off", self.emoji_view_burst_off),
+         ("avatar_status_off", self.avatar_status_off),
+         ("avatar_mobile_off", self.avatar_mobile_off),
+         ("avatar_color_off", self.avatar_color_off),
       ]
    }
 
    /// Counts how many Wave 3/4 targets resolved (scalar RVAs, offsets, and
-   /// non-empty list fields `blocked_row_builder_rvas` /
-   /// `mention_pill_builder_rvas`).
+   /// `blocked_row_builder_rvas` when it is not empty).
    pub fn resolved_count(&self) -> usize {
       self
          .all_fields()
@@ -442,7 +488,6 @@ impl Wave3HookSigs {
             .filter(|(_, v)| v.is_some())
             .count()
          + usize::from(!self.blocked_row_builder_rvas.is_empty())
-         + usize::from(!self.mention_pill_builder_rvas.is_empty())
    }
 
    /// Whether both `AlwaysTrust` gates (`link_open_checked_rva` and
@@ -451,9 +496,46 @@ impl Wave3HookSigs {
       self.link_open_checked_rva.is_some() && self.suspicious_download_rva.is_some()
    }
 
-   /// Whether the `BetterGifPicker` constructor hook target
-   /// (`gif_picker_new_rva`) resolved.
+   /// Whether one of the `BetterGifPicker` constructors resolved: the picker of
+   /// `2.0.102043` or the one before it.
    pub const fn has_better_gif_picker(&self) -> bool {
-      self.gif_picker_new_rva.is_some()
+      self.has_gif_view() || self.gif_picker_new_rva.is_some()
+   }
+
+   /// Whether everything about the GIF picker of `2.0.102043` resolved.
+   pub const fn has_gif_view(&self) -> bool {
+      self.gif_view_new_rva.is_some()
+         && self.gif_view_load_rva.is_some()
+         && self.gif_view_struct_len.is_some()
+         && self.gif_view_page_off.is_some()
+   }
+
+   /// Whether all of the floating media player resolved.
+   pub const fn has_media_pip(&self) -> bool {
+      self.media_pip_gate_1_rva.is_some()
+         && self.media_pip_gate_2_rva.is_some()
+         && self.media_pip_settings_rva.is_some()
+   }
+
+   /// Whether both functions behind relative times resolved.
+   pub const fn has_relative_time(&self) -> bool {
+      self.relative_time_rva.is_some() && self.relative_time_next_rva.is_some()
+   }
+
+   /// Whether the avatar painter and the fields it reads resolved.
+   pub const fn has_avatar_render(&self) -> bool {
+      self.avatar_render_rva.is_some()
+         && self.avatar_status_off.is_some()
+         && self.avatar_mobile_off.is_some()
+         && self.avatar_color_off.is_some()
+   }
+
+   /// Whether everything about the emoji picker of `2.0.102043` resolved.
+   pub const fn has_emoji_view(&self) -> bool {
+      self.emoji_view_new_rva.is_some()
+         && self.emoji_view_struct_len.is_some()
+         && self.emoji_view_intention_off.is_some()
+         && self.emoji_view_burst_off.is_some()
+         && self.emoji_view_sends_burst_rva.is_some()
    }
 }

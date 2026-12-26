@@ -23,7 +23,7 @@ pub struct AlwaysTrustSettings {
    #[setting(
       key = "file",
       label = "File",
-      description = "Remove the 'Potentially Dangerous Download' popup when opening links",
+      description = "Skip the warning about potentially dangerous downloads",
       default = true
    )]
    pub file: bool,
@@ -38,7 +38,7 @@ impl Default for AlwaysTrustSettings {
 #[phencord_sdk::plugin_v2(
     id = "alwaysTrust",
     name = "AlwaysTrust",
-    description = "Skips Discord's 'Potentially Dangerous Download' popup",
+    description = "Opens risky file downloads without the warning Discord normally shows first",
     authors = ["aerosstube"],
     tags = ["Utility"],
     default_enabled = false,

@@ -60,9 +60,11 @@ use phencord_sdk::{
       DispatchPhase,
       DynamicMenuItem,
       MenuKind,
+      MenuTarget,
       MouseButton,
       ParentTarget,
       TextContext,
+      UiBoxSpec,
       UiButtonSpec,
       UiElement,
       UiIconButtonSpec,
@@ -99,6 +101,7 @@ use crate::{
    plugins::api::{
       MOD_SHIFT,
       Ui,
+      UiColor as HostUiColor,
       actions::{
          RestResponse as HostRestResponse,
          StoreChannel,
@@ -688,6 +691,58 @@ fn menus_composer_picker_and_upload_filename_adapters() {
 }
 
 #[test]
+fn one_message_is_taken_out_of_the_list_discord_answers_with() {
+   let answer = |status_code: u16, body_json: &str| {
+      rest_store_bridge::pick_message("20", RestResponse {
+         status_code,
+         body_json: body_json.to_owned(),
+      })
+   };
+   let found = answer(200, r#"[{"id":"19"},{"id":"20","content":"hi"}]"#).body_json;
+   assert_eq!(
+      serde_json::from_str::<serde_json::Value>(&found).unwrap(),
+      serde_json::json!({ "id": "20", "content": "hi" })
+   );
+   // The nearest message stands in for one that is gone.
+   assert_eq!(answer(200, r#"[{"id":"19"}]"#).status_code, 404);
+   assert_eq!(answer(200, "[]").status_code, 404);
+   let refused = answer(403, r#"{"code":50001}"#);
+   assert_eq!(
+      (refused.status_code, refused.body_json.as_str()),
+      (403, r#"{"code":50001}"#)
+   );
+}
+
+#[test]
+fn a_plugin_reads_the_message_it_has_asked_for() {
+   use phencord_plugin_translate::Translate;
+   use phencord_sdk::testing::TestHarnessV2;
+
+   const MESSAGE: &str = "234567890123456789";
+   let mut plugin = TestHarnessV2::<Translate>::new();
+   plugin.enable().unwrap();
+   plugin.dispatch_menu_click("translate.msg", &MenuTarget {
+      kind:       MenuKind::Message,
+      guild_id:   None,
+      channel_id: Some("123456789012345678".into()),
+      message_id: Some(MESSAGE.into()),
+      user_id:    None,
+      role_id:    None,
+      query_text: None,
+      url:        None,
+   });
+   let (request, _) = plugin.host().rest_requests[0].clone();
+   let page = format!(r#"[{{"id":"{MESSAGE}","content":"bonjour"}}]"#);
+   let answer = rest_store_bridge::pick_message(MESSAGE, RestResponse {
+      status_code: 200,
+      body_json:   page,
+   });
+   plugin.dispatch_rest_response(request, Ok(&answer));
+   let asked = &plugin.host().http_requests;
+   assert!(asked.len() == 1 && asked[0].1.url.ends_with("q=bonjour"));
+}
+
+#[test]
 fn rest_send_store_read_and_scan_availability_rest_intercept() {
    let _g = ResetGuard::new();
    let actions_guard = StoreActionsTestGuard::new();
@@ -765,11 +820,15 @@ fn rest_send_store_read_and_scan_availability_rest_intercept() {
    actions_guard.drain();
    let calls = actions_guard.take_rest_calls();
    assert_eq!(calls.len(), 1);
+   assert_eq!(
+      calls[0].path,
+      "/channels/123456789012345678/messages?limit=1&around=234567890123456789"
+   );
    actions_guard.deliver_rest(
       calls[0].slot_id,
       Ok(HostRestResponse {
          status: 200,
-         body:   br#"{"id":"234567890123456789"}"#.to_vec(),
+         body:   br#"[{"id":"234567890123456789"}]"#.to_vec(),
       }),
    );
    actions_guard.drain();
@@ -1395,6 +1454,101 @@ fn parent_of_child_helper_and_wasm_ui_table_indexing() {
 }
 
 #[test]
+fn a_plugin_names_a_person_or_a_role_and_gets_only_pictures_of_discord() {
+   let picture = |name: &str| {
+      let icon = UiElement::Leaf(UiLeafElement::Icon(UiIconSpec {
+         icon_name: name.into(),
+         size_px:   Some(20.0),
+         color:     None,
+         tooltip:   None,
+      }));
+      match ui_bridge::convert_ui_element("typingTweaks", &icon) {
+         Some(Ui::Picture {
+            url,
+            size: 20.0,
+            round,
+         }) => {
+            assert_eq!(round, name.starts_with("avatar:"), "{name}");
+            Some(url)
+         },
+         None => None,
+         other => panic!("{other:?}"),
+      }
+   };
+   assert_eq!(
+      picture("avatar:110000000000000002/a_0af9").as_deref(),
+      Some("https://cdn.discordapp.com/avatars/110000000000000002/a_0af9.png?size=32")
+   );
+   // (110000000000000002 >> 22) % 6
+   assert_eq!(
+      picture("avatar:110000000000000002").as_deref(),
+      Some("https://cdn.discordapp.com/embed/avatars/3.png")
+   );
+   assert_eq!(
+      picture("role-icon:140000000000000002/0af9").as_deref(),
+      Some("https://cdn.discordapp.com/role-icons/140000000000000002/0af9.png?size=32")
+   );
+   for name in [
+      "role-icon:140000000000000002",
+      "role-icon:1/../../x",
+      "icon:1/a",
+      "avatar:",
+      "avatar:1/",
+      "avatar:1/../../x",
+      "avatar:1/a.png?x=",
+      "avatar:1/a/b",
+      "avatar:+1/a",
+      "avatar:x/a",
+      "avatar:99999999999999999999999/a",
+   ] {
+      assert_eq!(picture(name), None, "{name}");
+   }
+}
+
+#[test]
+fn color_state_and_padding_of_an_element_reach_the_window() {
+   let _g = ResetGuard::new();
+   let button = |color: Option<WitUiColor>, active| {
+      let spec = UiIconButtonSpec {
+         action_id: "mute".into(),
+         icon_name: "Bell".into(),
+         tooltip: None,
+         target_id: None,
+         payload_json: None,
+         color,
+         active,
+      };
+      match ui_bridge::convert_ui_element(
+         "silentMessageToggle",
+         &UiElement::Leaf(UiLeafElement::IconButton(spec)),
+      ) {
+         Some(Ui::IconButton { color, .. }) => color,
+         other => panic!("{other:?}"),
+      }
+   };
+   assert_eq!(button(None, false), None);
+   assert_eq!(button(None, true), Some(HostUiColor::Strong));
+   let red = Some(WitUiColor::SemanticToken("status-danger".into()));
+   assert_eq!(button(red, true), Some(HostUiColor::Error));
+
+   let boxed = |padding_px| {
+      UiBoxSpec {
+         gap_px: None,
+         padding_px,
+         children: Vec::new(),
+      }
+   };
+   for (px, want) in [(None, 0.0), (Some(6.0), 6.0)] {
+      for element in [UiElement::Row(boxed(px)), UiElement::Column(boxed(px))] {
+         match ui_bridge::convert_ui_element("reviewDB", &element) {
+            Some(Ui::Row { padding, .. } | Ui::Column { padding, .. }) => assert_eq!(padding, want),
+            other => panic!("{other:?}"),
+         }
+      }
+   }
+}
+
+#[test]
 fn button_and_icon_button_route_to_ui_action_without_ui_mouse_grant() {
    let _g = ResetGuard::new();
    let actions_seen: Arc<Mutex<Vec<(String, UiActionEvent)>>> = Arc::default();
@@ -1520,6 +1674,8 @@ fn allowlisted_icons_cover_at_and_all_wasm_plugin_icons() {
       "BellSlash",
       "Calendar",
       "ChevronSmallLeft",
+      "Browser",
+      "Clock",
       "Copy",
       "Crown",
       "Eye",
@@ -1527,6 +1683,9 @@ fn allowlisted_icons_cover_at_and_all_wasm_plugin_icons() {
       "Folder",
       "Keyboard",
       "PaperClock",
+      "MobilePhone",
+      "Screen",
+      "VoiceNormal",
    ] {
       assert_eq!(
          ui_bridge::allowlisted_icon_name(icon),
@@ -1610,4 +1769,48 @@ fn deferred_io_side_effects_mark_dirty_and_flush_cleanly() {
    assert!(wait_until(Duration::from_secs(2), || {
       !rest_drainer::is_drainer_running()
    }));
+}
+
+#[test]
+fn plugins_learn_why_discord_refused_a_request() {
+   use serde_json::json;
+
+   use crate::plugins::api::actions::{
+      RestError,
+      RestResponse as ApiResponse,
+   };
+   let answer = |res| {
+      backend::rest_answer(res).map(|answer| {
+         let body: serde_json::Value = serde_json::from_str(&answer.body_json).unwrap();
+         (answer.status_code, body)
+      })
+   };
+   let refused = RestError::Api {
+      code:    50013,
+      message: "Missing Permissions".to_owned(),
+      status:  403,
+   };
+   assert_eq!(
+      answer(Err(refused)),
+      Ok((
+         403,
+         json!({ "code": 50013, "message": "Missing Permissions" })
+      ))
+   );
+   assert_eq!(
+      answer(Err(RestError::Status(502, "Bad Gateway".to_owned()))),
+      Ok((502, json!({ "message": "Bad Gateway" })))
+   );
+   assert_eq!(
+      answer(Err(RestError::RateLimited { retry_after: 1.5 })),
+      Ok((429, json!({ "retry_after": 1.5 })))
+   );
+   assert_eq!(
+      answer(Ok(ApiResponse {
+         status: 200,
+         body:   b"{}".to_vec(),
+      })),
+      Ok((200, json!({})))
+   );
+   assert_eq!(answer(Err(RestError::Transport)), Err(HostError::Internal));
 }

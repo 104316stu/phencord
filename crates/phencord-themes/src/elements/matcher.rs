@@ -293,7 +293,7 @@ pub(crate) fn match_div_rules(
             hit = true;
          }
       });
-      if hit && acc.content.is_some() {
+      if hit && acc.has_renderable_content() {
          out.before = Some(acc);
       }
    }
@@ -308,7 +308,7 @@ pub(crate) fn match_div_rules(
             hit = true;
          }
       });
-      if hit && acc.content.is_some() {
+      if hit && acc.has_renderable_content() {
          out.after = Some(acc);
       }
    }

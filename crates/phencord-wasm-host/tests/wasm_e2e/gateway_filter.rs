@@ -1,5 +1,5 @@
-//! End-to-end tests for ABI v2 Gateway subscription filtering, large and
-//! oversized events, and `mentionAvatars` cache population.
+//! End-to-end tests for ABI v2 Gateway subscription filtering and for large and
+//! oversized events.
 
 #![forbid(unsafe_code)]
 
@@ -44,115 +44,18 @@ use crate::helpers::{
 };
 
 #[test]
-fn mention_avatars_receives_ready_and_message_and_skips_oversized_large_events() {
-   let (mut host, backend) = host_with_pilot("mentionAvatars");
-   host
-      .enable_plugin("mentionAvatars")
-      .expect("enable mentionAvatars");
-
-   // Small READY (well under 400 KiB) must be delivered and populate the user
-   // avatar + role icon cache snapshot via the host panel bridge.
-   let small_ready = GatewayEvent {
-      name:            "READY".to_owned(),
-      payload_json:    json!({
-         "user": { "id": "1001", "avatar": "self_hash" },
-         "users": [{ "id": "1002", "avatar": "peer_hash" }],
-         "guilds": [{
-            "id": "9001",
-            "roles": [{ "id": "2001", "icon": "role_hash" }],
-            "members": [{ "user": { "id": "1003", "avatar": null, "discriminator": "0003" } }]
-         }]
-      })
-      .to_string(),
-      current_user_id: Some("1001".to_owned()),
-   };
-   assert!(small_ready.payload_json.len() <= MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
-   host.dispatch_gateway_event(&small_ready);
-   assert_eq!(host.plugin_health("mentionAvatars"), PluginHealth::Active);
-
-   let snap_raw = backend
-      .snapshot()
-      .v2
-      .panel_snapshots
-      .get("mentionAvatars")
-      .and_then(|m| m.get("mentionAvatars:cache"))
-      .cloned()
-      .expect("mentionAvatars panel snapshot published");
-   let snap: Value = serde_json::from_str(&snap_raw).expect("valid snapshot JSON");
-   assert_eq!(
-      snap["users"]["1001"],
-      "https://cdn.discordapp.com/avatars/1001/self_hash.png?size=32"
-   );
-   assert_eq!(
-      snap["users"]["1002"],
-      "https://cdn.discordapp.com/avatars/1002/peer_hash.png?size=32"
-   );
-   assert_eq!(
-      snap["users"]["1003"],
-      "https://cdn.discordapp.com/embed/avatars/3.png"
-   );
-   assert_eq!(
-      snap["roles"]["2001"],
-      "https://cdn.discordapp.com/role-icons/2001/role_hash.png?size=32"
-   );
-
-   // MESSAGE_CREATE populates author + mention avatars too.
-   host.dispatch_gateway_event(&GatewayEvent {
-      name:            "MESSAGE_CREATE".to_owned(),
-      payload_json:    json!({
-         "author": { "id": "3001", "avatar": "a_author" },
-         "mentions": [{ "id": "3002", "avatar": "mention_hash" }]
-      })
-      .to_string(),
-      current_user_id: Some("1001".to_owned()),
-   });
-   let msg_snap_raw = backend
-      .snapshot()
-      .v2
-      .panel_snapshots
-      .get("mentionAvatars")
-      .and_then(|m| m.get("mentionAvatars:cache"))
-      .cloned()
-      .expect("updated snapshot");
-   let msg_snap: Value = serde_json::from_str(&msg_snap_raw).expect("valid JSON");
-   assert_eq!(
-      msg_snap["users"]["3001"],
-      "https://cdn.discordapp.com/avatars/3001/a_author.gif?size=32"
-   );
-   assert_eq!(
-      msg_snap["users"]["3002"],
-      "https://cdn.discordapp.com/avatars/3002/mention_hash.png?size=32"
-   );
-
-   // What is left of an oversized READY or GUILD_CREATE is still longer than
-   // the budget of a plugin. It must be skipped gracefully without trapping,
-   // disabling, or altering the cached snapshot.
+fn events_longer_than_a_plugin_can_read_stop_none() {
+   let (host, listeners) = host_with_all_that_hold(Grant::Gateway);
    let pad = "x".repeat(4 * 1024 * 1024);
-   for ev_name in ["READY", "GUILD_CREATE"] {
-      let oversized = GatewayEvent {
-         name:            ev_name.to_owned(),
-         payload_json:    format!(
-            "{{\"user\":{{\"id\":\"9999\",\"avatar\":\"should_skip\",\"pad\":\"{pad}\"}}}}"
-         ),
-         current_user_id: Some("1001".to_owned()),
-      };
-      host.dispatch_gateway_event(&oversized);
-      assert_eq!(
-         host.plugin_health("mentionAvatars"),
-         PluginHealth::Active,
-         "oversized {ev_name} must leave mentionAvatars Active"
-      );
-      assert!(host.is_active("mentionAvatars"));
+   for name in ["READY", "GUILD_CREATE"] {
+      host.dispatch_gateway_event(&GatewayEvent {
+         name:            name.to_owned(),
+         payload_json:    json!({ "user": { "id": snowflake(9), "pad": pad } }).to_string(),
+         current_user_id: Some(snowflake(ME)),
+      });
+      let stopped = stopped(&host, &listeners);
+      assert!(stopped.is_empty(), "{name} stops {stopped:?}");
    }
-   let after_raw = backend
-      .snapshot()
-      .v2
-      .panel_snapshots
-      .get("mentionAvatars")
-      .and_then(|m| m.get("mentionAvatars:cache"))
-      .cloned()
-      .expect("snapshot unchanged");
-   assert_eq!(after_raw, msg_snap_raw);
 }
 
 const ME: usize = 1;
@@ -388,7 +291,7 @@ fn servers_with_many_roles_stop_no_plugin() {
 
 #[test]
 fn long_ready_keeps_the_own_avatar() {
-   const ID: &str = "mentionAvatars";
+   const ID: &str = "petpet";
    let (mut host, backend) = host_with_pilot(ID);
    host.enable_plugin(ID).expect("enable");
    let me = snowflake(ME);
@@ -404,10 +307,21 @@ fn long_ready_keeps_the_own_avatar() {
       payload_json:    ready,
       current_user_id: Some(me.clone()),
    });
-   let cache = &backend.snapshot().v2.panel_snapshots[ID]["mentionAvatars:cache"];
-   let cache: Value = serde_json::from_str(cache).expect("JSON");
-   let own = format!("https://cdn.discordapp.com/avatars/{me}/self_hash.png?size=32");
-   assert_eq!(cache["users"][&me], json!(own));
+   let command = json!({ "content": format!("/petpet {me}"), "channel_id": snowflake(5) });
+   host.dispatch_outgoing_message(&command.to_string());
+   // Discord does not know the account yet, so what `READY` said counts.
+   let (_, asked, _) = backend.snapshot().v2.store_reads.pop().expect("asked");
+   let nobody = StoreSnapshotEntry {
+      query_index:   0,
+      found:         false,
+      snapshot_json: None,
+   };
+   answer(&host, ID, Answer::Store(asked, Ok(vec![nobody])));
+   let fetched = backend.snapshot().v2.attachment_fetches;
+   let [(_, _, own)] = fetched.as_slice() else {
+      panic!("{fetched:?}");
+   };
+   assert!(own.contains(&format!("/avatars/{me}/self_hash.")), "{own}");
 }
 
 /// Ids that differ as early as those of real people, or comparing them takes
@@ -678,15 +592,14 @@ fn large_answers_do_not_stop_the_plugins_that_asked() {
    assert_eq!(host.plugin_health("betterSessions"), PluginHealth::Active);
    assert!(!backend.store_snapshot("betterSessions").is_empty());
 
-   let banners: serde_json::Map<String, Value> = (0..8_000)
-      .map(|n| (snowflake(n), json!("0123456789abcdef0123456789abcdef")))
+   let decorations: Vec<Value> = (0..5_000)
+      .map(
+         |n| json!({ "hash": format!("a_0123456789abcdef0123456789ab{n:04x}"), "animated": true }),
+      )
       .collect();
-   let list = json!({
-      "endpoint": "https://usrbg.is-hardly.online", "bucket": "usrbg", "prefix": "/usrbg/",
-      "users": banners
-   });
-   let (mut host, backend) = host_with_pilot("usrbg");
-   host.enable_plugin("usrbg").expect("enable");
+   let presets = json!([{ "id": "PACK", "name": "Pack", "decorations": decorations }]);
+   let (mut host, backend) = host_with_pilot("decor");
+   host.enable_plugin("decor").expect("enable");
    let (_, req_id, _) = backend
       .snapshot()
       .v2
@@ -695,18 +608,18 @@ fn large_answers_do_not_stop_the_plugins_that_asked() {
       .expect("a request");
    answer(
       &host,
-      "usrbg",
+      "decor",
       Answer::Http(HttpResponseEvent {
          req_id,
          status: 200,
          headers: Vec::new(),
-         body: list.to_string().into_bytes(),
+         body: presets.to_string().into_bytes(),
          error: None,
       }),
    );
-   assert_eq!(host.plugin_health("usrbg"), PluginHealth::Active);
-   let css = &backend.snapshot().css["usrbg"];
-   assert!(css.contains("entries: 2048"), "{css}");
+   assert_eq!(host.plugin_health("decor"), PluginHealth::Active);
+   let css = &backend.snapshot().css["decor"];
+   assert!(css.contains("presets: 256"), "{css}");
 
    const ID: &str = "faultyPluginV2";
    let (mut host, backend) = host_with_faulty_v2();

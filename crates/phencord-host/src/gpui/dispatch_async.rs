@@ -63,6 +63,7 @@ pub(super) fn spawn_update_check(paths: &PhencordPaths) {
       let banner_for_prompt = banner.clone();
       self_update::clear_update_status();
       set_banner(banner);
+      self_update::on_manual_check_finished(channel, &banner_for_prompt, show_prompt);
       set_notice(msg);
       if show_prompt {
          self_update::present_banner_prompt(paths_owned, &banner_for_prompt, channel, true);

@@ -628,3 +628,56 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
 
    let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn updated_all_good_primary_dismiss_persists_phoenix_sha() {
+   use phencord_updater::{
+      PhoenixCompatInput,
+      PhoenixCompatStatus,
+      UpdateBannerState,
+      evaluate_phoenix_compat,
+   };
+
+   let dir = std::env::temp_dir().join(format!(
+      "phencord-all-good-primary-dismiss-{}",
+      std::process::id()
+   ));
+   let _ = fs::remove_dir_all(&dir);
+   let paths = PhencordPaths::from_root(dir.clone());
+   paths.ensure_dirs().unwrap();
+   PhencordConfig::default().save(&paths.config_file).unwrap();
+
+   let banner = UpdateBannerState {
+      phoenix: evaluate_phoenix_compat(&PhoenixCompatInput {
+         current_phencord_version:  "0.3.8",
+         current_commit:            "1111111",
+         current_build_channel:     "beta",
+         built_for_phoenix_version: "2.0.102043",
+         channel:                   UpdateChannel::Beta,
+         release:                   None,
+         installed_phoenix_version: Some("2.0.102043"),
+         installed_phoenix_channel: Some("development"),
+         installed_phoenix_sha:     Some("sha-new-good"),
+         last_phoenix_sha:          Some("sha-prev"),
+         upstream_phoenix_version:  Some("2.0.102043"),
+         degraded_subsystems:       &[],
+         active_hooks:              7,
+         total_hooks:               7,
+         dismissed_phoenix_sha:     None,
+         dismissed_phoenix_version: None,
+      }),
+      ..UpdateBannerState::default()
+   };
+   assert_eq!(banner.phoenix.status, PhoenixCompatStatus::UpdatedAllGood);
+   let spec = prompt::build_prompt_spec(paths.clone(), &banner, UpdateChannel::Beta, false)
+      .expect("spec for UpdatedAllGood");
+   assert!(spec.primary_dismisses);
+   (spec.on_update)();
+
+   let saved = PhencordConfig::load_or_default(&paths.config_file).unwrap();
+   assert_eq!(
+      saved.updates.dismissed_phoenix_sha.as_deref(),
+      Some("sha-new-good")
+   );
+   let _ = fs::remove_dir_all(&dir);
+}

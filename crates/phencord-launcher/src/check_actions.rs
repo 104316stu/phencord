@@ -15,7 +15,7 @@ use phencord_sigscan::{
 };
 
 /// Formats the `actions` section of `phencord check`, showing core (`n/25`) and
-/// total (`m/83`) counts (or ELF REST-only status) plus per-field `[OK]`,
+/// total (`m/84`) counts (or ELF REST-only status) plus per-field `[OK]`,
 /// `[SKIP]`, or `[FAIL]` lines.
 pub(crate) fn format_actions_report(
    format: BinaryFormat,
@@ -65,8 +65,19 @@ pub(crate) fn format_actions_report(
          let core_ok = a.core_resolved_count();
          let total_ok = a.resolved_count();
          let total = ActionSigs::TOTAL_FIELDS;
-         let effective_ok =
-            total_ok + usize::from(inlined_opts_ok) + usize::from(optional_inner_ok);
+         let legacy_mark_guilds_ok = a.ops.mark_guilds_read_spawn_rva.is_some()
+            && a.ops.mark_guilds_read_detach_rva.is_some()
+            && a.ops.mark_guilds_read_fut_size.is_some();
+         let skip_mark_guilds_fn = a.ops.mark_guilds_read_fn_rva.is_none() && legacy_mark_guilds_ok;
+         let skip_mark_guilds_legacy = a.ops.mark_guilds_read_fn_rva.is_some()
+            && a.ops.mark_guilds_read_spawn_rva.is_none()
+            && a.ops.mark_guilds_read_detach_rva.is_none()
+            && a.ops.mark_guilds_read_fut_size.is_none();
+         let effective_ok = total_ok
+            + usize::from(inlined_opts_ok)
+            + usize::from(optional_inner_ok)
+            + usize::from(skip_mark_guilds_fn)
+            + if skip_mark_guilds_legacy { 3 } else { 0 };
          let status = if core_ok == ActionSigs::CORE_FIELDS && effective_ok == total {
             "[OK]  "
          } else {
@@ -87,6 +98,25 @@ pub(crate) fn format_actions_report(
                },
                None if name == "rest.inner_attempt_poll_rva" && optional_inner_ok => {
                   let _ = writeln!(out, "       [SKIP] {name:<34} = optional (not resolved)");
+               },
+               None if name == "ops.mark_guilds_read_fn_rva" && skip_mark_guilds_fn => {
+                  let _ = writeln!(
+                     out,
+                     "       [SKIP] {name:<34} = unused (legacy op resolved)"
+                  );
+               },
+               None
+                  if matches!(
+                     name,
+                     "ops.mark_guilds_read_spawn_rva"
+                        | "ops.mark_guilds_read_detach_rva"
+                        | "ops.mark_guilds_read_fut_size"
+                  ) && skip_mark_guilds_legacy =>
+               {
+                  let _ = writeln!(
+                     out,
+                     "       [SKIP] {name:<34} = unused (direct fn resolved)"
+                  );
                },
                None => {
                   let _ = writeln!(out, "       [FAIL] {name:<34} = NONE");
@@ -197,12 +227,13 @@ pub(crate) fn format_composer_hooks_report(c: &ComposerHookSigs) -> String {
       p.map(|s| format!("{:#x}@{:#x}", s.rva, s.state_offset))
    };
    format!(
-      "       composer     -> ({}/{}) gif_send={:?} (url_off={:?}), sticker_send={:?}, masked_paste={:?}, burst_count={:?}, emoji_picker={:?}, toggle_burst={:?} (picker={:?}, intent={:?}, burst={:?}, takes_picker={}), quick_react={:?}, hover_shift={:?}\n",
+      "       composer     -> ({}/{}) gif_send={:?} (url_off={:?}), sticker_send={:?}, sticker_picked={:?}, masked_paste={:?}, burst_count={:?}, emoji_picker={:?}, toggle_burst={:?} (picker={:?}, intent={:?}, burst={:?}, takes_picker={}), quick_react={:?}, hover_shift={:?}\n",
       c.resolved_count(),
       ComposerHookSigs::TOTAL_HOOKS,
       fmt_poll(c.gif_picker_send),
       c.gif_url_off.map(|o| format!("{o:#x}")),
       fmt_poll(c.sticker_picker_send),
+      fmt_rva(c.sticker_picked_rva),
       fmt_rva(c.masked_url_paste_rva),
       fmt_rva(c.burst_playing_count_rva),
       fmt_rva(c.open_emoji_picker_rva),
@@ -219,19 +250,14 @@ pub(crate) fn format_composer_hooks_report(c: &ComposerHookSigs) -> String {
 pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
    let fmt_rva = |v: Option<u64>| v.map(|r| format!("{r:#x}"));
    let fmt_off = |v: Option<usize>| v.map(|o| format!("{o:#x}"));
-   let total = Wave3HookSigs::TOTAL_FIELDS + Wave3HookSigs::TOTAL_OFFSET_FIELDS + 2;
+   let total = Wave3HookSigs::TOTAL_FIELDS + Wave3HookSigs::TOTAL_OFFSET_FIELDS + 1;
    let blocked: Vec<String> = w3
       .blocked_row_builder_rvas
       .iter()
       .map(|r| format!("{r:#x}"))
       .collect();
-   let mentions: Vec<String> = w3
-      .mention_pill_builder_rvas
-      .iter()
-      .map(|r| format!("{r:#x}"))
-      .collect();
    format!(
-      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?}), gif_new={:?} (len={:?}, ctx={:?}, view={:?}, flag={:?})\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), img_zoom=(max={:?}, wheel={:?}, out={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n       wave4        -> animate=(gifs={:?}, emojis={:?}, stickers={:?}), forum_defaults=(sort={:?}, layout={:?}, tag={:?}), muted_badge=(activity={:?}, muted={:?}), dm_avatar=({:?}, icon={:?}), emoji=(sort={:?}, drop={:?}, frecency={:?}, frecency_off={:?}, fav_off={:?}), profile=(view={:?}, open={:?}, drop={:?}, acct_trigger={:?}), mention_builders={mentions:?}, mention_subfuncs=(overlay={:?}, div_children={:?}, bind_user={:?}, user_vtbl={:?}, role_vtbl={:?})\n       wave4e       -> dispatch_action={:?}, upload_file=(typeid={:?}, handler={:?}), chat_pane_ops=(view_typeid={:?}, typeid={:?}, get={:?}, reply={:?}, edit={:?})\n       channel_list -> memo={:?}, rows={:?}, access={:?}, update={:?}, announce_games={:?}, leaves={:?}\n       dm_pins      -> list_ids={:?}, menu_rows=({:?}, pin_tag={:?}), group_menu={:?}\n       server_hints -> member_rows={:x?}, tooltip={:?}, timeout=(until={:?}, now={:?})\n       old_edits    -> reuse={:x?}, prepare={:?}, lower={:?}, parse={:?}, note={:?}\n",
+      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?}), gif_new={:?} (len={:?}, ctx={:?}, view={:?}, flag={:?})\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), img_zoom=(max={:?}, wheel={:?}, out={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n       wave4        -> animate=(gifs={:?}, emojis={:?}, stickers={:?}), forum_defaults=(sort={:?}, layout={:?}, tag={:?}), muted_badge=(activity={:?}, muted={:?}), dm_avatar=({:?}, icon={:?}), emoji=(sort={:?}, drop={:?}, frecency={:?}, frecency_off={:?}, fav_off={:?}), profile=(view={:?}, open={:?}, drop={:?}, acct_trigger={:?})\n       wave4e       -> dispatch_action={:?}, upload_file=(typeid={:?}, handler={:?}), chat_pane_ops=(view_typeid={:?}, typeid={:?}, get={:?}, reply={:?}, edit={:?})\n       channel_list -> memo={:?}, rows={:?}, access={:?}, update={:?}, announce_games={:?}, leaves={:?}\n       dm_pins      -> list_ids={:?}, menu_rows=({:?}, pin_tag={:?}), group_menu={:?}\n       server_hints -> member_rows={:x?}, tooltip={:?}, timeout=(until={:?}, now={:?})\n       old_edits    -> reuse={:x?}, prepare={:?}, lower={:?}, parse={:?}, note={:?}\n",
       w3.resolved_count(),
       fmt_rva(w3.link_open_checked_rva),
       fmt_rva(w3.suspicious_download_rva),
@@ -290,11 +316,6 @@ pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
       fmt_rva(w3.open_user_profile_rva),
       fmt_rva(w3.open_user_profile_drop_rva),
       fmt_rva(w3.user_panel_account_trigger_rva),
-      fmt_rva(w3.mention_bounds_overlay_rva),
-      fmt_rva(w3.mention_div_children_rva),
-      fmt_rva(w3.bind_user_mention_rva),
-      fmt_rva(w3.user_mention_vtable_rva),
-      fmt_rva(w3.role_mention_vtable_rva),
       fmt_rva(w3.window_dispatch_action_rva),
       fmt_rva(w3.nav_upload_file_typeid_rva),
       fmt_rva(w3.nav_upload_file_handler_rva),
@@ -355,14 +376,14 @@ mod tests {
       sigs.store.read_lock_rva = Some(0x9ABC);
       sigs.ops.pick_status_rva = Some(0xDEF0);
       let text = format_actions_report(BinaryFormat::MachO, &Ok(sigs));
-      assert!(text.starts_with("[FAIL] actions      -> (1/25 core, 5/83 total)\n"));
+      assert!(text.starts_with("[FAIL] actions      -> (1/25 core, 5/84 total)\n"));
       assert!(text.contains("[OK]   app_borrow_mut_rva                 = 0x1234\n"));
       assert!(text.contains("[OK]   entity_map_off                     = 0x28\n"));
       assert!(text.contains("[OK]   rest.request_rva                   = 0x5678\n"));
       assert!(text.contains("[OK]   store.read_lock_rva                = 0x9abc\n"));
       assert!(text.contains("[OK]   ops.pick_status_rva                = 0xdef0\n"));
       assert!(text.contains("[FAIL] toast_rva                          = NONE\n"));
-      // 1 summary line + 83 field lines.
+      // 1 summary line + 84 field lines.
       assert_eq!(text.lines().count(), 1 + ActionSigs::TOTAL_FIELDS);
    }
 
@@ -483,16 +504,61 @@ mod tests {
             mark_guilds_read_spawn_rva:   Some(75),
             mark_guilds_read_detach_rva:  Some(76),
             mark_guilds_read_fut_size:    Some(77),
+            mark_guilds_read_fn_rva:      None,
             pick_status_rva:              Some(78),
             status_label_rva:             Some(79),
          },
          ..ActionSigs::default()
       };
-      let text = format_actions_report(BinaryFormat::MachO, &Ok(sigs));
-      assert!(text.starts_with("[OK]   actions      -> (25/25 core, 82/83 total)\n"));
+      // Legacy layout: spawn/detach/fut_size resolved, fn_rva skipped.
+      let legacy_text = format_actions_report(BinaryFormat::MachO, &Ok(sigs.clone()));
+      assert!(legacy_text.starts_with("[OK]   actions      -> (25/25 core, 82/84 total)\n"));
       assert!(
-         text.contains("[SKIP] rest.inner_attempt_poll_rva        = optional (not resolved)\n")
+         legacy_text
+            .contains("[SKIP] rest.inner_attempt_poll_rva        = optional (not resolved)\n")
       );
+      assert!(
+         legacy_text
+            .contains("[SKIP] ops.mark_guilds_read_fn_rva        = unused (legacy op resolved)\n")
+      );
+      assert!(!legacy_text.contains("[FAIL]"));
+
+      // Direct fn layout: fn_rva resolved, legacy trio skipped.
+      let mut direct = sigs.clone();
+      direct.ops.mark_guilds_read_spawn_rva = None;
+      direct.ops.mark_guilds_read_detach_rva = None;
+      direct.ops.mark_guilds_read_fut_size = None;
+      direct.ops.mark_guilds_read_fn_rva = Some(80);
+      let direct_text = format_actions_report(BinaryFormat::MachO, &Ok(direct));
+      assert!(direct_text.starts_with("[OK]   actions      -> (25/25 core, 80/84 total)\n"));
+      assert!(
+         direct_text
+            .contains("[SKIP] ops.mark_guilds_read_spawn_rva     = unused (direct fn resolved)\n")
+      );
+      assert!(
+         direct_text
+            .contains("[SKIP] ops.mark_guilds_read_detach_rva    = unused (direct fn resolved)\n")
+      );
+      assert!(
+         direct_text
+            .contains("[SKIP] ops.mark_guilds_read_fut_size      = unused (direct fn resolved)\n")
+      );
+      assert!(!direct_text.contains("[FAIL]"));
+
+      // Neither variant resolved -> FAIL.
+      let mut neither = sigs.clone();
+      neither.ops.mark_guilds_read_spawn_rva = None;
+      neither.ops.mark_guilds_read_detach_rva = None;
+      neither.ops.mark_guilds_read_fut_size = None;
+      let neither_text = format_actions_report(BinaryFormat::MachO, &Ok(neither));
+      assert!(neither_text.starts_with("[FAIL] actions      -> (25/25 core, 79/84 total)\n"));
+
+      // Partial legacy trio without fn_rva -> FAIL.
+      let mut partial = sigs;
+      partial.ops.mark_guilds_read_detach_rva = None;
+      let partial_text = format_actions_report(BinaryFormat::MachO, &Ok(partial));
+      assert!(partial_text.starts_with("[FAIL] actions      -> (25/25 core, 81/84 total)\n"));
+      assert!(partial_text.contains("[FAIL] ops.mark_guilds_read_fn_rva        = NONE\n"));
    }
 
    #[test]

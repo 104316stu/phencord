@@ -383,3 +383,159 @@ fn resolve_executable_supports_linux_2_0_101686_bin_discord_phoenix_layout() {
 
    let _ = fs::remove_dir_all(&root);
 }
+
+/// Packages for Linux put such a link into `/usr/bin`.
+#[cfg(unix)]
+#[test]
+fn a_link_to_discord_leads_to_the_program_and_stays_a_link() {
+   let root = std::env::temp_dir().join(format!("phencord-link-test-{}", std::process::id()));
+   let _ = fs::remove_dir_all(&root);
+   let dir = root.join("opt/discord-development");
+   let bin = root.join("usr/bin");
+   let resources = if cfg!(target_os = "macos") {
+      root.join("opt/Resources")
+   } else {
+      dir.join("resources")
+   };
+   for dir in [&dir, &bin, &resources] {
+      fs::create_dir_all(dir).unwrap();
+   }
+   let program = dir.join("DiscordDevelopment");
+   let link = bin.join("discord-development");
+   let library = root.join("libphencord.so");
+   fs::write(&program, b"\x7fELF\x02\x01\x01\x00").unwrap();
+   fs::write(&library, b"library").unwrap();
+   std::os::unix::fs::symlink(&program, &link).unwrap();
+
+   fs::write(resources.join("app.asar"), b"").unwrap();
+   let said = refuse_usual_discord(&link).unwrap_err().to_string();
+   assert!(said.starts_with("This is the usual Discord."), "{said}");
+   fs::remove_file(resources.join("app.asar")).unwrap();
+   refuse_usual_discord(&link).unwrap();
+
+   // As `patch_install` and `unpatch_install` do on Linux.
+   let exe = resolve_executable(&link).unwrap();
+   assert_eq!(exe, fs::canonicalize(&program).unwrap());
+   let backup = phencord_orig_path(&program);
+   let only_the_link_is_in_bin = || {
+      assert_eq!(fs::read_link(&link).unwrap(), program);
+      assert_eq!(fs::read_dir(&bin).unwrap().count(), 1);
+   };
+   linux::patch_install(&exe, exe.parent().unwrap(), &library).unwrap();
+   only_the_link_is_in_bin();
+   assert!(is_elf_file(&backup).unwrap());
+   assert!(!is_elf_file(&program).unwrap());
+   assert_eq!(resolve_executable(&link).unwrap(), exe);
+   linux::unpatch_install(&exe, exe.parent().unwrap()).unwrap();
+   only_the_link_is_in_bin();
+   assert!(is_elf_file(&program).unwrap());
+   assert!(!backup.exists());
+
+   // The program can be a script that starts the one in `bin`.
+   let inner = dir.join("bin/discord-phoenix");
+   fs::create_dir_all(inner.parent().unwrap()).unwrap();
+   fs::rename(&program, &inner).unwrap();
+   fs::write(
+      &program,
+      "#!/bin/sh\nexec \"$(dirname \"$0\")/bin/discord-phoenix\" \"$@\"\n",
+   )
+   .unwrap();
+   assert_eq!(
+      resolve_executable(&link).unwrap(),
+      fs::canonicalize(&inner).unwrap()
+   );
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+/// The least that `codesign` takes for a program, with room for the library of
+/// Phencord. The programs of macOS have none.
+#[cfg(target_os = "macos")]
+fn signable_macho() -> Vec<u8> {
+   let mut buf = vec![0u8; 0x4010];
+   wr_u32(&mut buf, 0, MH_MAGIC_64);
+   wr_u32(&mut buf, 4, 0x0100_000C); // arm64
+   wr_u32(&mut buf, 12, 2); // a program
+   wr_u32(&mut buf, 16, 2); // ncmds
+   wr_u32(&mut buf, 20, 2 * 72); // sizeofcmds
+   for (at, name, start, len) in [
+      (32, b"__TEXT".as_slice(), 0, 0x4000),
+      (32 + 72, b"__LINKEDIT", 0x4000, 0x10),
+   ] {
+      wr_u32(&mut buf, at, LC_SEGMENT_64);
+      wr_u32(&mut buf, at + 4, 72);
+      buf[at + 8..at + 8 + name.len()].copy_from_slice(name);
+      wr_u64(&mut buf, at + 24, 0x1_0000_0000 + start); // vmaddr
+      wr_u64(&mut buf, at + 32, 0x4000); // vmsize
+      wr_u64(&mut buf, at + 40, start); // fileoff
+      wr_u64(&mut buf, at + 48, len); // filesize
+   }
+   buf
+}
+
+/// Signs without a key, so nothing is asked and no keychain is touched.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_discord_that_does_not_match_its_signature_is_noticed() {
+   let root = std::env::temp_dir().join(format!("phencord-signature-test-{}", std::process::id()));
+   let _ = fs::remove_dir_all(&root);
+   let app = root.join("Discord Development.app");
+   let exe = app.join("Contents/MacOS/Discord Development");
+   let library = exe.with_file_name("libphencord.dylib");
+   let voice = app.join("Contents/Frameworks/libdiscord_media_core.dylib");
+   fs::create_dir_all(exe.parent().unwrap()).unwrap();
+   fs::create_dir_all(voice.parent().unwrap()).unwrap();
+   fs::write(
+      app.join("Contents/Info.plist"),
+      "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key>\
+       <string>Discord Development</string><key>CFBundleIdentifier</key><string>test</string>\
+       </dict></plist>",
+   )
+   .unwrap();
+   let mut program = signable_macho();
+   let sign = || {
+      let run = std::process::Command::new("/usr/bin/codesign")
+         .args(["--force", "--deep", "--sign", "-", "--"])
+         .arg(&app)
+         .output()
+         .unwrap();
+      assert!(run.status.success(), "{run:?}");
+   };
+   fs::write(&exe, &program).unwrap();
+   fs::copy("/usr/bin/true", &voice).unwrap();
+   sign();
+   assert!(is_startable(&app));
+   // Discord without Phencord does not load what lies beside it.
+   fs::write(&library, b"broken").unwrap();
+   assert!(is_startable(&app));
+
+   macho_inject_load_dylib(&mut program, MACOS_DYLIB_LOAD_PATH).unwrap();
+   fs::write(&exe, &program).unwrap();
+   fs::copy("/usr/bin/true", &library).unwrap();
+   sign();
+   assert!(is_startable(&app));
+   assert!(is_startable(&exe));
+
+   // The updater inside Discord does this.
+   fs::copy("/usr/bin/false", &library).unwrap();
+   assert!(is_startable(&app));
+
+   // The installer has changed one of these and could not sign it.
+   for changed in [&voice, &exe, &library] {
+      let signed = fs::read(changed).unwrap();
+      let mut other = signed.clone();
+      other[40] ^= 1;
+      fs::write(changed, other).unwrap();
+      assert!(!is_startable(&app), "{}", changed.display());
+      assert!(!is_startable(&exe), "{}", changed.display());
+      fs::write(changed, signed).unwrap();
+      assert!(is_startable(&app));
+   }
+
+   // Discord looks for the library and ends when it is not there.
+   fs::remove_file(&library).unwrap();
+   assert!(!is_startable(&app));
+   assert!(!is_startable(&exe));
+
+   let _ = fs::remove_dir_all(&root);
+}

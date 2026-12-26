@@ -7,6 +7,13 @@ use super::{
    FlexDir,
    FlexWrapVal,
    PositionVal,
+   content::{
+      ParsedContent,
+      parse_content_url_list,
+      parse_content_value,
+      parse_object_fit,
+      parse_pseudo_effect,
+   },
    values::{
       apply_border_shorthand,
       apply_edges_shorthand,
@@ -14,7 +21,6 @@ use super::{
       has_important,
       parse_align,
       parse_bounded_f32,
-      parse_content_string,
       parse_font_family,
       parse_font_weight,
       parse_justify,
@@ -32,7 +38,12 @@ use crate::{
 
 fn target_allows_prop(target: RuleTarget, prop: &str) -> bool {
    match target {
-      RuleTarget::Container | RuleTarget::ContainerHover => prop != "content",
+      RuleTarget::Container | RuleTarget::ContainerHover => {
+         prop != "content"
+            && prop != "object-fit"
+            && prop != "-phencord-effect"
+            && prop != "-phencord-pick"
+      },
       RuleTarget::Before | RuleTarget::After => true,
       RuleTarget::Text | RuleTarget::Icon => prop == "color",
       RuleTarget::Image => {
@@ -390,7 +401,26 @@ pub fn apply_declaration(
       },
       "overflow-x" => style.overflow_x = Some(parse_overflow(val)?),
       "overflow-y" => style.overflow_y = Some(parse_overflow(val)?),
-      "content" => style.content = Some(parse_content_string(val)?),
+      "content" => {
+         match parse_content_value(val)? {
+            ParsedContent::Text(text) => {
+               style.content = Some(text);
+               style.content_image = None;
+               style.content_image_path = None;
+            },
+            ParsedContent::Image(rel) => {
+               style.content = None;
+               style.content_image = Some(rel);
+               style.content_image_path = None;
+            },
+         }
+      },
+      "object-fit" => style.object_fit = Some(parse_object_fit(val)?),
+      "-phencord-effect" => style.effect = Some(parse_pseudo_effect(val)?),
+      "-phencord-pick" => {
+         style.content_picks = parse_content_url_list(val)?;
+         style.content_pick_paths.clear();
+      },
       "font-family" => style.font_family = Some(parse_font_family(val)?),
       "font-size" => style.font_size = Some(parse_length(val, false, false)?),
       "font-weight" => style.font_weight = Some(parse_font_weight(val)?),
@@ -481,6 +511,9 @@ fn is_known_property(prop: &str) -> bool {
          | "overflow-x"
          | "overflow-y"
          | "content"
+         | "object-fit"
+         | "-phencord-effect"
+         | "-phencord-pick"
          | "font-family"
          | "font-size"
          | "font-weight"

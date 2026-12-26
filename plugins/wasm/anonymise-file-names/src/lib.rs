@@ -76,14 +76,15 @@ impl Settings for AnonymiseFileNamesSettings {
          SettingDef {
             key:              "anonymiseByDefault".to_owned(),
             label:            "Anonymise By Default".to_owned(),
-            description:      "Whether to anonymise file names by default".to_owned(),
+            description:
+               "Rename the files you upload. The plugin does nothing when this is off.".to_owned(),
             kind:             SettingKind::Bool(true),
             requires_restart: false,
          },
          SettingDef {
             key:              "method".to_owned(),
             label:            "Method".to_owned(),
-            description:      "Anonymising method".to_owned(),
+            description:      "How the new file names are made".to_owned(),
             kind:             SettingKind::Select(SelectSpec {
                default_val: "0".to_owned(),
                options:     vec![
@@ -106,7 +107,7 @@ impl Settings for AnonymiseFileNamesSettings {
          SettingDef {
             key:              "randomisedLength".to_owned(),
             label:            "Randomised Length".to_owned(),
-            description:      "Random characters length".to_owned(),
+            description:      "How many random characters a name gets".to_owned(),
             kind:             SettingKind::Number(NumberRange {
                default_val: 7.0,
                min:         1.0,
@@ -119,7 +120,7 @@ impl Settings for AnonymiseFileNamesSettings {
          SettingDef {
             key:              "consistent".to_owned(),
             label:            "Consistent".to_owned(),
-            description:      "Consistent filename".to_owned(),
+            description:      "The name every file gets when Method is Consistent".to_owned(),
             kind:             SettingKind::String(StringSpec {
                default_val: "image".to_owned(),
                placeholder: "image".to_owned(),
@@ -155,7 +156,7 @@ impl Default for AnonymiseFileNamesSettings {
 #[phencord_sdk::plugin_v2(
     id = "anonymiseFileNames",
     name = "AnonymiseFileNames",
-    description = "Anonymise uploaded file names",
+    description = "Replaces the names of files you upload with random characters, a fixed word or a timestamp",
     authors = ["aerosstube"],
     tags = ["Privacy", "Utility"],
     needs = [OutgoingMessage, Time],

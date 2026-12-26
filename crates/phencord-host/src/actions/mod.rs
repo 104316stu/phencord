@@ -161,7 +161,11 @@ pub(crate) use store_addrs::{
    has_set_status_sigs,
    has_store_sigs,
 };
-pub(crate) use workspace::refresh_all_live_windows;
+pub(crate) use workspace::{
+   AccountWindows,
+   refresh_all_live_windows,
+   update_account_windows,
+};
 
 #[cfg(test)]
 #[allow(dead_code)]

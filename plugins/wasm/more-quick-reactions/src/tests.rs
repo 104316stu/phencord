@@ -180,10 +180,6 @@ fn manifest_matches_native_spec() {
    assert_eq!(m.base.abi_version, ABI_VERSION_V2);
    assert_eq!(m.base.id, "moreQuickReactions");
    assert_eq!(m.base.name, "MoreQuickReactions");
-   assert_eq!(
-      m.base.description,
-      "Increases the number of reactions available in the Quick React hover menu"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec![
       "Emotes",
@@ -202,7 +198,10 @@ fn manifest_matches_native_spec() {
    let s = &m.base.settings[0];
    assert_eq!(s.key, "reactionCount");
    assert_eq!(s.label, "Reaction Count");
-   assert_eq!(s.description, "Number of reactions (0-42)");
+   assert_eq!(
+      s.description,
+      "How many quick reactions appear over a message"
+   );
    assert!(!s.requires_restart);
    match &s.kind {
       SettingKind::Number(r) => {

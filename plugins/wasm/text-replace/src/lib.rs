@@ -43,17 +43,17 @@ pub struct TextReplaceSettings {
    #[setting(
       key = "stringRules",
       label = "String Rules",
-      description = "Rules for replacing text using string matching.",
+      description = "Words to swap in the messages you send, as find=>replace. For several rules use a list like [{\"find\":\"a\",\"replace\":\"b\"}].",
       default = "",
-      placeholder = "find=>replace (one per line) or JSON array"
+      placeholder = "find=>replace"
    )]
    pub string_rules: String,
    #[setting(
       key = "regexRules",
       label = "Regex Rules",
-      description = "Rules for replacing text using regular expressions.",
+      description = "Regular expression to swap text in the messages you send, such as /pattern/gi=>replace",
       default = "",
-      placeholder = "/pattern/gi=>replace (one per line) or JSON array"
+      placeholder = "/pattern/gi=>replace"
    )]
    pub regex_rules:  String,
 }
@@ -102,7 +102,7 @@ impl CompiledTextReplaceRules {
 #[phencord_sdk::plugin(
     id = "textReplace",
     name = "TextReplace",
-    description = "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server",
+    description = "Swaps words in the messages you send, following rules you write yourself",
     authors = ["aerosstube"],
     tags = ["Chat", "Customisation", "Utility"],
     default_enabled = false,

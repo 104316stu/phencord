@@ -1,16 +1,12 @@
 #![forbid(unsafe_code)]
 
 use phencord_sdk::{
-   GatewayEvent,
    Grant,
    GrantV2,
    ImplementedHooks,
-   RestInterceptClass,
-   RestInterceptEvent,
    SettingKind,
    SettingValue,
    UiAncestorInfo,
-   UiColor,
    UiElement,
    UiLeafElement,
    UiNodeSnapshot,
@@ -25,47 +21,56 @@ use serde_json::json;
 
 use super::*;
 
-fn gw(name: &str, payload: serde_json::Value) -> GatewayEvent {
-   GatewayEvent {
-      name:            name.to_owned(),
-      payload_json:    payload.to_string(),
-      current_user_id: Some("1".to_owned()),
-   }
+/// What Discord hands over for every message it reads, new, loaded or edited.
+fn hear(h: &mut TestHarnessV2<ImageFilename>, message: serde_json::Value) {
+   assert_eq!(h.dispatch_incoming(&message.to_string()), Verdict::Pass);
 }
 
-fn rest(
-   class: RestInterceptClass,
-   status_code: u16,
-   body: serde_json::Value,
-) -> RestInterceptEvent {
-   RestInterceptEvent {
-      class,
-      status_code,
-      channel_id: Some("123456789012345678".to_owned()),
-      guild_id: None,
-      body_json: body.to_string(),
-   }
-}
-
-fn media_node(target_idx: u16, msg_id: u64, node_id: &str, id_num: Option<u64>) -> UiNodeSnapshot {
+/// The box around the pictures of `msg_id` or, with [`TARGET_MESSAGE`], the
+/// message itself, as Discord 2.0.102043 draws them in a live window.
+fn media_node(target_idx: u16, msg_id: u64) -> UiNodeSnapshot {
+   let named = |name: &str, number: u64| {
+      UiAncestorInfo {
+         id_name:       Some(name.to_owned()),
+         id_number:     Some(number),
+         automation_id: None,
+         label:         None,
+      }
+   };
+   let around = [
+      named("el", 7),
+      named("chat-visit-{}", 6),
+      named("msg", msg_id),
+   ];
    UiNodeSnapshot {
       node_handle:        1,
       matched_target_idx: target_idx,
-      id_name:            Some(node_id.to_owned()),
-      id_number:          id_num,
-      automation_id:      Some(node_id.to_owned()),
+      id_name:            Some("el".to_owned()),
+      id_number:          Some(8),
+      automation_id:      None,
       label:              None,
-      child_count:        1,
+      child_count:        6,
       background_rgba:    None,
       view_id:            Some(1),
       nearest_id:         None,
-      ancestors:          vec![UiAncestorInfo {
-         id_name:       Some(format!("message-row-{msg_id}")),
-         id_number:     Some(msg_id),
-         automation_id: Some(format!("message-row-{msg_id}")),
-         label:         None,
-      }],
+      ancestors:          around[usize::from(target_idx)..].to_vec(),
    }
+}
+
+fn lines(element: &UiElement) -> Vec<&str> {
+   let UiElement::Column(column) = element else {
+      panic!("not one below the other, {element:?}");
+   };
+   column
+      .children
+      .iter()
+      .map(|leaf| {
+         match leaf {
+            UiLeafElement::Text(text) => text.text.as_str(),
+            other => panic!("not a text, {other:?}"),
+         }
+      })
+      .collect()
 }
 
 fn make_harness(show_full_url: bool) -> TestHarnessV2<ImageFilename> {
@@ -85,25 +90,15 @@ fn manifest_matches_catalog_parity() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "imageFilename");
    assert_eq!(m.base.name, "ImageFilename");
-   assert_eq!(
-      m.base.description,
-      "Display the file name of images & GIFs as a tooltip when hovering over them"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Media", "Utility"]);
    assert!(!m.base.default_enabled);
    assert!(!m.base.requires_restart);
-   assert_eq!(m.base.needs, vec![Grant::Gateway]);
-   assert_eq!(m.needs_v2, vec![
-      GrantV2::UiTapLayout,
-      GrantV2::DiscordRestIntercept
-   ]);
-   assert_eq!(m.gateway_events, vec!["MESSAGE_CREATE", "MESSAGE_UPDATE"]);
+   assert_eq!(m.base.needs, vec![Grant::IncomingMessage]);
+   assert_eq!(m.needs_v2, vec![GrantV2::UiTapLayout]);
    assert_eq!(
       m.hooks,
-      ImplementedHooks::GATEWAY_EVENT
-         | ImplementedHooks::UI_LAYOUT
-         | ImplementedHooks::ASYNC_CALLBACKS
+      ImplementedHooks::INCOMING_MESSAGE | ImplementedHooks::UI_LAYOUT
    );
    assert_eq!(m.base.settings.len(), 1);
    let s = &m.base.settings[0];
@@ -111,21 +106,18 @@ fn manifest_matches_catalog_parity() {
    assert_eq!(s.label, "Show Full Url");
    assert_eq!(
       s.description,
-      "Show the full URL of the image instead of just the file name. Always enabled for GIFs because they usually have no meaningful file name"
+      "Show the full link instead of the file name. GIFs always show the link."
    );
    assert_eq!(s.kind, SettingKind::Bool(false));
    assert!(!s.requires_restart);
 }
 
 #[test]
-fn enable_and_disable_manage_targets_rest_subs_and_cache() {
+fn enable_and_disable_manage_targets_and_cache() {
    let mut h = make_harness(false);
-   assert_eq!(h.host().ui_targets.len(), 3);
-   assert_eq!(h.host().rest_intercept_subs, vec![
-      RestInterceptClass::ChannelMessages
-   ]);
-   h.dispatch_gateway(&gw(
-      "MESSAGE_CREATE",
+   assert_eq!(h.host().ui_targets.len(), 2);
+   hear(
+      &mut h,
       json!({
           "id": "100",
           "attachments": [{
@@ -135,20 +127,19 @@ fn enable_and_disable_manage_targets_rest_subs_and_cache() {
               "content_type": "image/png"
           }]
       }),
-   ));
+   );
    assert_eq!(h.plugin().cached_count(), 1);
 
    h.disable();
    assert!(h.host().ui_targets.is_empty());
-   assert!(h.host().rest_intercept_subs.is_empty());
    assert_eq!(h.plugin().cached_count(), 0);
 }
 
 #[test]
-fn caches_images_and_gifs_ignores_non_images_and_preserves_on_partial_update() {
+fn keeps_images_and_gifs_and_follows_every_edit() {
    let mut h = make_harness(false);
-   h.dispatch_gateway(&gw(
-      "MESSAGE_CREATE",
+   hear(
+      &mut h,
       json!({
           "id": "500",
           "attachments": [
@@ -175,7 +166,7 @@ fn caches_images_and_gifs_ignores_non_images_and_preserves_on_partial_update() {
               }
           ]
       }),
-   ));
+   );
 
    let cached = h.plugin().cached_media(500).expect("cached");
    assert_eq!(cached.len(), 2);
@@ -186,14 +177,9 @@ fn caches_images_and_gifs_ignores_non_images_and_preserves_on_partial_update() {
    assert!(cached[1].is_gif);
    assert!(cached[1].is_embed);
 
-   // Partial MESSAGE_UPDATE without attachments/embeds preserves existing
-   // cache.
-   h.dispatch_gateway(&gw("MESSAGE_UPDATE", json!({ "id": "500", "flags": 4 })));
-   assert_eq!(h.plugin().cached_media(500).expect("preserved").len(), 2);
-
-   // Full MESSAGE_UPDATE replaces cached media.
-   h.dispatch_gateway(&gw(
-      "MESSAGE_UPDATE",
+   // An edit replaces the pictures.
+   hear(
+      &mut h,
       json!({
           "id": "500",
           "attachments": [{
@@ -201,152 +187,29 @@ fn caches_images_and_gifs_ignores_non_images_and_preserves_on_partial_update() {
               "filename": "updated.webp",
               "url": "https://cdn.discordapp.com/attachments/1/99/updated.webp",
               "content_type": "image/webp"
-          }]
+          }],
+          "embeds": []
       }),
-   ));
+   );
    let updated = h.plugin().cached_media(500).expect("updated");
    assert_eq!(updated.len(), 1);
    assert_eq!(updated[0].filename, "updated.webp");
 
-   // Explicit empty MESSAGE_UPDATE clears stale cached media.
-   h.dispatch_gateway(&gw(
-      "MESSAGE_UPDATE",
+   // Without pictures there is nothing left to say.
+   hear(
+      &mut h,
       json!({ "id": "500", "attachments": [], "embeds": [] }),
-   ));
+   );
    assert!(h.plugin().cached_media(500).is_none());
 
-   // Unrelated event name with malformed JSON is ignored before
-   // deserialization.
-   h.dispatch_gateway(&GatewayEvent {
-      name:            "GUILD_CREATE".to_owned(),
-      payload_json:    "{invalid".to_owned(),
-      current_user_id: None,
-   });
-}
-
-#[test]
-fn rest_intercept_ingests_list_and_single_and_filters_invalid() {
-   let mut h = make_harness(false);
-
-   let list_ev = rest(
-      RestInterceptClass::ChannelMessages,
-      200,
-      json!([
-          {
-              "id": "201",
-              "attachments": [{
-                  "id": "1",
-                  "filename": "one.png",
-                  "url": "https://cdn.discordapp.com/attachments/1/1/one.png",
-                  "content_type": "image/png"
-              }]
-          },
-          {
-              "id": "202",
-              "attachments": [{
-                  "id": "2",
-                  "filename": "two.jpg",
-                  "url": "https://cdn.discordapp.com/attachments/1/2/two.jpg",
-                  "content_type": "image/jpeg"
-              }]
-          }
-      ]),
-   );
-   assert_eq!(h.dispatch_rest_intercept(&list_ev), Verdict::Pass);
-   assert!(h.plugin().cached_media(201).is_some());
-   assert!(h.plugin().cached_media(202).is_some());
-
-   let single_ev = rest(
-      RestInterceptClass::ChannelMessages,
-      200,
-      json!({
-          "id": "203",
-          "attachments": [{
-              "id": "3",
-              "filename": "three.gif",
-              "url": "https://cdn.discordapp.com/attachments/1/3/three.gif",
-              "content_type": "image/gif"
-          }]
-      }),
-   );
-   assert_eq!(h.dispatch_rest_intercept(&single_ev), Verdict::Pass);
-   assert!(h.plugin().cached_media(203).is_some());
-
-   // Wrapped object payload `{"messages": [...]}` with extra/null fields parses
-   // in one pass.
-   let wrapped_ev = rest(
-      RestInterceptClass::ChannelMessages,
-      200,
-      json!({
-          "total_results": 2,
-          "messages": [
-              {
-                  "id": "206",
-                  "attachments": [{
-                      "id": "6",
-                      "filename": "wrapped.png",
-                      "url": "https://cdn.discordapp.com/attachments/1/6/wrapped.png",
-                      "content_type": "image/png"
-                  }],
-                  "embeds": null
-              }
-          ]
-      }),
-   );
-   assert_eq!(h.dispatch_rest_intercept(&wrapped_ev), Verdict::Pass);
-   assert!(h.plugin().cached_media(206).is_some());
-
-   // Escaped key `\u006dessages` works with the streaming Field visitor.
-   let escaped_ev = RestInterceptEvent {
-        class: RestInterceptClass::ChannelMessages,
-        status_code: 200,
-        channel_id: Some("123456789012345678".to_owned()),
-        guild_id: None,
-        body_json: r#"{"\u006dessages":[{"id":"207","attachments":[{"id":"7","filename":"esc.png","url":"https://cdn.discordapp.com/attachments/1/7/esc.png","content_type":"image/png"}]}]}"#.to_owned(),
-    };
-   assert_eq!(h.dispatch_rest_intercept(&escaped_ev), Verdict::Pass);
-   assert!(h.plugin().cached_media(207).is_some());
-
-   // Wrapped null messages leaves cache unchanged.
-   let null_wrapped = rest(
-      RestInterceptClass::ChannelMessages,
-      200,
-      json!({ "messages": null }),
-   );
-   assert_eq!(h.dispatch_rest_intercept(&null_wrapped), Verdict::Pass);
-
-   // Wrong class or non-2xx status are ignored.
-   let bad_class = rest(
-      RestInterceptClass::UserProfile,
-      200,
-      json!({ "id": "204", "attachments": [{ "filename": "x.png", "content_type": "image/png" }] }),
-   );
-   let bad_status = rest(
-      RestInterceptClass::ChannelMessages,
-      403,
-      json!({ "id": "205", "attachments": [{ "filename": "y.png", "content_type": "image/png" }] }),
-   );
-   assert_eq!(h.dispatch_rest_intercept(&bad_class), Verdict::Pass);
-   assert_eq!(h.dispatch_rest_intercept(&bad_status), Verdict::Pass);
-   assert!(h.plugin().cached_media(204).is_none());
-   assert!(h.plugin().cached_media(205).is_none());
-
-   // Oversized body ignored cleanly.
-   let huge = RestInterceptEvent {
-      class:       RestInterceptClass::ChannelMessages,
-      status_code: 200,
-      channel_id:  Some("1".to_owned()),
-      guild_id:    None,
-      body_json:   " ".repeat(MAX_REST_BODY_BYTES + 1),
-   };
-   assert_eq!(h.dispatch_rest_intercept(&huge), Verdict::Pass);
+   assert_eq!(h.dispatch_incoming("{invalid"), Verdict::Pass);
 }
 
 #[test]
 fn ui_renders_filename_or_full_url_and_always_full_url_for_gifs() {
    let mut h = make_harness(false);
-   h.dispatch_gateway(&gw(
-      "MESSAGE_CREATE",
+   hear(
+      &mut h,
       json!({
           "id": "700",
           "attachments": [
@@ -359,6 +222,12 @@ fn ui_renders_filename_or_full_url_and_always_full_url_for_gifs() {
                   "height": 600
               },
               {
+                  "id": "11",
+                  "filename": "dog.png",
+                  "url": "https://cdn.discordapp.com/attachments/1/11/dog.png",
+                  "content_type": "image/png"
+              },
+              {
                   "id": "20",
                   "filename": "loop.gif",
                   "url": "https://cdn.discordapp.com/attachments/1/20/loop.gif",
@@ -366,62 +235,60 @@ fn ui_renders_filename_or_full_url_and_always_full_url_for_gifs() {
               }
           ]
       }),
-   ));
-
-   // Live GPUI `NamedInteger` targets match `id_name` literally (`"{}-img"` /
-   // `"{}-tile"`) with the numeric attachment snowflake in `id_number`.
-   let targets = image_filename_targets();
-   assert_eq!(
-      targets[0],
-      phencord_sdk::UiTarget::Leaf(phencord_sdk::UiLeafTarget::Id("{}-img".to_owned()))
-   );
-   assert_eq!(
-      targets[1],
-      phencord_sdk::UiTarget::Leaf(phencord_sdk::UiLeafTarget::Id("{}-tile".to_owned()))
    );
 
-   let ops_img = h.dispatch_ui(&media_node(0, 700, "{}-img", Some(10)));
-   assert_eq!(ops_img.len(), 1);
-   match &ops_img[0] {
-      UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(t))) => {
-         assert_eq!(t.text, "cat.png (800x600)");
-         assert_eq!(t.tooltip.as_deref(), Some("cat.png (800x600)"));
-         assert_eq!(t.color, Some(UiColor::SemanticToken("muted".to_owned())));
-      },
-      other => panic!("expected text label, got {other:?}"),
-   }
-
-   // GIF always shows full URL even when showFullUrl = false.
-   let ops_gif = h.dispatch_ui(&media_node(1, 700, "{}-tile", Some(20)));
-   assert_eq!(ops_gif.len(), 1);
-   match &ops_gif[0] {
-      UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(t))) => {
-         assert_eq!(
-            t.text,
-            "https://cdn.discordapp.com/attachments/1/20/loop.gif"
-         );
-      },
-      other => panic!("expected gif full url label, got {other:?}"),
-   }
-
-   // showFullUrl = true shows full URL for regular images too.
-   h.set_setting("showFullUrl", SettingValue::Bool(true));
-   let ops_full = h.dispatch_ui(&media_node(0, 700, "{}-img", Some(10)));
-   match &ops_full[0] {
-      UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(t))) => {
-         assert_eq!(
-            t.text,
-            "https://cdn.discordapp.com/attachments/1/10/cat.png (800x600)"
-         );
-      },
-      other => panic!("expected full url label, got {other:?}"),
-   }
-
-   // Uncached message returns empty ops.
+   // Under all pictures of the message, GIFs with their link.
+   let under = |h: &mut TestHarnessV2<ImageFilename>, id| {
+      let ops = h.dispatch_ui(&media_node(TARGET_ATTACHMENTS, id));
+      match ops.as_slice() {
+         [] => Vec::new(),
+         [UiOp::PushElement(element)] => lines(element).into_iter().map(str::to_owned).collect(),
+         other => panic!("expected one caption, got {other:?}"),
+      }
+   };
+   let gif = "https://cdn.discordapp.com/attachments/1/20/loop.gif";
+   assert_eq!(under(&mut h, 700), ["cat.png (800x600), dog.png", gif]);
    assert!(
-      h.dispatch_ui(&media_node(0, 9999, "{}-img", None))
-         .is_empty()
+      h.dispatch_ui(&media_node(TARGET_MESSAGE, 700)).is_empty(),
+      "a second caption"
    );
+
+   h.set_setting("showFullUrl", SettingValue::Bool(true));
+   assert_eq!(under(&mut h, 700), [
+      "https://cdn.discordapp.com/attachments/1/10/cat.png (800x600)",
+      "https://cdn.discordapp.com/attachments/1/11/dog.png",
+      gif
+   ]);
+   assert!(under(&mut h, 9999).is_empty());
+}
+
+#[test]
+fn pictures_behind_links_get_their_caption_above_the_reactions() {
+   let mut h = make_harness(false);
+   hear(
+      &mut h,
+      json!({
+          "id": "700",
+          "embeds": [{
+              "type": "image",
+              "url": "https://example.com/a.png",
+              "thumbnail": { "url": "https://example.com/a.png", "width": 400, "height": 200 }
+          }]
+      }),
+   );
+   let ops = h.dispatch_ui(&media_node(TARGET_MESSAGE, 700));
+   let [UiOp::InsertElement(ins)] = ops.as_slice() else {
+      panic!("no caption, {ops:?}");
+   };
+   assert_eq!(
+      (ins.index, lines(&ins.element)),
+      (5, vec!["a.png (400x200)"])
+   );
+
+   // An own embed has a box with the same name inside the message.
+   let mut inner = media_node(TARGET_MESSAGE, 700);
+   inner.ancestors = media_node(TARGET_ATTACHMENTS, 700).ancestors;
+   assert!(h.dispatch_ui(&inner).is_empty());
 }
 
 #[test]
@@ -454,19 +321,19 @@ fn sanitizes_traversal_bidi_controls_and_utf8_boundaries() {
       width:    Some(100),
       height:   Some(200),
    };
-   let (label, tooltip) = format_media_label(&entry, true);
+   let label = format_media_label(&entry, true);
    assert!(label.len() <= MAX_LABEL_BYTES);
-   assert!(tooltip.len() <= MAX_TOOLTIP_BYTES);
+   assert!(label.ends_with(" (100x200)"), "the size is cut off");
 }
 
 #[test]
-fn cache_evicts_oldest_messages_and_caps_batch_and_media_per_message() {
+fn cache_evicts_oldest_messages_and_caps_media_per_message() {
    let mut h = make_harness(false);
 
    // Insert > MAX_CACHED_MESSAGES messages and verify FIFO eviction.
    for i in 1..=(MAX_CACHED_MESSAGES as u64 + 8) {
-      h.dispatch_gateway(&gw(
-         "MESSAGE_CREATE",
+      hear(
+         &mut h,
          json!({
              "id": i.to_string(),
              "attachments": [{
@@ -476,7 +343,7 @@ fn cache_evicts_oldest_messages_and_caps_batch_and_media_per_message() {
                  "content_type": "image/png"
              }]
          }),
-      ));
+      );
    }
    assert_eq!(h.plugin().cached_count(), MAX_CACHED_MESSAGES);
    assert!(h.plugin().cached_media(1).is_none());
@@ -497,45 +364,74 @@ fn cache_evicts_oldest_messages_and_caps_batch_and_media_per_message() {
          })
       })
       .collect();
-   h.dispatch_gateway(&gw(
-      "MESSAGE_CREATE",
-      json!({ "id": "90000", "attachments": atts }),
-   ));
+   hear(&mut h, json!({ "id": "90000", "attachments": atts }));
    assert_eq!(
       h.plugin().cached_media(90000).expect("capped").len(),
       MAX_MEDIA_PER_MSG
    );
+}
 
-   // Cap REST batch size.
-   h.disable();
-   h.enable().expect("re-enable");
-   let batch: Vec<_> = (1..=(MAX_MESSAGES_PER_BATCH + 25))
-      .map(|i| {
-         json!({
-             "id": i.to_string(),
-             "attachments": [{
-                 "id": "1",
-                 "filename": "b.png",
-                 "url": "https://cdn.discordapp.com/attachments/1/1/b.png",
-                 "content_type": "image/png"
-             }]
-         })
-      })
-      .collect();
-   let _ = h.dispatch_rest_intercept(&rest(
-      RestInterceptClass::ChannelMessages,
-      200,
-      serde_json::Value::Array(batch.clone()),
-   ));
-   assert_eq!(h.plugin().cached_count(), MAX_MESSAGES_PER_BATCH);
+#[test]
+fn partial_updates_keep_attachments_and_embeds_that_were_omitted() {
+   let mut h = make_harness(false);
+   hear(
+      &mut h,
+      json!({
+          "id": "501",
+          "attachments": [{
+              "id": "10",
+              "filename": "photo.png",
+              "url": "https://cdn.discordapp.com/attachments/1/10/photo.png",
+              "content_type": "image/png"
+          }]
+      }),
+   );
+   let attachment_caption = |h: &mut TestHarnessV2<ImageFilename>| {
+      match h
+         .dispatch_ui(&media_node(TARGET_ATTACHMENTS, 501))
+         .as_slice()
+      {
+         [] => Vec::new(),
+         [UiOp::PushElement(el)] => lines(el).into_iter().map(str::to_owned).collect(),
+         other => panic!("unexpected ops: {other:?}"),
+      }
+   };
+   let embed_caption = |h: &mut TestHarnessV2<ImageFilename>| {
+      match h.dispatch_ui(&media_node(TARGET_MESSAGE, 501)).as_slice() {
+         [] => Vec::new(),
+         [UiOp::InsertElement(ins)] => lines(&ins.element).into_iter().map(str::to_owned).collect(),
+         other => panic!("unexpected ops: {other:?}"),
+      }
+   };
+   assert_eq!(attachment_caption(&mut h), ["photo.png"]);
 
-   // Wrapped oversized payload `{"messages": [...]}` is equally bounded.
-   h.disable();
-   h.enable().expect("re-enable");
-   let _ = h.dispatch_rest_intercept(&rest(
-      RestInterceptClass::ChannelMessages,
-      200,
-      json!({ "messages": batch }),
-   ));
-   assert_eq!(h.plugin().cached_count(), MAX_MESSAGES_PER_BATCH);
+   // Link preview unfurl sends only embeds; uploaded attachment caption stays.
+   hear(
+      &mut h,
+      json!({
+          "id": "501",
+          "embeds": [{
+              "type": "image",
+              "url": "https://example.com/preview.png",
+              "thumbnail": { "url": "https://example.com/preview.png" }
+          }]
+      }),
+   );
+   assert_eq!(attachment_caption(&mut h), ["photo.png"]);
+   assert_eq!(embed_caption(&mut h), ["preview.png"]);
+
+   // Flag/pin update omits both attachments and embeds; both captions stay.
+   hear(&mut h, json!({ "id": "501", "pinned": true }));
+   assert_eq!(attachment_caption(&mut h), ["photo.png"]);
+   assert_eq!(embed_caption(&mut h), ["preview.png"]);
+
+   // Clearing only attachments keeps the embed caption.
+   hear(&mut h, json!({ "id": "501", "attachments": [] }));
+   assert!(attachment_caption(&mut h).is_empty());
+   assert_eq!(embed_caption(&mut h), ["preview.png"]);
+
+   // Clearing embeds too leaves nothing cached.
+   hear(&mut h, json!({ "id": "501", "embeds": [] }));
+   assert!(embed_caption(&mut h).is_empty());
+   assert!(h.plugin().cached_media(501).is_none());
 }

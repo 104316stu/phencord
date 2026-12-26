@@ -18,8 +18,8 @@ use std::{
       Mutex,
       PoisonError,
       atomic::{
+         AtomicBool,
          AtomicPtr,
-         AtomicU32,
          AtomicU64,
          AtomicUsize,
          Ordering,
@@ -81,7 +81,8 @@ static THEME_BYTES: AtomicUsize = AtomicUsize::new(0x180);
 /// increments on every reload.
 static GEN_SEQ: AtomicU64 = AtomicU64::new(1);
 static WANT_GEN: AtomicU64 = AtomicU64::new(0);
-static BACKDROP_OPACITY_BITS: AtomicU32 = AtomicU32::new(0);
+/// The backgrounds of the main screen are marked for the wallpaper.
+static MARK_BACKDROP: AtomicBool = AtomicBool::new(false);
 
 // Single atomic pointer fast path: published with `Release`, read with
 // `Acquire` -> no torn reads.
@@ -171,16 +172,11 @@ pub unsafe fn install(base_live: usize, sigs: &ManaThemeSigs) -> Result<String, 
 
 /// Signals the live `ManaTheme` detour to rebuild or pass through based on
 /// current theme & backdrop state.
-pub fn notify_config_changed(backdrop_enabled: bool, surface_opacity: f32) {
-   let drawn = ThemeEngine::global().is_backdrop_drawn();
-   let use_backdrop_alpha = backdrop_enabled && drawn;
-   if use_backdrop_alpha {
-      BACKDROP_OPACITY_BITS.store(surface_opacity.to_bits(), Ordering::Release);
-   } else {
-      BACKDROP_OPACITY_BITS.store(0, Ordering::Release);
-   }
+pub fn notify_config_changed(backdrop_enabled: bool) {
+   let mark_backdrop = backdrop_enabled && ThemeEngine::global().is_backdrop_drawn();
+   MARK_BACKDROP.store(mark_backdrop, Ordering::Release);
 
-   if ThemeEngine::global().has_active_tokens() || use_backdrop_alpha {
+   if ThemeEngine::global().has_active_tokens() || mark_backdrop {
       let next = GEN_SEQ.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
       let gen = if next == 0 { 1 } else { next };
       WANT_GEN.store(gen, Ordering::Release);
@@ -280,15 +276,9 @@ unsafe fn intercept_theme(orig_theme: *const u8) -> *const u8 {
       ptr::copy_nonoverlapping(orig_sem, sem_dst, sem_bytes);
    }
 
-   let op_bits = BACKDROP_OPACITY_BITS.load(Ordering::Acquire);
-   let backdrop_op = if op_bits != 0 {
-      Some(f32::from_bits(op_bits))
-   } else {
-      None
-   };
-
+   let backdrop = MARK_BACKDROP.load(Ordering::Acquire);
    let applied =
-      unsafe { ThemeEngine::global().apply_to_semantic_table_for_mode(mode, sem_dst, backdrop_op) };
+      unsafe { ThemeEngine::global().apply_to_semantic_table_for_mode(mode, sem_dst, backdrop) };
    if applied == 0 {
       // `sem_buf` drops cleanly here; no allocation is leaked on passthrough.
       if is_of_window {
@@ -335,7 +325,7 @@ unsafe fn intercept_theme(orig_theme: *const u8) -> *const u8 {
    FAST_ENTRY.store(ptr::from_ref(entry).cast_mut(), Ordering::Release);
 
    log::info!(
-      "mana_theme: applied {applied} semantic color override(s) (gen={want_gen}, cached={}, backdrop_op={backdrop_op:?})",
+      "mana_theme: applied {applied} semantic color override(s) (gen={want_gen}, cached={}, backdrop={backdrop})",
       cache.len()
    );
    theme_ptr
@@ -343,6 +333,7 @@ unsafe fn intercept_theme(orig_theme: *const u8) -> *const u8 {
 
 unsafe extern "C" fn active_theme_detour(app: *const c_void) -> *const u8 {
    crate::actions::record_app_ptr_often(app);
+   crate::window_backdrop::on_theme_read();
    #[cfg(target_os = "windows")]
    if crate::native_input::needs_ui_attach() {
       crate::native_input::ensure_ui_thread_hook();

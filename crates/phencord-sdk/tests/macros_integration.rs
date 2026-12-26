@@ -116,6 +116,10 @@ fn macro_manifest_and_settings_schema_match_declarations() {
    assert_eq!(manifest.abi_version, ABI_VERSION);
    assert_eq!(manifest.id, "macroDemo");
    assert_eq!(manifest.name, "Macro Demo");
+   assert_eq!(
+      manifest.description,
+      "Verifies proc-macro manifest and settings generation."
+   );
    assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
    assert_eq!(manifest.authors, vec!["Phencord"]);
    assert_eq!(manifest.tags, vec!["Voice", "Utility"]);
@@ -125,6 +129,7 @@ fn macro_manifest_and_settings_schema_match_declarations() {
    assert_eq!(manifest.needs, vec![Grant::VoiceVolume, Grant::Sound]);
    assert_eq!(manifest.settings.len(), 7);
    assert_eq!(manifest.settings[0].key, "onlySnow");
+   assert_eq!(manifest.settings[0].description, "Force snow halation");
    assert!(matches!(
       manifest.settings[0].kind,
       SettingKind::Bool(false)

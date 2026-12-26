@@ -57,6 +57,7 @@ use super::{
       refresh_prompt_on_main,
       show_on_main,
    },
+   skin,
 };
 
 pub(super) enum ActiveContent {
@@ -269,6 +270,8 @@ fn dispatch_show_gen(
    height: f64,
    auto_dismiss: bool,
 ) {
+   // Every Mac that shows the card larger than one to one shows it two to one.
+   skin::dress([(width * 2.0) as usize, (height * 2.0) as usize]);
    let boxed = Box::new(ShowRequest {
       gen,
       content,

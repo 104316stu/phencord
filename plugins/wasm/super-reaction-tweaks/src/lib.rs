@@ -25,21 +25,21 @@ pub struct SuperReactionTweaksSettings {
    #[setting(
       key = "superReactByDefault",
       label = "Super React By Default",
-      description = "Reaction picker will default to Super Reactions",
+      description = "Open the reaction picker on Super Reactions if you have Nitro",
       default = true
    )]
    pub super_react_by_default:           bool,
    #[setting(
       key = "unlimitedSuperReactionPlaying",
       label = "Unlimited Super Reaction Playing",
-      description = "Remove the limit on Super Reactions playing at once",
+      description = "Let any number of Super Reactions play at once. The limit you set no longer counts then.",
       default = false
    )]
    pub unlimited_super_reaction_playing: bool,
    #[setting(
       key = "superReactionPlayingLimit",
       label = "Super Reaction Playing Limit",
-      description = "Max Super Reactions to play at once. 0 to disable playing Super Reactions",
+      description = "How many Super Reactions may play at the same time, up to 100. With 0 none of them play.",
       default = 20,
       min = 0,
       max = 100,
@@ -84,7 +84,7 @@ fn to_policy_config(settings: &SuperReactionTweaksSettings) -> SuperReactionConf
 #[phencord_sdk::plugin_v2(
     id = "superReactionTweaks",
     name = "SuperReactionTweaks",
-    description = "Customize the limit of Super Reactions playing at once, and super react by default",
+    description = "Opens the reaction picker on Super Reactions and sets how many play together",
     authors = ["aerosstube"],
     tags = ["Reactions", "Emotes"],
     needs_v2 = [ClientUiPolicy],

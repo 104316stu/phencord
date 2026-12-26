@@ -7,6 +7,8 @@ use serde::Deserialize;
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ReadyPayload {
+   pub(crate) user:                Option<UserPayload>,
+   pub(crate) users:               Option<Vec<UserPayload>>,
    pub(crate) guilds:              Option<Vec<GuildPayload>>,
    pub(crate) relationships:       Option<Vec<RelationshipPayload>>,
    pub(crate) user_guild_settings: Option<UserGuildSettings>,
@@ -25,7 +27,6 @@ pub(crate) struct ChannelPayload {
    pub(crate) id:       Option<String>,
    #[serde(default, deserialize_with = "deserialize_opt_id")]
    pub(crate) guild_id: Option<String>,
-   pub(crate) name:     Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -67,19 +68,26 @@ pub(crate) struct TypingStartPayload {
    pub(crate) user_id:    Option<String>,
    #[serde(default, deserialize_with = "deserialize_opt_id")]
    pub(crate) guild_id:   Option<String>,
+   pub(crate) member:     Option<MemberPayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MemberPayload {
+   pub(crate) user: Option<UserPayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct UserPayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub(crate) id:     Option<String>,
+   pub(crate) avatar: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct MessageCreatePayload {
    #[serde(default, deserialize_with = "deserialize_opt_id")]
    pub(crate) channel_id: Option<String>,
-   pub(crate) author:     Option<AuthorRef>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(crate) struct AuthorRef {
-   #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub(crate) id: Option<String>,
+   pub(crate) author:     Option<UserPayload>,
 }
 
 pub(crate) fn parse_u64_id(raw: Option<&str>) -> Option<u64> {

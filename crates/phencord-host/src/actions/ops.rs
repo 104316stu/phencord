@@ -11,6 +11,7 @@ use super::{
       self,
       OutBuf,
    },
+   addrs::ResolvedActions,
    app,
    jobs,
    store::{
@@ -165,6 +166,12 @@ pub(crate) fn mark_guilds_read(ids: &[u64]) -> bool {
          ) {
             return;
          }
+         if let (Some(key_fn), Some(mark_fn)) = (a.account_key, cur_st.mark_guilds_read_fn) {
+            // SAFETY: Running on the UI thread inside the App update wrapper
+            // with both addresses out of the scan.
+            unsafe { mark_guilds_of_first_account(app_ptr, a, key_fn, mark_fn, &valid) };
+            return;
+         }
          let (Some(key_fn), Some(loc), Some(spawn_fn), Some(detach_fn), Some(fut_size)) = (
             a.account_key,
             a.location,
@@ -220,6 +227,36 @@ pub(crate) fn mark_guilds_read(ids: &[u64]) -> bool {
          }
       });
    }))
+}
+
+/// Calls what Discord's "Mark Folder As Read" calls. It copies the ids and
+/// holds the client itself.
+///
+/// # Safety
+/// UI thread inside an App update with the live `app_ptr`. `key_fn` and
+/// `mark_fn` must be the located functions of this Discord build.
+pub(super) unsafe fn mark_guilds_of_first_account(
+   app_ptr: usize,
+   addrs: &ResolvedActions,
+   key_fn: usize,
+   mark_fn: usize,
+   ids: &[u64],
+) {
+   type MarkGuildsFn =
+      unsafe extern "C-unwind" fn(*const usize, usize, usize, *const u64, usize, usize);
+   // SAFETY: Upheld by the caller.
+   unsafe {
+      let Some(shared) = app::first_account_shared(app_ptr, addrs) else {
+         return;
+      };
+      let client = (shared + SHARED_CLIENT_SLOT_OFF) as *const usize;
+      if *client < 0x10000 {
+         return;
+      }
+      let (key0, key1) = abi::call_ret2_1(key_fn, shared);
+      let mark: MarkGuildsFn = std::mem::transmute(mark_fn);
+      mark(client, key0, key1, ids.as_ptr(), ids.len(), app_ptr);
+   }
 }
 
 fn set_status_inner(status: Status, duration: Option<StatusDuration>, plugin_owned: bool) -> bool {

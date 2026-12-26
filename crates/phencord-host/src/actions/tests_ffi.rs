@@ -634,3 +634,67 @@ fn lists_are_refreshed_through_the_client_of_the_account() {
    FIRST_ACCOUNT.store(0, Ordering::SeqCst);
    assert_eq!(*ANNOUNCED.lock().unwrap(), [(0xC11E_0000, 0)]);
 }
+
+type Marked = (usize, usize, usize, Vec<u64>, usize);
+static MARKED: Mutex<Vec<Marked>> = Mutex::new(Vec::new());
+
+/// A Rust function, as in Discord: its two words come back in registers.
+fn fake_shared_key(shared: usize) -> (usize, usize) {
+   (shared + 1, 0x5EC)
+}
+
+unsafe extern "C-unwind" fn fake_mark_guilds(
+   client: *const usize,
+   key0: usize,
+   key1: usize,
+   ids: *const u64,
+   len: usize,
+   app: usize,
+) {
+   // SAFETY: The test passes the slot of its own `Shared` and its own ids.
+   let (client, ids) = unsafe { (*client, std::slice::from_raw_parts(ids, len).to_vec()) };
+   MARKED.lock().unwrap().push((client, key0, key1, ids, app));
+}
+
+#[test]
+fn servers_are_marked_as_read_through_the_function_of_the_folder_menu() {
+   let _lock = ACTIONS_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let addrs = addrs::ResolvedActions {
+      try_global_accounts: Some(fake_accounts as *const () as usize),
+      first_account: Some(fake_first_account as *const () as usize),
+      ..full_fake_addrs()
+   };
+   let mark = || {
+      // SAFETY: The fakes above have the ABI of the functions they stand for.
+      unsafe {
+         super::ops::mark_guilds_of_first_account(
+            0x20_0000,
+            &addrs,
+            fake_shared_key as *const () as usize,
+            fake_mark_guilds as *const () as usize,
+            &[10, 20],
+         );
+      }
+   };
+   let mut shared = [0usize; 8];
+   FIRST_ACCOUNT.store(0, Ordering::SeqCst);
+   mark();
+   FIRST_ACCOUNT.store(shared.as_ptr() as usize, Ordering::SeqCst);
+   mark();
+   assert!(MARKED.lock().unwrap().is_empty(), "no account, no client");
+
+   shared[SHARED_CLIENT_SLOT_OFF / 8] = 0xC11E_0000;
+   let at = shared.as_ptr() as usize;
+   FIRST_ACCOUNT.store(at, Ordering::SeqCst);
+   mark();
+   FIRST_ACCOUNT.store(0, Ordering::SeqCst);
+   assert_eq!(*MARKED.lock().unwrap(), [(
+      0xC11E_0000,
+      at + 1,
+      0x5EC,
+      vec![10, 20],
+      0x20_0000
+   )]);
+}

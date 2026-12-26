@@ -14,9 +14,10 @@ mod keybinds_tests;
 #[forbid(unsafe_code)]
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 mod macos_keys;
+#[cfg(target_os = "macos")] mod macos_notify;
 mod state;
 #[cfg(test)] mod tests;
-#[forbid(unsafe_code)] mod text;
+mod text;
 #[cfg(test)] pub(crate) use tests::INPUT_TEST_LOCK;
 #[forbid(unsafe_code)]
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
@@ -64,6 +65,12 @@ pub fn ensure_ui_thread_hook() {
    windows::ensure_attached_on_ui_thread();
 }
 
+/// Presses Discord's shortcut for choosing files. On the UI thread only.
+#[cfg(target_os = "windows")]
+pub fn press_upload_shortcut() -> bool {
+   windows::upload_shortcut::press()
+}
+
 /// Applies a `NoF1` plugin toggle to the Windows message hook (macOS checks the
 /// plugin per event).
 #[cfg_attr(test, allow(dead_code))]
@@ -81,8 +88,7 @@ pub(super) fn is_no_f1_active() -> bool {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[inline]
 pub(super) fn is_no_middle_click_paste_active() -> bool {
-   crate::plugins::is_no_middle_click_paste_active()
-      || crate::wasm_bridge::is_no_middle_click_paste_active()
+   crate::wasm_bridge::is_no_middle_click_paste_active()
 }
 
 /// Keeps keys from Discord exactly while the history's search box is focused,

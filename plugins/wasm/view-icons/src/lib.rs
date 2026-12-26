@@ -61,13 +61,13 @@ use phencord_sdk::{
    UiNodeSnapshot,
    UiOp,
    Verdict,
+   profile::OpenProfile,
 };
 use profile_ui::{
    ACTION_AVATAR,
    ACTION_BANNER,
    ACTION_DECORATION,
    build_profile_ui_ops,
-   profile_ui_targets,
 };
 
 const MAX_PENDING_REQUESTS: usize = 8;
@@ -93,12 +93,16 @@ pub(crate) enum PendingLookup {
    ChannelIcon {
       channel_id: String,
    },
+   /// What the open profile of somebody has.
+   Profile {
+      user_id: String,
+   },
 }
 
 #[phencord_sdk::plugin_v2(
     id = "viewIcons",
     name = "ViewIcons",
-    description = "Makes avatars and banners in user profiles clickable, adds View Icon/Banner/Avatar Decoration entries in the user, server and group channel context menu.",
+    description = "Opens avatars, banners and server icons in your browser from menus and profiles",
     authors = ["aerosstube"],
     tags = ["Media", "Servers", "Appearance"],
     default_enabled = false,
@@ -126,6 +130,7 @@ pub(crate) enum PendingLookup {
 pub struct ViewIcons {
    enabled:          bool,
    pub(crate) cache: AssetCache,
+   profile:          OpenProfile,
    pending:          HashMap<u64, PendingLookup>,
    pending_order:    VecDeque<u64>,
 }
@@ -147,13 +152,14 @@ impl ViewIcons {
          RestInterceptClass::UserProfile,
          RestInterceptClass::GuildProfile,
       ])?;
-      cx.ui_tap().set_ui_targets(&profile_ui_targets())?;
+      cx.ui_tap().set_ui_targets(&OpenProfile::targets())?;
       Ok(())
    }
 
    pub fn apply_disable(&mut self, cx: &mut CxV2<'_, ViewIconsSettings>) {
       self.enabled = false;
       self.cache.clear();
+      self.profile = OpenProfile::default();
       for req_id in self.pending_order.drain(..) {
          let _ = cx.rest().cancel_request(req_id);
       }
@@ -207,23 +213,45 @@ impl ViewIcons {
       lookup: PendingLookup,
    ) {
       match cx.rest().store_read(&[query]) {
-         Ok(req_id) => {
-            while self.pending.len() >= MAX_PENDING_REQUESTS {
-               let Some(old) = self.pending_order.pop_front() else {
-                  break;
-               };
-               if self.pending.remove(&old).is_some() {
-                  let _ = cx.rest().cancel_request(old);
-               }
-            }
-            self.pending_order.push_back(req_id);
-            self.pending.insert(req_id, lookup);
-         },
+         Ok(req_id) => self.await_answer(cx, req_id, lookup),
          Err(_) => {
             let _ = cx
                .system()
                .show_typed_toast("Discord store is unavailable", ToastKind::Failure);
          },
+      }
+   }
+
+   fn await_answer(
+      &mut self,
+      cx: &mut CxV2<'_, ViewIconsSettings>,
+      req_id: u64,
+      lookup: PendingLookup,
+   ) {
+      while self.pending.len() >= MAX_PENDING_REQUESTS {
+         let Some(old) = self.pending_order.pop_front() else {
+            break;
+         };
+         if self.pending.remove(&old).is_some() {
+            let _ = cx.rest().cancel_request(old);
+         }
+      }
+      self.pending_order.push_back(req_id);
+      self.pending.insert(req_id, lookup);
+   }
+
+   /// Discord does not load a profile again that it had open a moment ago. What
+   /// it knows about one the plugin has not seen comes from its store.
+   fn learn_profile(&mut self, cx: &mut CxV2<'_, ViewIconsSettings>, uid: &str) {
+      let is_asked = self.pending.values().any(
+         |lookup| matches!(lookup, PendingLookup::Profile { user_id } if user_id.as_str() == uid),
+      );
+      if is_asked || self.cache.knows_profile(uid) {
+         return;
+      }
+      if let Ok(req_id) = cx.rest().store_read(&[StoreQuery::User(uid.to_owned())]) {
+         let user_id = uid.to_owned();
+         self.await_answer(cx, req_id, PendingLookup::Profile { user_id });
       }
    }
 
@@ -369,11 +397,21 @@ impl PluginV2 for ViewIcons {
       Verdict::Pass
    }
 
-   fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
       if !self.enabled {
          return Vec::new();
       }
-      build_profile_ui_ops(&self.cache, node)
+      if let Some(changed) = self.profile.name(node) {
+         if changed {
+            let _ = cx.ui().request_refresh();
+         }
+         return Vec::new();
+      }
+      let Some(profile) = self.profile.body(node) else {
+         return Vec::new();
+      };
+      self.learn_profile(cx, &profile.user_id);
+      build_profile_ui_ops(&self.cache, &profile)
    }
 
    fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
@@ -447,6 +485,21 @@ impl PluginV2 for ViewIcons {
          .filter(|e| e.found)
          .and_then(|e| e.snapshot_json.as_deref());
       match lookup {
+         PendingLookup::Profile { user_id } => {
+            let user = raw.and_then(|s| serde_json::from_str::<StoreUserJson>(s).ok());
+            if let Some(u) = user {
+               self.cache.merge_user(
+                  &user_id,
+                  u.avatar.as_deref(),
+                  u.banner.as_deref(),
+                  u.avatar_decoration_asset.as_deref(),
+               );
+               let _ = cx.ui().request_refresh();
+            }
+            if !self.cache.knows_profile(&user_id) {
+               self.cache.know_profile(&user_id, None);
+            }
+         },
          PendingLookup::UserAvatar { user_id } => {
             let url = raw
                .and_then(|s| serde_json::from_str::<StoreUserJson>(s).ok())

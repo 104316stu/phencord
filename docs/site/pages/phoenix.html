@@ -1,0 +1,56 @@
+title: What is Discord Phoenix, and how do you get it? - Phencord
+description: Discord Phoenix is Discord's new native app in Rust. Who can get it, how to turn it on, what is different, and whether Vencord and BetterDiscord work.
+sources: docs/PLUGINS.md docs/site/pages/phoenix.html
+
+<section class="part first">
+<h1>What is Discord Phoenix, and how do you get it?</h1>
+<p class="lead">Discord Phoenix is the Discord app, rewritten in Rust. Discord first showed it in November 2026 and calls it <a href="https://support.discord.com/hc/en-us/articles/45653406599575">the next version of Discord</a>. As of December 2026 it is in early access. Discord says that everyone will get it for free once it is ready, but has not given a date.</p>
+{{figure discord-phoenix | Discord Phoenix on a computer. The servers are on the left, then the channels, and a chat takes up most of the window | Discord Phoenix without Phencord. The people and the server are made up.}}
+</section>
+
+<section class="part side">
+<div>
+<h2>How do I get Discord Phoenix?</h2>
+<p class="soft">This is how Discord is rolling it out as of December&nbsp;24, 2026.</p>
+</div>
+<div class="steps">
+<h3>Who can get it?</h3>
+<p>Nitro members, <a href="https://discord.com/blog/discord-patch-notes-december-14-2026">since December 10, 2026</a>. Nitro Basic and Nitro Classic do not count. Discord says that a small percentage of people without Nitro will get it too. It is for Windows, Mac, Linux, iOS and Android, not for Discord in the browser.</p>
+<h3>Where can I download it?</h3>
+<p>It is not a separate app. You turn it on inside the Discord you have. Open <b>User Settings</b>, search for Phoenix and select <b>Switch to Phoenix</b>. Discord restarts. This only applies to the device you are using, and the option can take a few days to show up.</p>
+<h3>Can I go back?</h3>
+<p>Yes, anytime. Open the Phoenix settings again and select <b>Switch Back</b>.</p>
+</div>
+</section>
+
+<section class="part">
+<div class="sheet">
+<h2>What is different in Phoenix?</h2>
+<div class="notes three">
+<div><h3>Is it faster?</h3><p>Discord says it starts <a href="https://discord.com/blog/discord-update-december-22-2026">up to 90% faster</a> and needs a fraction of the memory. We have not measured that.</p></div>
+<div><h3>Is it still Electron?</h3><p>No. The regular desktop app is a web page inside a browser window. On a computer, Phoenix draws its own window with <a href="https://www.infoq.com/news/2026/11/discord-rust-rewrite-gpui-zed">GPUI, a toolkit for Rust</a>.</p></div>
+<div><h3>Do I lose anything?</h3><p>Your servers, messages and settings carry over. Discord says to expect a few rough edges during early access.</p></div>
+</div>
+</div>
+</section>
+
+<section class="part questions">
+<h2>Mods on Discord Phoenix</h2>
+<div>
+<h3>Do Vencord and BetterDiscord work on it?</h3>
+<p>No. Both change the web page of the regular app, and Phoenix is not a web page. <a href="/vencord/">More about Vencord, BetterDiscord and Equicord</a></p>
+<h3>What does Phencord add?</h3>
+<p>Phencord is a free, open-source mod made for Phoenix on Windows, macOS and Linux. It has <a href="/plugins/">{{counted}} plugins</a> with names you may know from Vencord. How many work depends on your system. It also reads <a href="/themes/">.theme.css themes</a> and can put <a href="/wallpapers/">a wallpaper</a> behind the window on Windows and on Macs with Apple Silicon.</p>
+<h3>Does Phencord work with the Phoenix I turned on?</h3>
+<p>Not yet. Phencord uses a separate copy from Discord's development channel, called Discord Development. The installer downloads it from Discord's own servers, 240 to 370 MB.</p>
+<h3>Does my regular Discord stay?</h3>
+<p>Yes. Phencord leaves it as it is.</p>
+<h3>Is a mod allowed?</h3>
+<p>No. <a href="https://discord.com/terms">Discord's terms</a> forbid software that modifies Discord, and nobody can promise that your account is safe. <a href="/install/#before-you-install">Read this before you install</a></p>
+</div>
+</section>
+
+<section class="part end">
+<h2>Try Phoenix with plugins</h2>
+<div class="both">{{get}}{{tag Source code | {github}}}</div>
+</section>

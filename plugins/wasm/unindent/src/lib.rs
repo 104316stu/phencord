@@ -18,7 +18,7 @@ const TAB_WIDTH: usize = 4;
 #[phencord_sdk::plugin(
     id = "unindent",
     name = "Unindent",
-    description = "Trims leading indentation from codeblocks",
+    description = "Removes the shared indent from code blocks in messages you send or edit",
     authors = ["aerosstube"],
     tags = ["Chat", "Utility"],
     default_enabled = false,

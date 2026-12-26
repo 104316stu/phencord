@@ -31,6 +31,9 @@ use crate::{
    locate::find_code_refs,
 };
 
+/// `0x110..=0x156` on `2.0.102043`.
+const OP_FN_SIZE_RANGE: RangeInclusive<u64> = 0x80..=0x300;
+
 /// Locates an async menu op's `(spawn_rva, detach_rva, fut_size)` without line
 /// numbers: scans click handlers in `menu_funcs` that load two distinct
 /// `menu_locs` slots in sequence, extracts the `(spawn_va, detach_va)` calls
@@ -73,65 +76,109 @@ fn locate_op_via_poll_vtable_direct(
    poll_va: u64,
    range: &RangeInclusive<usize>,
 ) -> (Option<u64>, Option<u64>, Option<usize>) {
+   let site = find_task_holders(img, poll_va, range)
+      .and_then(|(holders, fut_size)| find_op_site(img, only(holders)?, fut_size));
+   match site {
+      Some(op) => {
+         (
+            Some(img.va_to_rva(op.spawn_va)),
+            Some(img.va_to_rva(op.detach_va)),
+            Some(op.fut_size),
+         )
+      },
+      None => (None, None, None),
+   }
+}
+
+/// Locates the function of an op that takes plain arguments: `(client, key0,
+/// key1, ids, len, app)`. It fills the task itself, so the layout of the task
+/// does not matter to whoever calls it.
+pub(super) fn locate_op_fn(
+   img: &BinaryImage<'_>,
+   poll_va: Option<u64>,
+   fut_size_range: &RangeInclusive<usize>,
+) -> Option<u64> {
+   let (holders, fut_size) = find_task_holders(img, poll_va?, fut_size_range)?;
+   only(
+      holders
+         .into_iter()
+         .filter_map(|holder| find_op_site(img, holder, fut_size))
+         .map(|op| op.caller)
+         .filter(|&f| OP_FN_SIZE_RANGE.contains(&size(f)) && keeps_register_args(img, f))
+         .collect::<BTreeSet<_>>(),
+   )
+   .map(|f| img.va_to_rva(f.0))
+}
+
+/// All six arguments `(client, key0, key1, ids, len, app)` must be preserved.
+pub(super) fn keeps_register_args(img: &BinaryImage<'_>, f: Func) -> bool {
+   let steps = func_decode::decode_func(img, f.0, f.1);
+   func_decode::keeps_args(img, &steps, 6)
+}
+
+struct OpSite {
+   spawn_va:  u64,
+   detach_va: u64,
+   fut_size:  usize,
+   /// The function that spawns the task and lets it go.
+   caller:    Func,
+}
+
+/// Functions that name the vtable of the task with this poll function, and the
+/// size of the task.
+fn find_task_holders(
+   img: &BinaryImage<'_>,
+   poll_va: u64,
+   range: &RangeInclusive<usize>,
+) -> Option<(BTreeSet<u64>, usize)> {
    let mut vts = BTreeSet::new();
-   for sec in &img.data {
-      let pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let bytes = sec.bytes;
-      let mut off = pad;
-      while off + 0x20 <= bytes.len() {
-         let raw_poll = u64::from_le_bytes(bytes[off + 0x18..off + 0x20].try_into().unwrap());
-         if img.decode_pointer(raw_poll) == Some(poll_va) {
-            let vt_va = sec.va + off as u64;
-            if let (Some(drop_va), Some(sz), Some(align)) = (
-               img.read_ptr(vt_va),
-               img.read_u64(vt_va + 8),
-               img.read_u64(vt_va + 16),
-            ) {
-               if let Ok(sz) = usize::try_from(sz) {
-                  if img.text.contains_va(drop_va)
-                     && align.is_power_of_two()
-                     && align <= 64
-                     && range.contains(&sz)
-                     && sz.is_multiple_of(8)
-                  {
-                     vts.insert((vt_va, sz));
-                  }
-               }
+   for slot in crate::index::data_pointers(img, &HashSet::from([poll_va])) {
+      let sec = &img.data[slot.sec_idx];
+      if slot.va < sec.va.saturating_add(0x18) {
+         continue;
+      }
+      let vt_va = slot.va - 0x18;
+      if let (Some(drop_va), Some(sz), Some(align)) = (
+         img.read_ptr(vt_va),
+         img.read_u64(vt_va + 8),
+         img.read_u64(vt_va + 16),
+      ) {
+         if let Ok(sz) = usize::try_from(sz) {
+            if img.text.contains_va(drop_va)
+               && align.is_power_of_two()
+               && align <= 64
+               && range.contains(&sz)
+               && sz.is_multiple_of(8)
+            {
+               vts.insert((vt_va, sz));
             }
          }
-         off += 8;
       }
    }
-   let Some((vt_va, fut_size)) = only(vts) else {
-      return (None, None, None);
-   };
-   let holder_va = only(
-      find_code_refs(img, &HashSet::from([vt_va]))
-         .into_iter()
-         .filter_map(|r| img.find_function(r.insn_va))
-         .map(|f| f.start)
-         .collect::<BTreeSet<_>>(),
-   );
-   let Some(holder_va) = holder_va else {
-      return (None, None, None);
-   };
-   // If `vt_va` is embedded inside a compact `Box::new(fut)` helper (`< 0xe0`
-   // B, e.g. `2.0.101686` `mark_guilds_read`), step up one caller to reach the
-   // actual `spawn(out, k0, k1, app, fut, loc)`.
+   let (vt_va, fut_size) = only(vts)?;
+   let holders = find_code_refs(img, &HashSet::from([vt_va]))
+      .into_iter()
+      .filter_map(|r| img.find_function(r.insn_va))
+      .map(|f| f.start)
+      .collect();
+   Some((holders, fut_size))
+}
+
+fn find_op_site(img: &BinaryImage<'_>, holder_va: u64, fut_size: usize) -> Option<OpSite> {
+   // If the vtable is embedded inside a compact `Box::new(fut)` helper (`<
+   // 0xe0` B, e.g. `2.0.101686` `mark_guilds_read`), step up one caller to
+   // reach the actual `spawn(out, k0, k1, app, fut, loc)`.
    let holder_is_box = img
       .find_function(holder_va)
       .is_some_and(|r| size((r.start, r.end)) < 0xE0);
    let spawn_va = if holder_is_box {
-      let Some(sp) = only(
+      only(
          func_decode::find_callers(img, &HashSet::from([holder_va]))
             .into_iter()
             .filter_map(|(site, _)| img.find_function(site))
             .map(|f| f.start)
             .collect::<BTreeSet<_>>(),
-      ) else {
-         return (None, None, None);
-      };
-      sp
+      )?
    } else {
       holder_va
    };
@@ -141,10 +188,7 @@ fn locate_op_via_poll_vtable_direct(
          .filter_map(|(site, _)| img.find_function(site))
          .map(|f| (f.start, f.end))
          .collect::<BTreeSet<_>>(),
-   );
-   let Some(caller) = caller else {
-      return (None, None, None);
-   };
+   )?;
    let calls = resolved_calls(img, caller);
    let detach_va = calls.iter().position(|&c| c == spawn_va).and_then(|pos| {
       calls[pos + 1..].iter().copied().find(|&c| {
@@ -154,16 +198,12 @@ fn locate_op_via_poll_vtable_direct(
                .is_some_and(|r| size((r.start, r.end)) >= 0x40)
       })
    });
-   match detach_va {
-      Some(d) => {
-         (
-            Some(img.va_to_rva(spawn_va)),
-            Some(img.va_to_rva(d)),
-            Some(fut_size),
-         )
-      },
-      None => (None, None, None),
-   }
+   Some(OpSite {
+      spawn_va,
+      detach_va: detach_va?,
+      fut_size,
+      caller,
+   })
 }
 
 fn extract_spawn_and_detach(

@@ -142,7 +142,7 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
       (
          "customIdle",
          |s| s.idle_task_poll = false,
-         "idle task poll hook",
+         "idle timer hook",
       ),
       (
          "gameActivityToggle",
@@ -279,6 +279,26 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
          "Discord composer text action hooks",
       ),
       (
+         "dontRoundMyTimestamps",
+         |s| s.relative_time = false,
+         "relative time hooks",
+      ),
+      (
+         "pictureInPicture",
+         |s| s.media_pip = false,
+         "floating media player hooks",
+      ),
+      (
+         "colorSighted",
+         |s| s.avatar_dot = false,
+         "avatar status dot hook",
+      ),
+      (
+         "betterGifPicker",
+         |s| s.gif_picker_new = false,
+         "GIF picker hook",
+      ),
+      (
          "gifPaste",
          |s| s.gif_picker_send = false,
          "GIF picker send hook",
@@ -290,13 +310,19 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
       ),
       (
          "stickerPaste",
-         |s| s.sticker_picker_send = false,
-         "sticker picker send hook",
+         |s| {
+            s.sticker_picked = false;
+            s.sticker_picker_send = false;
+         },
+         "sticker picker hook",
       ),
       (
          "stickerPaste",
-         |s| s.actions_composer_insert = false,
-         "Discord composer insert action hooks",
+         |s| {
+            s.sticker_picked = false;
+            s.actions_composer_insert = false;
+         },
+         "sticker picker hook",
       ),
       (
          "stickerPaste",

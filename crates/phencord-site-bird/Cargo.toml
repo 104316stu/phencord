@@ -1,0 +1,16 @@
+[package]
+name = "phencord-site-bird"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+# Only the installer's own build sets this one, for the hat and the garland.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(phencord_festive)"] }
+
+[dependencies]
+resvg.workspace = true
+tiny-skia.workspace = true

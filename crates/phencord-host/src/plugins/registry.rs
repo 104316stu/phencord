@@ -17,7 +17,6 @@ use super::{
       NativePlugin,
       PluginSpec,
    },
-   catalog,
    embeds,
 };
 
@@ -25,13 +24,6 @@ use super::{
 /// `false` after WASM cutover).
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub fn is_no_f1_active() -> bool {
-   false
-}
-
-/// Returns `true` when the hidden `NoMiddleClickPaste` plugin is currently
-/// enabled (always `false` until a Linux middle-click paste backend exists).
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-pub fn is_no_middle_click_paste_active() -> bool {
    false
 }
 
@@ -64,7 +56,7 @@ pub(crate) fn legacy_aliases(canonical: &str) -> &'static [&'static str] {
 pub const FAKENITRO_SPEC: PluginSpec = PluginSpec {
    id:               "fakeNitro",
    name:             "FakeNitro",
-   description:      "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality",
+   description:      "Sends emoji and stickers from any server as pictures and unlocks Nitro themes and stream quality",
    authors:          &[
       "Arjix", "D3SOX", "Ven", "fawn", "captain", "Nuckyz", "AutumnVN", "sadan",
    ],
@@ -90,9 +82,7 @@ pub(super) struct Registry {
 
 impl Registry {
    fn build() -> Self {
-      let mut plugins: Vec<Box<dyn NativePlugin>> = embeds::plugins();
-      plugins.extend(catalog::plugins());
-
+      let plugins: Vec<Box<dyn NativePlugin>> = embeds::plugins();
       let mut by_id = HashMap::with_capacity(plugins.len());
       for (idx, p) in plugins.iter().enumerate() {
          let id = p.spec().id;
@@ -106,6 +96,8 @@ impl Registry {
    }
 }
 
+/// `FakeNitro` has its own switch, and all but the players in embeds are WASM
+/// components.
 pub(super) static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::build);
 
 /// Returns all registered native plugin specifications (excluding `FakeNitro`,
@@ -192,9 +184,8 @@ pub(super) fn expand_dependencies(seeds: HashSet<&'static str>) -> HashSet<&'sta
 }
 
 /// Resolves the desired active set including transitive `_api/*` dependencies.
-/// Non-Native plugins (NotYetWorking, UnsupportedOnPhoenix, BuiltIntoDiscord,
-/// and UnavailableOnPlatform) never activate so they attach no hooks and do no
-/// work.
+/// Plugins that are unavailable on this platform never activate, so they attach
+/// no hooks and do no work.
 pub(super) fn compute_desired_active(cfg: &PhencordConfig) -> HashSet<&'static str> {
    let mut seeds: HashSet<&'static str> = HashSet::new();
 

@@ -23,7 +23,7 @@ pub const POLICY_VOICE_MESSAGES: u32 = 1 << 3;
 #[phencord_sdk::plugin_v2(
     id = "voiceMessages",
     name = "VoiceMessages",
-    description = "Allows you to send voice messages like on mobile. To do so, right click the upload button and click Send Voice Message",
+    description = "Lets you record voice messages on your computer. The plus button gets the entry Record Voice Message.",
     authors = ["aerosstube"],
     tags = ["Voice"],
     default_enabled = false,

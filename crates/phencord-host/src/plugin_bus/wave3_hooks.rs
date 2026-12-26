@@ -1,5 +1,4 @@
 //! ABI-verified Wave 3 native runtime detours (part 1):
-//! - `pictureInPicture`: `media_pip_gate_2_rva`, `media_pip_gate_3_rva`
 //! - `voiceMessages`: `voice_msg_recording_exp_rva`,
 //!   `voice_msg_recording_gate_rva`
 //! - `revealAllSpoilers`: `spoiler_inline_revealed_rva`,
@@ -29,7 +28,6 @@ use super::{
    wave3_hooks_part2,
    wave3_hooks_part3,
    wave3_policy::{
-      POLICY_PICTURE_IN_PICTURE,
       POLICY_REVEAL_ALL_SPOILERS,
       POLICY_SHOW_HIDDEN_MOD_VIEW,
       POLICY_VOICE_MESSAGES,
@@ -60,8 +58,6 @@ impl Wave3InstallSummary {
 const MAX_URL_SLICE_BYTES: usize = 8192;
 const SPOILER_KIND_USER: u8 = 4;
 
-static ORIG_MEDIA_PIP_GATE_2: AtomicUsize = AtomicUsize::new(0);
-static ORIG_MEDIA_PIP_GATE_3: AtomicUsize = AtomicUsize::new(0);
 static ORIG_VOICE_MSG_EXP: AtomicUsize = AtomicUsize::new(0);
 static ORIG_VOICE_MSG_GATE: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_SPOILER_INLINE: AtomicUsize = AtomicUsize::new(0);
@@ -119,7 +115,6 @@ unsafe fn sync_wave3_hooks_inner(
 ) -> Wave3InstallSummary {
    let mut summary = Wave3InstallSummary::default();
    let attach_all = !only_active;
-   let pip_on = attach_all || is_policy_enabled(POLICY_PICTURE_IN_PICTURE);
    let voice_on = attach_all || is_policy_enabled(POLICY_VOICE_MESSAGES);
    let spoilers_on = attach_all || is_policy_enabled(POLICY_REVEAL_ALL_SPOILERS);
    let mod_view_on = attach_all || is_policy_enabled(POLICY_SHOW_HIDDEN_MOD_VIEW);
@@ -128,25 +123,12 @@ unsafe fn sync_wave3_hooks_inner(
    // detour on both `arm64` and `x86_64` (SysV and Win64); macOS-arm64-only
    // `sret` niche layouts are cfg-gated.
    unsafe {
-      attach_if_needed(
+      super::media_pip_hook::install_media_pip_hooks(
          &mut summary,
-         pip_on,
          base_live,
-         sigs.media_pip_gate_2_rva,
-         detour_media_pip_gate_2 as *const () as usize,
-         &ORIG_MEDIA_PIP_GATE_2,
-         false,
+         sigs,
          outcome,
-      );
-      attach_if_needed(
-         &mut summary,
-         pip_on,
-         base_live,
-         sigs.media_pip_gate_3_rva,
-         detour_media_pip_gate_3 as *const () as usize,
-         &ORIG_MEDIA_PIP_GATE_3,
-         false,
-         outcome,
+         only_active,
       );
       attach_if_needed(
          &mut summary,
@@ -300,36 +282,6 @@ unsafe fn record_attach(
    } else if !attached {
       summary.failed += 1;
    }
-}
-
-unsafe extern "C" fn detour_media_pip_gate_2(session: *const c_void) -> u8 {
-   if is_policy_enabled(POLICY_PICTURE_IN_PICTURE) {
-      return 1;
-   }
-   let tramp = ORIG_MEDIA_PIP_GATE_2.load(Ordering::Acquire);
-   if tramp == 0 {
-      return 0;
-   }
-   // SAFETY: Published by `attach_into` for `media_pip_gate_2` (`fn(*const _)
-   // -> bool`).
-   let orig: SessionBoolFn = unsafe { std::mem::transmute(tramp) };
-   // SAFETY: Forwarding Discord's original argument unchanged.
-   unsafe { orig(session) }
-}
-
-unsafe extern "C" fn detour_media_pip_gate_3(session: *const c_void) -> u8 {
-   if is_policy_enabled(POLICY_PICTURE_IN_PICTURE) {
-      return 1;
-   }
-   let tramp = ORIG_MEDIA_PIP_GATE_3.load(Ordering::Acquire);
-   if tramp == 0 {
-      return 0;
-   }
-   // SAFETY: Published by `attach_into` for `media_pip_gate_3` (`fn(*const _)
-   // -> bool`).
-   let orig: SessionBoolFn = unsafe { std::mem::transmute(tramp) };
-   // SAFETY: Forwarding Discord's original argument unchanged.
-   unsafe { orig(session) }
 }
 
 unsafe extern "C" fn detour_voice_msg_recording_exp(session: *const c_void) -> u8 {

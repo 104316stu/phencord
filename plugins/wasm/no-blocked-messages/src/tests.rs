@@ -43,13 +43,13 @@ fn gw(name: &str, payload: serde_json::Value) -> GatewayEvent {
    }
 }
 
-fn node(target_idx: u16, id: &str) -> UiNodeSnapshot {
+fn node(id: &str, number: u64) -> UiNodeSnapshot {
    UiNodeSnapshot {
       node_handle:        1,
-      matched_target_idx: target_idx,
+      matched_target_idx: 0,
       id_name:            Some(id.to_owned()),
-      id_number:          None,
-      automation_id:      Some(id.to_owned()),
+      id_number:          Some(number),
+      automation_id:      None,
       label:              None,
       child_count:        1,
       background_rgba:    None,
@@ -80,10 +80,6 @@ fn manifest_matches_catalog_parity() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "noBlockedMessages");
    assert_eq!(m.base.name, "NoBlockedMessages");
-   assert_eq!(
-      m.base.description,
-      "Hides all blocked/ignored messages from chat completely"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Accessibility", "Chat"]);
    assert!(!m.base.default_enabled);
@@ -118,7 +114,7 @@ fn manifest_matches_catalog_parity() {
    assert_eq!(ignore.label, "Ignore Messages");
    assert_eq!(
       ignore.description,
-      "Completely ignores incoming messages from blocked and ignored (if enabled) users"
+      "Empty new messages from people you blocked or ignored as soon as they arrive"
    );
    assert_eq!(ignore.kind, SettingKind::Bool(false));
    assert!(!ignore.requires_restart);
@@ -126,7 +122,10 @@ fn manifest_matches_catalog_parity() {
    let apply = &m.base.settings[1];
    assert_eq!(apply.key, "applyToIgnoredUsers");
    assert_eq!(apply.label, "Apply To Ignored Users");
-   assert_eq!(apply.description, "Additionally apply to 'ignored' users");
+   assert_eq!(
+      apply.description,
+      "Hide messages from people you ignored too, not only from those you blocked"
+   );
    assert_eq!(apply.kind, SettingKind::Bool(true));
    assert!(!apply.requires_restart);
 }
@@ -255,13 +254,11 @@ fn css_uses_root_markers_only_and_ui_hides_blocked_and_ignored_rows() {
    assert!(!css_with_ignored.contains("[class*="));
    assert!(!css_with_ignored.contains(":has("));
 
-   // Only verified `message-row-` and `chat-row-` targets are registered.
-   assert_eq!(h.host().ui_targets, vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         "message-row-".to_owned()
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix("chat-row-".to_owned())),
-   ]);
+   assert_eq!(
+      h.host().ui_targets,
+      ["collapsed", "msg", "chat-item", "chat-divider"]
+         .map(|id| UiTarget::Leaf(UiLeafTarget::Id(id.to_owned())))
+   );
    assert_eq!(h.host().rest_intercept_subs, vec![
       RestInterceptClass::ChannelMessages
    ]);
@@ -270,22 +267,18 @@ fn css_uses_root_markers_only_and_ui_hides_blocked_and_ignored_rows() {
    // Receive message before blocking its author.
    let msg = json!({ "id": "5555", "author": { "id": "777" }, "content": "hi" }).to_string();
    assert_eq!(h.dispatch_incoming(&msg), Verdict::Pass);
-   assert!(h.dispatch_ui(&node(0, "message-row-5555")).is_empty());
+   assert!(h.dispatch_ui(&node("collapsed", 5555)).is_empty());
 
    // Blocking author retroactively hides their rendered message row.
    h.dispatch_gateway(&gw(
       "RELATIONSHIP_ADD",
       json!({ "user_id": "777", "type": 2 }),
    ));
-   assert_eq!(h.dispatch_ui(&node(0, "message-row-5555")), vec![
-      UiOp::Hide
-   ]);
-   assert_eq!(h.dispatch_ui(&node(1, "chat-row-5555.1.0")), vec![
-      UiOp::Hide
-   ]);
+   assert_eq!(h.dispatch_ui(&node("collapsed", 5555)), vec![UiOp::Hide]);
+   assert_eq!(h.dispatch_ui(&node("msg", 5555)), vec![UiOp::Hide]);
 
-   // Unknown target index produces no ops.
-   assert!(h.dispatch_ui(&node(2, "message-row-5555")).is_empty());
+   // The name of an older Discord means nothing.
+   assert!(h.dispatch_ui(&node("message-row-5555", 0)).is_empty());
 
    // Turning off applyToIgnoredUsers updates root CSS marker and stops hiding
    // ignored rows.
@@ -296,9 +289,7 @@ fn css_uses_root_markers_only_and_ui_hides_blocked_and_ignored_rows() {
    let _ = h.dispatch_incoming(
       &json!({ "id": "5556", "author": { "id": "888" }, "content": "hi" }).to_string(),
    );
-   assert_eq!(h.dispatch_ui(&node(0, "message-row-5556")), vec![
-      UiOp::Hide
-   ]);
+   assert_eq!(h.dispatch_ui(&node("collapsed", 5556)), vec![UiOp::Hide]);
 
    h.set_setting("applyToIgnoredUsers", SettingValue::Bool(false));
    let css_no_ignored = h.host().v1.css.as_deref().unwrap_or("");
@@ -306,7 +297,7 @@ fn css_uses_root_markers_only_and_ui_hides_blocked_and_ignored_rows() {
    assert!(!css_no_ignored.contains("--phencord-no-blocked-messages-ignored"));
    assert!(!css_no_ignored.contains("[class*="));
    assert!(!css_no_ignored.contains(":has("));
-   assert!(h.dispatch_ui(&node(0, "message-row-5556")).is_empty());
+   assert!(h.dispatch_ui(&node("collapsed", 5556)).is_empty());
 
    // Disable clears CSS, REST subs, targets, and caches.
    h.disable();
@@ -315,6 +306,52 @@ fn css_uses_root_markers_only_and_ui_hides_blocked_and_ignored_rows() {
    assert!(h.host().ui_targets.is_empty());
    assert_eq!(h.plugin().blocked_count(), 0);
    assert_eq!(h.plugin().tracked_message_count(), 0);
+}
+
+/// The line "1 blocked message - Show" about messages from before.
+fn line(message: u64, label: &str) -> UiNodeSnapshot {
+   let mut line = node("collapsed", message);
+   line.label = Some(label.to_owned());
+   line
+}
+
+#[test]
+fn the_line_about_blocked_messages_goes_with_its_row() {
+   let hidden = [UiOp::Hide];
+   let mut h = make_harness(false, true);
+   for (message, label) in [(1, "1 blocked message"), (2, "3 ignored messages")] {
+      let refreshed = h.host().v1.refresh_requests;
+      // The row comes first and does not know yet what is in it.
+      assert!(h.dispatch_ui(&node("chat-item", message)).is_empty());
+      assert_eq!(h.dispatch_ui(&line(message, label)), hidden);
+      assert_eq!(h.host().v1.refresh_requests, refreshed + 1);
+      assert_eq!(h.dispatch_ui(&node("chat-item", message)), hidden);
+      assert_eq!(h.dispatch_ui(&line(message, label)), hidden);
+      assert_eq!(h.host().v1.refresh_requests, refreshed + 1);
+   }
+
+   // The date of a new day stands in the row too and stays.
+   assert!(h.dispatch_ui(&node("chat-divider", 3)).is_empty());
+   assert_eq!(h.dispatch_ui(&line(3, "1 blocked message")), hidden);
+   assert!(h.dispatch_ui(&node("chat-item", 3)).is_empty());
+
+   // Discord folds spam in the same way.
+   assert!(
+      h.dispatch_ui(&line(4, "1 message from a likely spammer"))
+         .is_empty()
+   );
+   assert!(h.dispatch_ui(&node("chat-item", 4)).is_empty());
+
+   // Everything comes back once nobody is blocked any more.
+   h.dispatch_gateway(&gw("RELATIONSHIP_ADD", json!({ "id": "77", "type": 2 })));
+   assert!(h.dispatch_ui(&node("chat-item", 1)).is_empty());
+
+   let mut only_blocked = make_harness(false, false);
+   assert!(
+      only_blocked
+         .dispatch_ui(&line(2, "3 ignored messages"))
+         .is_empty()
+   );
 }
 
 #[test]
@@ -343,13 +380,9 @@ fn rest_channel_messages_hydrates_history_and_bounds_batches() {
    );
    assert_eq!(h.dispatch_rest_intercept(&arr_ev), Verdict::Pass);
    assert_eq!(h.host().v1.refresh_requests, before + 1);
-   assert_eq!(h.dispatch_ui(&node(0, "message-row-9001")), vec![
-      UiOp::Hide
-   ]);
-   assert_eq!(h.dispatch_ui(&node(0, "message-row-9002")), vec![
-      UiOp::Hide
-   ]);
-   assert!(h.dispatch_ui(&node(0, "message-row-9003")).is_empty());
+   assert_eq!(h.dispatch_ui(&node("msg", 9001)), vec![UiOp::Hide]);
+   assert_eq!(h.dispatch_ui(&node("msg", 9002)), vec![UiOp::Hide]);
+   assert!(h.dispatch_ui(&node("msg", 9003)).is_empty());
 
    // Replaying identical payload does not trigger extra refresh.
    assert_eq!(h.dispatch_rest_intercept(&arr_ev), Verdict::Pass);
@@ -365,9 +398,7 @@ fn rest_channel_messages_hydrates_history_and_bounds_batches() {
          .to_owned(),
    };
    assert_eq!(h.dispatch_rest_intercept(&wrapped_ev), Verdict::Pass);
-   assert_eq!(h.dispatch_ui(&node(0, "message-row-9004")), vec![
-      UiOp::Hide
-   ]);
+   assert_eq!(h.dispatch_ui(&node("msg", 9004)), vec![UiOp::Hide]);
 
    let null_ev = rest(
       RestInterceptClass::ChannelMessages,
@@ -383,9 +414,7 @@ fn rest_channel_messages_hydrates_history_and_bounds_batches() {
       json!({ "id": "9005", "author": { "id": "200" } }),
    );
    assert_eq!(h.dispatch_rest_intercept(&single_ev), Verdict::Pass);
-   assert_eq!(h.dispatch_ui(&node(0, "message-row-9005")), vec![
-      UiOp::Hide
-   ]);
+   assert_eq!(h.dispatch_ui(&node("msg", 9005)), vec![UiOp::Hide]);
 
    // Wrong class, non-2xx, and oversized body are ignored.
    let bad_class = rest(
@@ -408,8 +437,8 @@ fn rest_channel_messages_hydrates_history_and_bounds_batches() {
    assert_eq!(h.dispatch_rest_intercept(&bad_class), Verdict::Pass);
    assert_eq!(h.dispatch_rest_intercept(&bad_status), Verdict::Pass);
    assert_eq!(h.dispatch_rest_intercept(&huge), Verdict::Pass);
-   assert!(h.dispatch_ui(&node(0, "message-row-9006")).is_empty());
-   assert!(h.dispatch_ui(&node(0, "message-row-9007")).is_empty());
+   assert!(h.dispatch_ui(&node("msg", 9006)).is_empty());
+   assert!(h.dispatch_ui(&node("msg", 9007)).is_empty());
 
    // Oversized REST batch (> MAX_REST_MESSAGES_PER_BATCH) caps tracked
    // additions.
@@ -493,12 +522,9 @@ fn caches_evict_bounded_oldest_entries() {
       let _ = h.dispatch_incoming(&msg);
    }
    assert_eq!(h.plugin().tracked_message_count(), MAX_TRACKED_MESSAGES);
-   assert!(h.dispatch_ui(&node(0, "message-row-1")).is_empty());
+   assert!(h.dispatch_ui(&node("collapsed", 1)).is_empty());
    assert_eq!(
-      h.dispatch_ui(&node(
-         0,
-         &format!("message-row-{}", MAX_TRACKED_MESSAGES + 5)
-      )),
+      h.dispatch_ui(&node("msg", MAX_TRACKED_MESSAGES as u64 + 5)),
       vec![UiOp::Hide]
    );
 }

@@ -28,7 +28,7 @@ pub struct CustomIdleSettings {
    #[setting(
       key = "idleTimeout",
       label = "Idle Timeout",
-      description = "Minutes before Discord goes idle (0 to disable auto-idle)",
+      description = "Minutes without mouse or keyboard until you show as idle. Enter 0 to never go idle.",
       default = 10.0,
       min = 0.0,
       max = 1440.0,
@@ -81,7 +81,7 @@ pub fn custom_idle_policy(settings: &CustomIdleSettings) -> IdlePolicy {
 #[phencord_sdk::plugin_v2(
     id = "customIdle",
     name = "CustomIdle",
-    description = "Allows you to set the time before Discord goes idle (or disable auto-idle)",
+    description = "Sets after how many minutes without input you go idle, or keeps you online all the time",
     authors = ["aerosstube"],
     tags = ["Activity", "Customisation"],
     default_enabled = false,

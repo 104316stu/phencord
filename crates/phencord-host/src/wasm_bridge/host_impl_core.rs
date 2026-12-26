@@ -98,6 +98,7 @@ impl LoaderHostBackend {
    }
 
    pub(crate) fn set_paths(&self, paths: &PhencordPaths) {
+      crate::wasm_bridge::v2_policy_state::set_auto_dnd_paths(paths);
       if let Ok(mut guard) = self.store_paths.write() {
          *guard = Some(paths.clone());
       }

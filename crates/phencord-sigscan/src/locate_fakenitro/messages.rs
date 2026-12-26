@@ -352,33 +352,12 @@ pub(super) fn locate_trigger_typing(
    if typing_poll_fns.is_empty() {
       return;
    }
-   let mut vtable_bases = HashSet::new();
-   for sec in &img.data {
-      let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let bytes = sec.bytes;
-      if bytes.len() < align_pad + 8 {
-         continue;
-      }
-      let mut off = align_pad;
-      while off + 8 <= bytes.len() {
-         let raw = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-         if img
-            .decode_pointer(raw)
-            .is_some_and(|d| typing_poll_fns.contains(&d))
-         {
-            let slot_va = sec.va + off as u64;
-            if slot_va >= 0x18 {
-               vtable_bases.insert(slot_va - 0x18);
-            }
-         }
-         off += 8;
-      }
-   }
-   for rel in &img.relocs {
-      if typing_poll_fns.contains(&rel.target_va) && rel.va >= 0x18 && rel.va % 8 == 0 {
-         vtable_bases.insert(rel.va - 0x18);
-      }
-   }
+   let vtable_bases: HashSet<u64> = crate::index::data_pointers(img, typing_poll_fns)
+      .into_iter()
+      .map(|s| s.va)
+      .chain(crate::index::relocated_pointers(img, typing_poll_fns))
+      .filter_map(|va| va.checked_sub(0x18))
+      .collect();
    if !vtable_bases.is_empty() {
       let vt_refs = crate::locate::find_code_refs(img, &vtable_bases);
       for r in vt_refs {

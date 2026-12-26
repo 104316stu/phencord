@@ -79,6 +79,9 @@ pub struct AncestorInfo<'a> {
    pub label:         Option<&'a str>,
 }
 
+/// Between a word of a message and what a plugin puts beside it.
+const WORD_GAP_PX: f32 = 4.0;
+
 /// Whether an element with these names is picked by `target` (`ParentOf` never
 /// matches here).
 pub(super) fn matches(
@@ -411,8 +414,16 @@ impl<'a> UiNode<'a> {
    }
 
    /// Inserts `ui` before the child at `index` (at the end when `index >=
-   /// len`).
+   /// len`). Beside a word of a message, not above it.
    pub fn insert(&mut self, index: usize, ui: &Ui) -> bool {
+      let inserted = self.insert_child(index, ui);
+      if inserted && self.id_name().is_some_and(anchors::is_word) {
+         self.stand_in_a_row();
+      }
+      inserted
+   }
+
+   fn insert_child(&mut self, index: usize, ui: &Ui) -> bool {
       #[cfg(test)]
       if let Some(ok) = super::node_fixture::try_test_insert(self.div, index, ui) {
          return ok;
@@ -463,6 +474,15 @@ impl<'a> UiNode<'a> {
       // SAFETY: `div` is live and not laid out yet; `elem` was built for this
       // frame.
       unsafe { raw::insert_child(self.div, usize::MAX, elem) };
+   }
+
+   fn stand_in_a_row(&mut self) {
+      #[cfg(test)]
+      if super::node_fixture::try_test_row(self.div) {
+         return;
+      }
+      // SAFETY: `div` is live and not laid out yet.
+      let _ = unsafe { crate::gpui::style_div_inline_row(self.div.cast(), WORD_GAP_PX) };
    }
 
    pub fn push(&mut self, ui: &Ui) -> bool {

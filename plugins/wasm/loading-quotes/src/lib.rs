@@ -36,8 +36,7 @@ pub const DISCORD_PRESET_QUOTES: &[&str] = &[
    "You can mark a channel as read by pressing Escape.",
 ];
 
-const EMPTY_QUOTES_FALLBACK: &str =
-   "Did you really disable all loading quotes? What a buffoon you are...";
+const EMPTY_QUOTES_FALLBACK: &str = "You turned off every line, so this one has to do.";
 
 /// A read after this gap indicates the connecting screen is shown again.
 const NEW_SCREEN_GAP_MS: u64 = 3_000;
@@ -50,21 +49,21 @@ pub struct LoadingQuotesSettings {
    #[setting(
       key = "enablePluginPresetQuotes",
       label = "Enable Plugin Preset Quotes",
-      description = "Enable the quotes preset by this plugin",
+      description = "Use the jokes that come with the plugin",
       default = true
    )]
    pub enable_plugin_preset_quotes:  bool,
    #[setting(
       key = "enableDiscordPresetQuotes",
       label = "Enable Discord Tips",
-      description = "Adds four Discord usage tips (in English) to the quotes",
+      description = "Add four tips about using Discord, written in English",
       default = false
    )]
    pub enable_discord_preset_quotes: bool,
    #[setting(
       key = "additionalQuotes",
       label = "Additional Quotes",
-      description = "Additional custom quotes to possibly appear, separated by the below delimiter",
+      description = "Your own lines for the loading screen, separated by the character below",
       default = "",
       placeholder = "Quote 1|Quote 2|Quote 3"
    )]
@@ -72,7 +71,7 @@ pub struct LoadingQuotesSettings {
    #[setting(
       key = "additionalQuotesDelimiter",
       label = "Additional Quotes Delimiter",
-      description = "Delimiter for additional quotes",
+      description = "Character or word between your own lines, for example |",
       default = "|",
       placeholder = "|"
    )]
@@ -175,7 +174,7 @@ fn render_css(pool_len: usize, chosen: &str) -> String {
 #[phencord_sdk::plugin_v2(
     id = "loadingQuotes",
     name = "LoadingQuotes",
-    description = "Replace Discords loading quotes",
+    description = "Replaces the lines on the loading screen with jokes or your own text",
     authors = ["aerosstube"],
     tags = ["Appearance", "Fun", "Customisation"],
     needs = [DynamicTheme, Time],

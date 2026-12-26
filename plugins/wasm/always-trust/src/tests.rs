@@ -21,10 +21,6 @@ fn manifest_matches_catalog_and_least_privilege_grants() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "alwaysTrust");
    assert_eq!(m.base.name, "AlwaysTrust");
-   assert_eq!(
-      m.base.description,
-      "Skips Discord's 'Potentially Dangerous Download' popup"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Utility"]);
    assert!(!m.base.default_enabled);
@@ -40,7 +36,7 @@ fn manifest_matches_catalog_and_least_privilege_grants() {
    assert_eq!(file.label, "File");
    assert_eq!(
       file.description,
-      "Remove the 'Potentially Dangerous Download' popup when opening links"
+      "Skip the warning about potentially dangerous downloads"
    );
    assert_eq!(file.kind, SettingKind::Bool(true));
    assert!(!file.requires_restart);

@@ -154,6 +154,17 @@ pub(super) fn resolve_wasm_bundle_in_dirs<'a>(
    Ok(None)
 }
 
+/// Whether this installer brings the built-in plugins at all. A build from
+/// source without the bundle does not.
+pub(super) fn has_wasm_bundle() -> bool {
+   embedded_fallback().is_some()
+      || env::current_exe().is_ok_and(|exe| {
+         sibling_search_dirs(&exe)
+            .iter()
+            .any(|dir| dir.join(WASM_BUNDLE_ASSET_NAME).is_file())
+      })
+}
+
 /// Syncs bundled built-in WASM plugins into `<root>/plugins/builtin/` when an
 /// embedded or sibling `phencord-plugins-wasm.tar.gz` bundle is available.
 pub(super) fn sync_bundled_wasm_plugins(

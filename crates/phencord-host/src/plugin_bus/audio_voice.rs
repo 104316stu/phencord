@@ -123,12 +123,13 @@ pub fn one_shot_sound_name(path: &[u8]) -> Option<&str> {
 #[repr(C, align(16))]
 struct SoundCmdScratch([u8; 0x80]);
 
-/// `SoundCmd::SetRinging` (tag 0): name `&'static str` at `+0x08`/`+0x10`,
-/// volume `f32` at `+0x18`.
-const TAG_SET_RINGING: u8 = 0;
-/// `SoundCmd::Play` (tag 1, every one-shot in-app sound), read only where
-/// [`ONE_SHOT`] is known.
-const TAG_PLAY_ONE_SHOT: u8 = 1;
+/// `SoundCmd` keeps its variant in the first word, above every capacity a
+/// `String` can have. `SetRinging` has its name `&'static str` at
+/// `+0x08`/`+0x10` and its volume `f32` at `+0x18`.
+const TAG_SET_RINGING: u64 = 1 << 63;
+/// `SoundCmd::Play` (every one-shot in-app sound), read only where [`ONE_SHOT`]
+/// is known.
+const TAG_PLAY_ONE_SHOT: u64 = TAG_SET_RINGING | 1;
 
 /// Offsets in `SoundCmd::Play` of the volume `f32` and of the pointer and
 /// length of the asset path `String` `sounds/<name>.mp3`.
@@ -139,16 +140,11 @@ struct OneShotLayout {
 }
 
 /// The one-shot layout on the clients where it was checked (Discord
-/// 2.0.101081):
-/// - Windows x64: the constructor (`0x7f9993c`) writes the volume to `+0x04`
-///   and moves `format!("sounds/{}.mp3")` to `+0x38` (capacity, pointer,
-///   length); the lab client's message and join sounds were read and scaled
-///   this way.
-/// - macOS arm64, from the disassembly: the constructor (`0x4ab2438`) writes
-///   tag 1, the volume to `+0x04` and the path to `+0x38`; the player's tag 1
-///   arm (`0x4ba2e20`) plays the volume from `+0x04` with the path `&str` taken
-///   from `+0x40`/`+0x48`; its drop (`0x4ba3fe8` -> `0x358cabc`) frees the
-///   pointer at `+0x40` with the capacity at `+0x38`.
+/// 2.0.102043), from the functions that build and send the command:
+/// - Windows x64 (`0x9b7c214`): the tag at `+0x00`, `format!("sounds/{}.mp3")`
+///   at `+0x18` (capacity, pointer, length) and the volume at `+0x48`. The lab
+///   client's message and mute sounds were read and scaled this way.
+/// - macOS arm64 (`0x84d20bc`): the same.
 ///
 /// Intel Macs, Windows on Arm and Linux were not checked, so their one-shots
 /// pass untouched.
@@ -157,9 +153,9 @@ const ONE_SHOT: Option<OneShotLayout> = if cfg!(any(
    all(target_os = "macos", target_arch = "aarch64")
 )) {
    Some(OneShotLayout {
-      volume:   0x04,
-      path_ptr: 0x40,
-      path_len: 0x48,
+      volume:   0x48,
+      path_ptr: 0x20,
+      path_len: 0x28,
    })
 } else {
    None
@@ -170,12 +166,12 @@ const ONE_SHOT: Option<OneShotLayout> = if cfg!(any(
 ///
 /// # Safety
 /// `cmd` must point to a live `SoundCmd` of at least `0x50` bytes.
-unsafe fn read_sound_cmd<'a>(cmd: *const u8) -> Option<(u8, &'a str, f32, usize)> {
+unsafe fn read_sound_cmd<'a>(cmd: *const u8) -> Option<(u64, &'a str, f32, usize)> {
    // SAFETY: The caller guarantees `cmd` is a live `SoundCmd`; every field read
-   // below lies inside the variant selected by the tag byte, and slices are
+   // below lies inside the variant selected by the tag, and slices are
    // bounded and validated before use.
    unsafe {
-      let tag = *cmd;
+      let tag = cmd.cast::<u64>().read_unaligned();
       let (ptr, len, vol_off) = match (tag, ONE_SHOT) {
          (TAG_SET_RINGING, _) => {
             (

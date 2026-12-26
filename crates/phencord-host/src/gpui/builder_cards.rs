@@ -1,23 +1,14 @@
-//! `Builder` typography, cards, grids, banners, authors section, and plugin
-//! card components.
+//! `Builder` typography, cards, grids, banners, and plugin card components.
 
 use super::{
    actions::Action,
    builder::Builder,
+   builder_page::faded,
    raw_div::RawDiv,
    style::{
-      ALIGN_CENTER,
-      AMBER_BTN_BG,
-      AMBER_BTN_TEXT,
       BtnSize,
       BtnVariant,
       CARD_ICON_PX,
-      CURSOR_POINTER,
-      JUSTIFY_CENTER,
-      NOTICE_BG,
-      NOTICE_BORDER,
-      TAB_ACTIVE_LINE,
-      fg_icon,
       gpui_frac,
       gpui_px,
    },
@@ -41,32 +32,20 @@ impl Builder {
    }
 
    pub(super) fn section_heading(&self, title: &str) -> RawDiv {
-      self.text_line(title, 15.5, Some(600.0), self.pal.text_strong)
+      self.text_line(title, 20.0, Some(600.0), self.pal.text_strong)
    }
 
+   /// The name of a setting or of a card.
    pub(super) fn card_title(&self, title: &str) -> RawDiv {
-      self.text_line(title, 15.0, Some(600.0), self.pal.text_strong)
+      self.text_line(title, 16.0, Some(500.0), self.pal.text_strong)
    }
 
    pub(super) fn body_text(&self, text: &str) -> RawDiv {
-      self.text_line(text, 13.5, None, self.pal.text_primary)
-   }
-
-   pub(super) fn muted_text(&self, text: &str) -> RawDiv {
-      self.text_line(text, 13.0, None, self.pal.text_muted)
+      self.text_line(text, 14.0, None, self.pal.text_primary)
    }
 
    pub(super) fn link_text(&self, text: &str) -> RawDiv {
-      self.text_line(text, 13.5, Some(500.0), self.pal.text_link)
-   }
-
-   pub(super) fn divider(&self) -> RawDiv {
-      self.style_div(self.raw_div(), |s| {
-         s.width(gpui_frac(1.0));
-         s.border_widths(0.0, 0.0, 1.0, 0.0);
-         s.border_color(self.pal.divider);
-         s.margin(4.0, 0.0, 4.0, 0.0);
-      })
+      self.text_line(text, 14.0, Some(500.0), self.pal.text_link)
    }
 
    pub(super) fn card(
@@ -91,20 +70,9 @@ impl Builder {
       self.card(gap_px, 14.0, 16.0, self.pal.card_bg, self.pal.card_border)
    }
 
-   pub(super) fn modal_card(&self, gap_px: f32) -> RawDiv {
-      let d = self.v_stack(gap_px);
-      self.style_div(d, |s| {
-         s.padding(20.0, 22.0, 20.0, 22.0);
-         s.border_widths(1.0, 1.0, 1.0, 1.0);
-         s.corner_radii(12.0, 12.0, 12.0, 12.0);
-         s.bg(self.pal.modal_bg);
-         s.border_color(self.pal.modal_border);
-      })
-   }
-
    pub(super) fn tag_pill(&self, label: &str) -> RawDiv {
       let d = self.style_div(self.raw_div(), |s| {
-         s.padding(5.0, 12.0, 5.0, 12.0);
+         s.padding(3.0, 10.0, 3.0, 10.0);
          s.border_widths(1.0, 1.0, 1.0, 1.0);
          s.corner_radii(999.0, 999.0, 999.0, 999.0);
          s.border_color(self.pal.modal_border);
@@ -124,11 +92,12 @@ impl Builder {
    }
 
    pub(super) fn notice_card(&self, note: &str) -> RawDiv {
-      let mut c = self.card(0.0, 10.0, 14.0, NOTICE_BG, NOTICE_BORDER);
+      let [bg, border] = [0.12, 0.45].map(|alpha| faded(self.pal.accent, alpha));
+      let mut c = self.card(0.0, 10.0, 14.0, bg, border);
       let mut row = self.h_row(10.0, true, false);
       row = self.push_div(
          row,
-         self.text_line(note, 13.0, Some(500.0), self.pal.text_primary),
+         self.text_line(note, 14.0, Some(500.0), self.pal.text_primary),
       );
       row = self.push_button(
          row,
@@ -139,7 +108,7 @@ impl Builder {
             "Dismiss",
             24.0,
             None,
-            Some(fg_icon()),
+            Some(self.icon_colors()),
             Action::DismissNotice,
          ),
       );
@@ -190,115 +159,32 @@ impl Builder {
       grid
    }
 
-   /// Vencord-style `Authors` section: crisp overlapping avatar stack + real
-   /// plugin authors.
-   pub(super) fn authors_section_for(&self, id_prefix: &str, authors: &[&str]) -> RawDiv {
-      let mut sec = self.v_stack(8.0);
-      sec = self.push_div(sec, self.section_heading("Authors"));
-
-      let list: &[&str] = if authors.is_empty() {
-         &["aerosstube"]
-      } else {
-         authors
-      };
-      let avatar_colors: [Hsla; 6] = [
-         [0.653, 0.82, 0.62, 1.0],
-         [0.410, 0.62, 0.44, 1.0],
-         [0.095, 0.82, 0.56, 1.0],
-         [0.880, 0.68, 0.58, 1.0],
-         [0.545, 0.72, 0.50, 1.0],
-         [0.980, 0.72, 0.58, 1.0],
-      ];
-
-      let mut row = self.h_row_auto(8.0, true);
-      let mut stack = self.h_row_auto(4.0, false);
-      for (i, name) in list.iter().take(6).enumerate() {
-         let initial = name
-            .chars()
-            .next()
-            .map(|c| c.to_ascii_uppercase().to_string())
-            .unwrap_or_else(|| "P".to_owned());
-         let mut ring = self.flex(self.raw_div());
-         ring = self.style_div(ring, |s| {
-            s.size(gpui_px(26.0), gpui_px(26.0));
-            s.corner_radii(999.0, 999.0, 999.0, 999.0);
-            s.bg(avatar_colors[i % avatar_colors.len()]);
-            s.align_items(ALIGN_CENTER);
-            s.justify_content(JUSTIFY_CENTER);
-         });
-         ring = self.push_div(
-            ring,
-            self.text_line(&initial, 12.0, Some(700.0), [0.0, 0.0, 1.0, 1.0]),
-         );
-         stack = self.push_div(stack, ring);
-      }
-      let _ = id_prefix;
-      row = self.push_div(row, stack);
-      row = self.push_div(
-         row,
-         self.text_line(&list.join(", "), 13.5, Some(500.0), self.pal.text_primary),
-      );
-      sec = self.push_div(sec, row);
-      sec
-   }
-
-   pub(super) fn authors_section(&self, id_prefix: &str) -> RawDiv {
-      self.authors_section_for(id_prefix, &["aerosstube"])
-   }
-
-   /// Vencord-style amber `Restart required!` banner card with full-width
-   /// yellow `Restart` button.
+   /// Says that Discord has to start again, with the button that does it.
    pub(super) fn restart_required_banner(&self) -> RawDiv {
-      let mut card = self.card(10.0, 16.0, 18.0, self.pal.warn_bg, self.pal.warn_border);
-      let mut text_col = self.v_stack(4.0);
-      text_col = self.push_div(
-         text_col,
-         self.text_line("Restart required!", 15.5, Some(700.0), self.pal.text_strong),
+      let card = self.card(0.0, 14.0, 16.0, self.pal.warn_bg, self.pal.warn_border);
+      let mut words = self.style_div(self.v_stack(2.0), |s| {
+         s.flex_grow(1.0);
+         s.flex_shrink(1.0);
+         s.min_width(gpui_px(0.0));
+      });
+      words = self.push_div(words, self.card_title("Restart required!"));
+      words = self.push_div(
+         words,
+         self.body_text("What you changed takes effect once Discord has restarted"),
       );
-      text_col = self.push_div(
-         text_col,
-         self.text_line(
-            "Restart now to apply new plugins and their settings",
-            13.5,
-            None,
-            self.pal.text_primary,
+      let mut row = self.h_row(16.0, true, false);
+      row = self.push_div(row, words);
+      row = self.push_button(
+         row,
+         self.button(
+            "pc-pl-restart",
+            "Restart",
+            BtnVariant::Primary,
+            BtnSize::Md,
+            Action::RelaunchDiscord,
          ),
       );
-      card = self.push_div(card, text_col);
-
-      if self.sym.div_interactivity.is_some()
-         && self.sym.mouse_down_vec_off.is_some()
-         && self.sym.raw_vec_grow.is_some()
-         && self.sym.hitbox_is_hovered.is_some()
-      {
-         let mut bar = self.flex(self.raw_div());
-         bar = self.style_div(bar, |s| {
-            s.size(gpui_frac(1.0), gpui_px(38.0));
-            s.corner_radii(8.0, 8.0, 8.0, 8.0);
-            s.bg(AMBER_BTN_BG);
-            s.align_items(ALIGN_CENTER);
-            s.justify_content(JUSTIFY_CENTER);
-            s.cursor(CURSOR_POINTER);
-         });
-         bar = self.push_div(
-            bar,
-            self.text_line("Restart", 14.5, Some(600.0), AMBER_BTN_TEXT),
-         );
-         bar = self.on_mouse_down_restart(bar);
-         card = self.push_div(card, bar);
-      } else {
-         card = self.push_button(
-            card,
-            self.button(
-               "pc-pl-restart",
-               "Restart",
-               BtnVariant::Primary,
-               BtnSize::Md,
-               Action::RelaunchDiscord,
-            ),
-         );
-      }
-      card
+      self.push_div(card, row)
    }
 
    pub(super) fn status_pill(&self, label: &str, bg: Hsla, border: Hsla, fg: Hsla) -> RawDiv {
@@ -316,101 +202,86 @@ impl Builder {
       self.push_str(pill, label)
    }
 
+   /// Something is broken.
+   pub(super) fn error_pill(&self, label: &str) -> RawDiv {
+      let [bg, border] = self.error_colors();
+      self.status_pill(label, bg, border, self.pal.text_error)
+   }
+
+   /// Something to look at.
+   pub(super) fn warning_pill(&self, label: &str) -> RawDiv {
+      let [bg, border] = [self.pal.warn_bg, self.pal.warn_border];
+      self.status_pill(label, bg, border, self.pal.text_primary)
+   }
+
+   pub(super) fn plain_pill(&self, label: &str) -> RawDiv {
+      let [bg, border] = [self.pal.card_bg, self.pal.modal_border];
+      self.status_pill(label, bg, border, self.pal.text_muted)
+   }
+
+   /// Ground and border of what is broken.
+   pub(super) fn error_colors(&self) -> [Hsla; 2] {
+      [0.14, 0.45].map(|alpha| faded(self.pal.text_error, alpha))
+   }
+
    pub(super) fn support_badge_pill(&self, support: &PluginSupport) -> Option<RawDiv> {
       let label = support.card_badge()?;
-      let (bg, border, fg) = match support {
+      let pill = match support {
          PluginSupport::Native => return None,
-         PluginSupport::NotYetWorking | PluginSupport::BuiltIntoDiscord => {
-            (self.pal.warn_bg, self.pal.warn_border, AMBER_BTN_BG)
-         },
-         PluginSupport::UnsupportedOnPhoenix | PluginSupport::UnavailableOnPlatform { .. } => {
-            (
-               [0.992, 0.55, 0.48, 0.14],
-               [0.992, 0.55, 0.52, 0.45],
-               self.pal.text_error,
-            )
-         },
+         PluginSupport::UnavailableOnPlatform { .. } => self.error_pill(label),
       };
-      let pill = self.status_pill(label, bg, border, fg);
       Some(self.push_div(self.h_row_auto(0.0, false), pill))
    }
 
-   pub(super) fn wasm_source_pill(&self, source: phencord_wasm_host::PluginSource) -> RawDiv {
+   /// Where a plugin comes from, unless it came with Phencord.
+   pub(super) fn wasm_source_pill(
+      &self,
+      source: phencord_wasm_host::PluginSource,
+   ) -> Option<RawDiv> {
       match source {
-         phencord_wasm_host::PluginSource::Builtin => {
-            self.status_pill(
-               "Built-in",
-               self.pal.card_bg,
-               self.pal.modal_border,
-               self.pal.text_muted,
-            )
-         },
-         phencord_wasm_host::PluginSource::User => {
-            self.status_pill("User", NOTICE_BG, NOTICE_BORDER, TAB_ACTIVE_LINE)
-         },
-         phencord_wasm_host::PluginSource::UserOverride => {
-            self.status_pill(
-               "Override",
-               self.pal.warn_bg,
-               self.pal.warn_border,
-               AMBER_BTN_BG,
-            )
-         },
+         phencord_wasm_host::PluginSource::Builtin => None,
+         phencord_wasm_host::PluginSource::User => Some(self.plain_pill("User")),
+         phencord_wasm_host::PluginSource::UserOverride => Some(self.warning_pill("Override")),
       }
    }
 
+   /// What is unusual about a plugin, nothing for most of them.
    pub(super) fn wasm_card_badges(
       &self,
       health: &phencord_wasm_host::PluginHealth,
       source: phencord_wasm_host::PluginSource,
-   ) -> RawDiv {
-      let mut row = self.h_row_auto(6.0, true);
-      row = self.push_div(
-         row,
-         self.status_pill("WASM", NOTICE_BG, NOTICE_BORDER, TAB_ACTIVE_LINE),
-      );
-      row = self.push_div(row, self.wasm_source_pill(source));
-      match health {
-         phencord_wasm_host::PluginHealth::NeedsRestart => {
-            row = self.push_div(
-               row,
-               self.status_pill(
-                  "Needs restart",
-                  self.pal.warn_bg,
-                  self.pal.warn_border,
-                  AMBER_BTN_BG,
-               ),
-            );
-         },
-         phencord_wasm_host::PluginHealth::Tripped { .. } => {
-            row = self.push_div(
-               row,
-               self.status_pill(
-                  "Tripped",
-                  [0.992, 0.55, 0.48, 0.14],
-                  [0.992, 0.55, 0.52, 0.45],
-                  self.pal.text_error,
-               ),
-            );
-         },
+   ) -> Option<RawDiv> {
+      let state = match health {
+         phencord_wasm_host::PluginHealth::NeedsRestart => Some(self.warning_pill("Needs restart")),
+         phencord_wasm_host::PluginHealth::Tripped { .. } => Some(self.error_pill("Tripped")),
          phencord_wasm_host::PluginHealth::Disabled | phencord_wasm_host::PluginHealth::Active => {
+            None
          },
+      };
+      let pills: Vec<RawDiv> = self
+         .wasm_source_pill(source)
+         .into_iter()
+         .chain(state)
+         .collect();
+      if pills.is_empty() {
+         return None;
       }
-      row
+      let row = self.h_row_auto(6.0, true);
+      Some(
+         pills
+            .into_iter()
+            .fold(row, |row, pill| self.push_div(row, pill)),
+      )
    }
 
-   pub(super) fn push_plugin_modal_notice(&self, body: RawDiv, plugin_id: &str) -> RawDiv {
-      if let Some((title, desc)) = crate::plugins::plugin_modal_notice(plugin_id) {
-         self.push_div(body, self.warning_card(Some(&title), &desc))
-      } else {
-         body
-      }
+   /// What a person has to know about a plugin here, in its window.
+   pub(super) fn plugin_modal_notice(&self, plugin_id: &str) -> Option<RawDiv> {
+      let (title, note) = crate::plugins::plugin_modal_notice(plugin_id)?;
+      Some(self.warning_card(Some(&title), &note))
    }
 
-   /// Compact 1-to-1 Vencord plugin card:
-   /// Top row: `[Bold Title (left)]` + `[24px Icon-only Gear/Info + optional
-   /// 14.5px gap + Bare Switch (right)]` Bottom row: `[Full-width crisp 2-line
-   /// description]` + optional Phoenix support badge
+   /// The card of a plugin: its name, the way to its settings and its switch in
+   /// one row, two lines about it, and what is unusual about it.
    #[allow(clippy::too_many_arguments)]
    pub(super) fn vencord_plugin_card(
       &self,
@@ -479,11 +350,11 @@ impl Builder {
       )>,
       error: Option<&str>,
    ) -> RawDiv {
-      let mut card = self.card(8.0, 14.0, 12.0, self.pal.card_bg, self.pal.card_border);
+      let mut card = self.card(6.0, 14.0, 16.0, self.pal.card_bg, self.pal.card_border);
 
       let mut top = self.h_row(8.0, true, false);
       let title_div = self.style_div(
-         self.text_line(title, 15.0, Some(700.0), self.pal.text_strong),
+         self.text_line(title, 16.0, Some(600.0), self.pal.text_strong),
          |s| {
             s.flex_grow(1.0);
             s.flex_shrink(1.0);
@@ -492,7 +363,7 @@ impl Builder {
       );
       top = self.push_div(top, title_div);
 
-      let mut right = self.style_div(self.h_row_auto(14.5, false), |s| {
+      let mut right = self.style_div(self.h_row_auto(12.0, false), |s| {
          s.flex_shrink(0.0);
       });
       let icon_id = self
@@ -512,7 +383,7 @@ impl Builder {
             },
             24.0,
             None,
-            Some(fg_icon()),
+            Some(self.icon_colors()),
             open_action,
          ),
          CARD_ICON_PX,
@@ -528,14 +399,15 @@ impl Builder {
       card = self.push_div(card, top);
 
       let desc_div = self.style_div(self.raw_div(), |s| {
-         s.font_size(13.5);
+         s.font_size(14.0);
          s.line_height(18.0);
-         s.text_color(self.pal.text_primary);
+         s.text_color(self.pal.text_muted);
          s.min_height(gpui_px(36.0));
       });
       card = self.push_div(card, self.push_str(desc_div, description));
-      if let Some((health, source)) = wasm_meta {
-         card = self.push_div(card, self.wasm_card_badges(health, source));
+      let badges = wasm_meta.and_then(|(health, source)| self.wasm_card_badges(health, source));
+      if let Some(badges) = badges {
+         card = self.push_div(card, badges);
       }
       if let Some(badge) = self.support_badge_pill(support) {
          card = self.push_div(card, badge);

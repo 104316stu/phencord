@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 use super::{
    ActionAnchors,
+   ops_vtable::keeps_register_args,
    rest::looks_like_http_error_drop,
    store::looks_like_read_lock,
 };
@@ -435,15 +436,24 @@ fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_
    call_box.extend_from_slice(&((box_fn as i64 - (spawn_pc + 5) as i64) as i32).to_le_bytes());
    let spawn_fn = add_x64(&mut text, &mut starts, text_va, &call_box, 0x100);
    let detach_fn = add_x64(&mut text, &mut starts, text_va, &[], 0x60);
-   // Caller invokes spawn_fn then detach_fn.
+   // Caller invokes spawn_fn then detach_fn, saving all 4 register args plus
+   // reading 5th and 6th stack args (`[rbp+0x60]` before call, `[rbp+0x68]`
+   // after first call, as on real Win64 Discord).
    let caller_pc = text_va + text.len() as u64;
-   let mut caller_code = vec![0xE8];
-   caller_code
-      .extend_from_slice(&((spawn_fn as i64 - (caller_pc + 5) as i64) as i32).to_le_bytes());
+   // mov r12, r9; mov rbx, r8; mov r14, rdx; mov rsi, rcx; mov rdi, [rbp+0x60]
+   let mut caller_code = vec![
+      0x4D, 0x89, 0xCC, 0x4C, 0x89, 0xC3, 0x49, 0x89, 0xD6, 0x48, 0x89, 0xCE, 0x48, 0x8B, 0x7D,
+      0x60,
+   ];
+   let next = caller_pc + caller_code.len() as u64 + 5;
    caller_code.push(0xE8);
-   caller_code
-      .extend_from_slice(&((detach_fn as i64 - (caller_pc + 10) as i64) as i32).to_le_bytes());
-   let _caller_fn = add_x64(&mut text, &mut starts, text_va, &caller_code, 0x80);
+   caller_code.extend_from_slice(&((spawn_fn as i64 - next as i64) as i32).to_le_bytes());
+   // mov r12, [rbp+0x68]
+   caller_code.extend_from_slice(&[0x4C, 0x8B, 0x65, 0x68]);
+   let next = caller_pc + caller_code.len() as u64 + 5;
+   caller_code.push(0xE8);
+   caller_code.extend_from_slice(&((detach_fn as i64 - next as i64) as i32).to_le_bytes());
+   let caller_fn = add_x64(&mut text, &mut starts, text_va, &caller_code, 0x80);
    starts.push(text_va + text.len() as u64);
 
    let img = BinaryImage {
@@ -496,8 +506,63 @@ fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_
       .locate_all_actions(&img, &refs, None, None, None, None, None, None)
       .expect("PE x64 actions scan succeeds");
    assert_eq!(sigs.store.user_get_rva, Some(img.va_to_rva(user_get)));
-   // `2.0.101991`'s `0x118` B `mark_guilds_read` future shifts layout, so it
-   // must stay fail-closed (`None`).
+   // `2.0.101991`'s `0x118` B `mark_guilds_read` future shifts layout, so the
+   // function that fills it is called instead.
+   assert_eq!(
+      sigs.ops.mark_guilds_read_fn_rva,
+      Some(img.va_to_rva(caller_fn))
+   );
+   // A second function names the vtable too, as on macOS, and leads nowhere.
+   let mut text_mac = text.clone();
+   let mut starts_mac = img.function_starts.clone();
+   let other_pc = text_va + text_mac.len() as u64;
+   let mut lea_vt = vec![0x48, 0x8D, 0x05];
+   lea_vt.extend_from_slice(&((vt_va as i64 - (other_pc + 7) as i64) as i32).to_le_bytes());
+   starts_mac.pop();
+   add_x64(&mut text_mac, &mut starts_mac, text_va, &lea_vt, 0x200);
+   starts_mac.push(text_va + text_mac.len() as u64);
+   // One that does not keep its arguments takes others.
+   let mut text_other = text.clone();
+   text_other[(caller_fn - text_va) as usize..][..12].fill(0x90);
+   // Missing 6th stack arg (`[rbp+0x68]` NOPed out) -> rejected.
+   let mut text_five_args = text.clone();
+   text_five_args[(caller_fn - text_va) as usize + 21..][..4].fill(0x90);
+   let found_in = |bytes, function_starts| {
+      let img = BinaryImage {
+         text: Section {
+            name: ".text".to_owned(),
+            va: text_va,
+            bytes,
+            executable: true,
+         },
+         rodata: vec![Section {
+            name:       ".rdata".to_owned(),
+            va:         ro_va,
+            bytes:      &rodata,
+            executable: false,
+         }],
+         data: vec![Section {
+            name:       ".data".to_owned(),
+            va:         data_va,
+            bytes:      &data,
+            executable: false,
+         }],
+         function_starts,
+         relocs: Vec::new(),
+         build_id: None,
+         ..img
+      };
+      let sigs = anchors
+         .locate_all_actions(&img, &refs, None, None, None, None, None, None)
+         .expect("PE x64 actions scan succeeds");
+      sigs.ops.mark_guilds_read_fn_rva
+   };
+   assert_eq!(
+      found_in(&text_mac, starts_mac),
+      Some(img.va_to_rva(caller_fn))
+   );
+   assert_eq!(found_in(&text_other, img.function_starts.clone()), None);
+   assert_eq!(found_in(&text_five_args, img.function_starts.clone()), None);
    assert_eq!(sigs.ops.mark_guilds_read_fut_size, None);
    assert_eq!(sigs.ops.mark_guilds_read_spawn_rva, None);
    assert_eq!(sigs.ops.mark_guilds_read_detach_rva, None);
@@ -533,6 +598,7 @@ fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_
       .locate_all_actions(&img_101686, &refs, None, None, None, None, None, None)
       .expect("PE x64 0x48 mark_guilds_read fallback resolves");
    assert_eq!(sigs_101686.ops.mark_guilds_read_fut_size, Some(0x48));
+   assert_eq!(sigs_101686.ops.mark_guilds_read_fn_rva, None);
    assert_eq!(
       sigs_101686.ops.mark_guilds_read_spawn_rva,
       Some(img_101686.va_to_rva(spawn_fn))
@@ -1237,4 +1303,171 @@ mod pe_x64_101991_push_and_offsets {
       assert_eq!(sigs.store.users_off, Some(0x3A90));
       assert_eq!(sigs.store.channels_off, Some(0x40F0));
    }
+}
+
+#[test]
+fn keeps_register_args_requires_unclobbered_six_args_across_abis() {
+   let base = 0x1_0000_1000u64;
+   let check = |arch: Arch, format: BinaryFormat, code: &[u8]| -> bool {
+      let img = img_with(arch, format, base, code, &[], &[], vec![
+         base,
+         base + code.len() as u64,
+      ]);
+      keeps_register_args(&img, (base, base + code.len() as u64))
+   };
+   let words = |ws: &[u32]| -> Vec<u8> { ws.iter().flat_map(|w| w.to_le_bytes()).collect() };
+
+   // ARM64: all 6 register args `x0..=x5` saved before `bl`.
+   let arm_ok = words(&[
+      0xAA05_03F3, // mov x19, x5
+      0xAA04_03F7, // mov x23, x4
+      0xAA03_03F8, // mov x24, x3
+      0xAA02_03F4, // mov x20, x2
+      0xAA01_03F5, // mov x21, x1
+      0xAA00_03F6, // mov x22, x0
+      0x9400_0002, // bl +8
+      0xD65F_03C0, // ret
+   ]);
+   assert!(check(Arch::Arm64, BinaryFormat::MachO, &arm_ok));
+
+   // ARM64: only 4 register args (`x0..=x3`), missing `x4`/`x5`.
+   let arm_four = words(&[
+      0xAA03_03F8,
+      0xAA02_03F4,
+      0xAA01_03F5,
+      0xAA00_03F6,
+      0x9400_0002,
+      0xD65F_03C0,
+   ]);
+   assert!(!check(Arch::Arm64, BinaryFormat::MachO, &arm_four));
+
+   // ARM64: `x3` overwritten by `mov w3, #8` before `mov x24, x3`.
+   let arm_clobbered = words(&[
+      0xAA05_03F3,
+      0xAA04_03F7,
+      0x5280_0103, // mov w3, #8 (clobbers x3)
+      0xAA03_03F8, // mov x24, x3 (too late)
+      0xAA02_03F4,
+      0xAA01_03F5,
+      0xAA00_03F6,
+      0x9400_0002,
+      0xD65F_03C0,
+   ]);
+   assert!(!check(Arch::Arm64, BinaryFormat::MachO, &arm_clobbered));
+
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   {
+      // Win64 PE: `r9` overwritten by `xor r9d, r9d` before `mov r12, r9`.
+      let pe_clobbered = vec![
+         0x45, 0x31, 0xC9, // xor r9d, r9d
+         0x4D, 0x89, 0xCC, // mov r12, r9
+         0x4C, 0x89, 0xC3, // mov rbx, r8
+         0x49, 0x89, 0xD6, // mov r14, rdx
+         0x48, 0x89, 0xCE, // mov rsi, rcx
+         0x48, 0x8B, 0x7D, 0x60, // mov rdi, [rbp+0x60]
+         0x4C, 0x8B, 0x65, 0x68, // mov r12, [rbp+0x68]
+         0xC3,
+      ];
+      assert!(!check(Arch::X64, BinaryFormat::Pe, &pe_clobbered));
+
+      // Win64 PE: `[rbp+0x68]` written locally before reading -> not a caller
+      // arg.
+      let pe_local_spill = vec![
+         0x4D, 0x89, 0xCC, // mov r12, r9
+         0x4C, 0x89, 0xC3, // mov rbx, r8
+         0x49, 0x89, 0xD6, // mov r14, rdx
+         0x48, 0x89, 0xCE, // mov rsi, rcx
+         0x48, 0x89, 0x45, 0x68, // mov [rbp+0x68], rax
+         0x48, 0x8B, 0x7D, 0x60, // mov rdi, [rbp+0x60]
+         0x4C, 0x8B, 0x65, 0x68, // mov r12, [rbp+0x68]
+         0xC3,
+      ];
+      assert!(!check(Arch::X64, BinaryFormat::Pe, &pe_local_spill));
+
+      // SysV x64: needs `r8` and `r9` in addition to `rdi, rsi, rdx, rcx`.
+      let sysv_six = vec![
+         0x49, 0x89, 0xFF, // mov r15, rdi
+         0x49, 0x89, 0xF6, // mov r14, rsi
+         0x49, 0x89, 0xD5, // mov r13, rdx
+         0x49, 0x89, 0xCC, // mov r12, rcx
+         0x4C, 0x89, 0xC3, // mov rbx, r8
+         0x4C, 0x89, 0xCD, // mov rbp, r9
+         0xC3,
+      ];
+      assert!(check(Arch::X64, BinaryFormat::MachO, &sysv_six));
+      let sysv_four = &sysv_six[..12];
+      let mut sysv_four = sysv_four.to_vec();
+      sysv_four.push(0xC3);
+      assert!(!check(Arch::X64, BinaryFormat::MachO, &sysv_four));
+
+      // SysV x64: spilling `rdx` and `r9` directly to `[rbp-0x30]`/`[rbp-0x38]`
+      // (as on Intel Mac `mark_guilds_read_fn`) must be accepted.
+      let sysv_spilled = vec![
+         0x4C, 0x89, 0x4D, 0xC8, // mov [rbp-0x38], r9
+         0x4D, 0x89, 0xC5, // mov r13, r8
+         0x48, 0x89, 0xCB, // mov rbx, rcx
+         0x48, 0x89, 0x55, 0xD0, // mov [rbp-0x30], rdx
+         0x49, 0x89, 0xF7, // mov r15, rsi
+         0x49, 0x89, 0xFC, // mov r12, rdi
+         0xC3,
+      ];
+      assert!(check(Arch::X64, BinaryFormat::MachO, &sysv_spilled));
+
+      // SysV x64: storing `r9` through a non-frame register `r10` is NOT a
+      // stack spill -> rejected.
+      let sysv_non_frame = vec![
+         0x4D, 0x89, 0x4A, 0x10, // mov [r10+0x10], r9
+         0x4D, 0x89, 0xC5, // mov r13, r8
+         0x48, 0x89, 0xCB, // mov rbx, rcx
+         0x48, 0x89, 0x55, 0xD0, // mov [rbp-0x30], rdx
+         0x49, 0x89, 0xF7, // mov r15, rsi
+         0x49, 0x89, 0xFC, // mov r12, rdi
+         0xC3,
+      ];
+      assert!(!check(Arch::X64, BinaryFormat::MachO, &sysv_non_frame));
+
+      // Win64 PE: spilling `r9` to `[rsp+0x20]` shadow space is accepted.
+      let pe_spilled = vec![
+         0x4C, 0x89, 0x4C, 0x24, 0x20, // mov [rsp+0x20], r9
+         0x4C, 0x89, 0xC3, // mov rbx, r8
+         0x49, 0x89, 0xD6, // mov r14, rdx
+         0x48, 0x89, 0xCE, // mov rsi, rcx
+         0x48, 0x8B, 0x7D, 0x60, // mov rdi, [rbp+0x60]
+         0x4C, 0x8B, 0x65, 0x68, // mov r12, [rbp+0x68]
+         0xC3,
+      ];
+      assert!(check(Arch::X64, BinaryFormat::Pe, &pe_spilled));
+   }
+
+   // ARM64: spilling `x4` and `x5` via `stp x4, x5, [sp, #0x10]` (`rt2 = x5`)
+   // and via an outlined leaf prologue stub must be accepted.
+   let arm_stp = words(&[
+      0xA901_17E4, // stp x4, x5, [sp, #0x10]
+      0xAA03_03F8,
+      0xAA02_03F4,
+      0xAA01_03F5,
+      0xAA00_03F6,
+      0x9400_0002,
+      0xD65F_03C0,
+   ]);
+   assert!(check(Arch::Arm64, BinaryFormat::MachO, &arm_stp));
+
+   let arm_outlined = words(&[
+      0x9400_0002, // bl stub (+8)
+      0xD65F_03C0, // ret
+      0xA901_17E4, // stub: stp x4, x5, [sp, #0x10]
+      0xA902_0FE2, // stp x2, x3, [sp, #0x20]
+      0xA903_07E0, // stp x0, x1, [sp, #0x30]
+      0xD65F_03C0, // ret
+   ]);
+   let img_out = img_with(
+      Arch::Arm64,
+      BinaryFormat::MachO,
+      base,
+      &arm_outlined,
+      &[],
+      &[],
+      vec![base, base + 8, base + arm_outlined.len() as u64],
+   );
+   assert!(keeps_register_args(&img_out, (base, base + 8)));
 }

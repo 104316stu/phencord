@@ -145,6 +145,9 @@ pub trait Plugin: Sized {
       Verdict::Pass
    }
 
+   /// JSON of a message that Discord reads. A plugin that is switched on while
+   /// Discord runs hears the last ones it has read by then, too. Those are on
+   /// the screen already, so the answer changes nothing.
    fn on_incoming_message(
       &mut self,
       _cx: &mut Cx<'_, Self::Settings>,

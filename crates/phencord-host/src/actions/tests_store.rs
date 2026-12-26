@@ -736,6 +736,15 @@ fn mark_guilds_read_fails_closed_for_101991_future_layout() {
    assert!(st.has_mark_guilds(&core));
    st.mark_guilds_read_fut_size = Some(0x118);
    assert!(!st.has_mark_guilds(&core));
+   // Discord's own function knows its layout.
+   let by_fn = ResolvedStoreActions {
+      mark_guilds_read_fn: Some(0x2026),
+      mark_guilds_read_spawn: None,
+      mark_guilds_read_detach: None,
+      mark_guilds_read_fut_size: None,
+      ..st
+   };
+   assert!(by_fn.has_mark_guilds(&core));
    set_store_addrs_for_tests(Some(st));
    assert!(!ops::mark_guilds_read(&[1]));
 }

@@ -66,6 +66,16 @@ pub fn choose_display_icon(phoenix_exe: &Path) -> String {
    format!("{},0", clean_exe.display())
 }
 
+/// Reads "Animation effects" out of `UserPreferencesMask`, where Windows keeps
+/// such switches as bits.
+#[cfg(any(windows, test))]
+fn has_animations(preferences: &[u8]) -> bool {
+   const CLIENT_AREA_ANIMATION: u8 = 0x02;
+   preferences
+      .get(4)
+      .is_none_or(|switches| switches & CLIENT_AREA_ANIMATION != 0)
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
    use std::{
@@ -382,6 +392,14 @@ mod imp {
       Ok(())
    }
 
+   /// Whether the person has switched the animations of Windows off.
+   pub fn wants_less_motion() -> bool {
+      RegKey::predef(HKEY_CURRENT_USER)
+         .open_subkey(r"Control Panel\Desktop")
+         .and_then(|desktop| desktop.get_raw_value("UserPreferencesMask"))
+         .is_ok_and(|preferences| !super::has_animations(&preferences.bytes))
+   }
+
    /// Removes the Windows Control Panel Uninstall registry key and Start Menu
    /// shortcut.
    pub fn unregister_windows_installation() {
@@ -399,6 +417,7 @@ mod imp {
 pub use imp::{
    register_windows_installation,
    unregister_windows_installation,
+   wants_less_motion,
 };
 
 #[cfg(test)]
@@ -419,6 +438,15 @@ mod tests {
          strip_verbatim_prefix(Path::new("/Applications/Discord Development.app")),
          PathBuf::from("/Applications/Discord Development.app")
       );
+   }
+
+   #[test]
+   fn the_switch_for_animations_is_one_bit() {
+      // Both as Windows 11 writes them.
+      assert!(has_animations(&[0x9E, 0x1E, 0x07, 0x80, 0x12, 0, 0, 0]));
+      assert!(!has_animations(&[0x9E, 0x1E, 0x07, 0x80, 0x10, 0, 0, 0]));
+      // Nobody has touched it.
+      assert!(has_animations(&[]));
    }
 
    #[test]

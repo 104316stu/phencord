@@ -126,10 +126,14 @@ pub(super) fn intercept_chat_op(
    if panel_id != CHAT_OP_PANEL_ID {
       return None;
    }
-   if plugin_id != MESSAGE_CLICK_ACTIONS_ID
-      || !plugin_has_message_actions_grant(plugin_id)
-      || !v2_backend_wave3::in_mouse_action_scope()
-   {
+   if plugin_id != MESSAGE_CLICK_ACTIONS_ID || !plugin_has_message_actions_grant(plugin_id) {
+      return Some(Err(HostError::PermissionDenied));
+   }
+   // The plugin has a way of its own where Discord cannot be asked.
+   if !crate::actions::chat_ops::is_available() {
+      return Some(Err(HostError::Unavailable));
+   }
+   if !v2_backend_wave3::in_mouse_action_scope() {
       return Some(Err(HostError::PermissionDenied));
    }
    if snapshot_json.len() > MAX_CHAT_OP_JSON_BYTES {

@@ -26,7 +26,7 @@ use serde_json::Value;
 #[phencord_sdk::plugin_v2(
     id = "stickerPaste",
     name = "StickerPaste",
-    description = "Makes picking a sticker in the sticker picker insert it into the chatbox instead of instantly sending",
+    description = "Puts a picked sticker above the message box, so you can add text before you send it",
     authors = ["aerosstube"],
     tags = ["Emotes", "Chat"],
     needs = [OutgoingMessage],

@@ -7,6 +7,7 @@ use phencord_sdk::{
    AttachmentPayload,
    Cx,
    CxV2,
+   GetMessageRoute,
    Grant,
    GrantV2,
    HostApi,
@@ -15,10 +16,14 @@ use phencord_sdk::{
    ImplementedHooks,
    Plugin,
    PluginV2,
+   RestResponse,
+   RestRoute,
    SettingReader,
    ToastKind,
    UiActionEvent,
+   UiAncestorInfo,
    UiElement,
+   UiIconButtonSpec,
    UiLeafElement,
    UiNodeSnapshot,
    UiOp,
@@ -52,6 +57,8 @@ struct TestHostV2 {
    copied:     Vec<String>,
    toasts:     Vec<(String, ToastKind)>,
    next_req:   u64,
+   asked:      Vec<RestRoute>,
+   cancelled:  Vec<u64>,
 }
 
 impl TestHostV2 {
@@ -63,6 +70,8 @@ impl TestHostV2 {
          copied:     Vec::new(),
          toasts:     Vec::new(),
          next_req:   1,
+         asked:      Vec::new(),
+         cancelled:  Vec::new(),
       }
    }
 }
@@ -183,6 +192,14 @@ impl HostApiV2 for TestHostV2 {
       self.ui_targets = targets.to_vec();
       Ok(())
    }
+   fn rest_send(&mut self, route: &RestRoute) -> Result<u64, HostError> {
+      self.asked.push(route.clone());
+      Ok(self.asked.len() as u64)
+   }
+   fn cancel_request(&mut self, req_id: u64) -> Result<(), HostError> {
+      self.cancelled.push(req_id);
+      Ok(())
+   }
    fn is_valid_attachment_url(&mut self, url: &str) -> bool {
       is_valid_discord_cdn_url(url)
    }
@@ -202,6 +219,118 @@ impl HostApiV2 for TestHostV2 {
    }
 }
 
+fn icon_button(element: &UiElement) -> &UiIconButtonSpec {
+   match element {
+      UiElement::Row(row) => {
+         assert_eq!(row.gap_px, Some(12.0), "as far apart as Discord's own");
+         match row.children.as_slice() {
+            [UiLeafElement::IconButton(spec), UiLeafElement::Text(_)] => spec,
+            other => panic!("not one button, {other:?}"),
+         }
+      },
+      other => panic!("not a row, {other:?}"),
+   }
+}
+
+#[test]
+fn copies_files_of_messages_from_before_it_was_on() {
+   let message = 140_000_000_000_000_011u64;
+   let mut host = TestHostV2::new();
+   let mut plugin = CopyFileContents::default();
+   plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+   // As Discord 2.0.102043 draws it, seen in a live window.
+   let row = |part: &str| {
+      UiNodeSnapshot {
+         node_handle:        1,
+         matched_target_idx: 0,
+         id_name:            Some(format!("chat-row-{message}.3.0.0.0.0.{part}")),
+         id_number:          None,
+         automation_id:      None,
+         label:              Some("Plaintext file preview controls".to_owned()),
+         child_count:        6,
+         background_rgba:    None,
+         view_id:            None,
+         nearest_id:         None,
+         ancestors:          vec![UiAncestorInfo {
+            id_name:       Some("msg".to_owned()),
+            id_number:     Some(message),
+            automation_id: Some(format!("chat-messages-130000000000000007-{message}")),
+            label:         None,
+         }],
+      }
+   };
+   for other in ["ktext-1.0", "ktext-1.1.0", "r0", "1.1"] {
+      let ops = plugin.on_ui(&mut CxV2::new(&mut host), &row(other));
+      assert!(ops.is_empty(), "a button in {other}");
+   }
+   let ops = plugin.on_ui(&mut CxV2::new(&mut host), &row("ktext-1.1"));
+   let [UiOp::InsertElement(ins)] = ops.as_slice() else {
+      panic!("no button, {ops:?}");
+   };
+   assert_eq!(ins.index, 3, "the buttons of Discord come after it");
+   let spec = icon_button(&ins.element);
+   let click = UiActionEvent {
+      action_id:    spec.action_id.clone(),
+      target_id:    spec.target_id.clone(),
+      payload_json: spec.payload_json.clone(),
+   };
+   plugin.handle_ui_action(&mut CxV2::new(&mut host), &click);
+   assert_eq!(host.asked, vec![RestRoute::GetMessage(GetMessageRoute {
+      channel_id: "130000000000000007".to_owned(),
+      message_id: message.to_string(),
+   })]);
+   let file = |name: &str| {
+      json!({
+          "id": "150000000000000011", "filename": name, "content_type": "text/plain", "size": 64,
+          "url": format!("https://cdn.discordapp.com/attachments/1/2/{name}")
+      })
+   };
+   let answer = RestResponse {
+      status_code: 200,
+      body_json:   json!({
+          "id": message.to_string(), "attachments": [file("one.txt"), file("two.txt")]
+      })
+      .to_string(),
+   };
+   plugin.on_rest_response(&mut CxV2::new(&mut host), 1, Ok(&answer));
+   assert!(matches!(host.fetches.as_slice(), [(_, url)] if url.ends_with("/two.txt")));
+   assert!(host.toasts.is_empty());
+
+   // Nobody waits for the answer of a plugin that is off.
+   plugin.apply_disable(&mut CxV2::new(&mut host));
+   plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+   plugin.handle_ui_action(&mut CxV2::new(&mut host), &click);
+   plugin.apply_disable(&mut CxV2::new(&mut host));
+   assert_eq!(host.cancelled, vec![2]);
+}
+
+#[test]
+fn says_so_when_an_old_message_gives_no_file() {
+   let message = 140_000_000_000_000_011u64;
+   let gone = RestResponse {
+      status_code: 404,
+      body_json:   "{}".to_owned(),
+   };
+   let without_files = RestResponse {
+      status_code: 200,
+      body_json:   json!({ "id": message.to_string(), "attachments": [] }).to_string(),
+   };
+   for answer in [Err(HostError::Unavailable), Ok(&gone), Ok(&without_files)] {
+      let mut host = TestHostV2::new();
+      let mut plugin = CopyFileContents::default();
+      plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+      plugin.handle_ui_action(&mut CxV2::new(&mut host), &UiActionEvent {
+         action_id:    ACTION_COPY_FILE.to_owned(),
+         target_id:    Some(message.to_string()),
+         payload_json: Some("1@130000000000000007".to_owned()),
+      });
+      assert!(host.toasts.is_empty());
+      plugin.on_rest_response(&mut CxV2::new(&mut host), 1, answer);
+      assert!(matches!(host.toasts.as_slice(), [(_, ToastKind::Failure)]));
+      assert!(host.fetches.is_empty());
+   }
+}
+
 #[test]
 fn button_fetches_validates_utf8_copies_and_toasts() {
    let m = <CopyFileContents as PluginV2>::manifest_v2();
@@ -215,7 +344,8 @@ fn button_fetches_validates_utf8_copies_and_toasts() {
    assert_eq!(m.needs_v2, vec![
       GrantV2::UiTapLayout,
       GrantV2::AttachmentFetch,
-      GrantV2::ClipboardWrite
+      GrantV2::ClipboardWrite,
+      GrantV2::DiscordRestRead
    ]);
    assert_eq!(
       m.hooks,
@@ -305,13 +435,17 @@ fn button_fetches_validates_utf8_copies_and_toasts() {
    );
 
    let btn = plugin
-      .copy_button_for(140000000000000011, Some("chat-row-140000000000000011-0"))
+      .copy_button_for(
+         140000000000000011,
+         Some("chat-row-140000000000000011-0"),
+         None,
+      )
       .expect("copy button");
-   assert!(matches!(
-       btn,
-       UiElement::Leaf(UiLeafElement::IconButton(spec))
-           if spec.icon_name == "Copy" && spec.action_id == ACTION_COPY_FILE
-   ));
+   let spec = icon_button(&btn);
+   assert_eq!(
+      (spec.icon_name.as_str(), spec.action_id.as_str()),
+      ("Copy", ACTION_COPY_FILE)
+   );
 
    plugin.handle_ui_action(&mut CxV2::new(&mut host), &UiActionEvent {
       action_id:    ACTION_COPY_FILE.to_owned(),
@@ -434,7 +568,7 @@ fn caps_filename_id_total_cache_bytes_and_falls_back_to_node_chat_row_id() {
       ancestors:          Vec::new(),
    };
    let ops = plugin.on_ui(&mut CxV2::new(&mut host), &node);
-   assert!(matches!(ops.as_slice(), [UiOp::PushElement(_)]));
+   assert!(matches!(ops.as_slice(), [UiOp::InsertElement(ins)] if ins.index == 0));
 
    // Total cache bytes and pending fetch bytes are strictly bounded.
    let mut cache = AttachmentCache::default();
@@ -464,4 +598,52 @@ fn caps_filename_id_total_cache_bytes_and_falls_back_to_node_chat_row_id() {
    }
    assert!(cache.pending_bytes() <= MAX_PENDING_FETCH_BYTES);
    assert_eq!(cache.pending_fetches.len(), 16);
+}
+
+#[test]
+fn repeat_clicks_on_an_old_message_reuse_cache_and_dedupe_rest_requests() {
+   let message = 140_000_000_000_000_055u64;
+   let mut host = TestHostV2::new();
+   let mut plugin = CopyFileContents::default();
+   plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+
+   let click = UiActionEvent {
+      action_id:    ACTION_COPY_FILE.to_owned(),
+      target_id:    Some(message.to_string()),
+      payload_json: Some("1@130000000000000007".to_owned()),
+   };
+
+   // Double-click while the first GetMessage is still in flight asks only once.
+   plugin.handle_ui_action(&mut CxV2::new(&mut host), &click);
+   plugin.handle_ui_action(&mut CxV2::new(&mut host), &click);
+   assert_eq!(host.asked.len(), 1);
+
+   let file = |name: &str| {
+      json!({
+          "id": "150000000000000055",
+          "filename": name,
+          "content_type": "text/plain",
+          "size": 64,
+          "url": format!("https://cdn.discordapp.com/attachments/1/2/{name}")
+      })
+   };
+   let answer = RestResponse {
+      status_code: 200,
+      body_json:   json!({
+          "id": message.to_string(),
+          "attachments": [file("one.txt"), file("two.txt")]
+      })
+      .to_string(),
+   };
+   let before_refresh = host.inner.refresh_requests;
+   plugin.on_rest_response(&mut CxV2::new(&mut host), 1, Ok(&answer));
+   assert_eq!(host.fetches.len(), 1);
+   assert!(host.inner.refresh_requests > before_refresh);
+
+   // Clicking the same stale button payload again uses the local cache with no
+   // second GetMessage REST call.
+   plugin.handle_ui_action(&mut CxV2::new(&mut host), &click);
+   assert_eq!(host.asked.len(), 1);
+   assert_eq!(host.fetches.len(), 2);
+   assert!(host.fetches[1].1.ends_with("/two.txt"));
 }

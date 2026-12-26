@@ -144,6 +144,25 @@ pub(super) fn ensure_contained_plugins_and_dest(
 ) -> Result<(PathBuf, PathBuf, bool)> {
    ensure_real_dir(&paths.root, "Phencord root")?;
    ensure_real_dir(&paths.plugins_dir, "plugins directory")?;
+   contained_plugins_and_dest(paths)
+}
+
+/// The folder with the built-in plugins, when no link leads to it.
+pub(super) fn real_builtin_dir(paths: &PhencordPaths) -> Option<PathBuf> {
+   let is_real = |dir: &Path| {
+      matches!(
+         check_dest_is_absent_or_real_dir(&strip_trailing_separators(dir)),
+         Ok(true)
+      )
+   };
+   if !is_real(&paths.root) || !is_real(&paths.plugins_dir) {
+      return None;
+   }
+   let (_, dest_dir, is_there) = contained_plugins_and_dest(paths).ok()?;
+   is_there.then_some(dest_dir)
+}
+
+fn contained_plugins_and_dest(paths: &PhencordPaths) -> Result<(PathBuf, PathBuf, bool)> {
    let canon_plugins = paths
       .resolve_contained("plugins")
       .context("plugins directory escaped Phencord root")?;
@@ -217,7 +236,8 @@ pub(super) fn write_exclusive_0600(path: &Path, bytes: &[u8]) -> Result<()> {
    Ok(())
 }
 
-fn rename_with_retry(from: &Path, to: &Path) -> Result<()> {
+/// Windows lets go of the files of a closed program a little later.
+pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> Result<()> {
    let deadline = Instant::now() + SWAP_RETRY_TIMEOUT;
    loop {
       match fs::rename(from, to) {

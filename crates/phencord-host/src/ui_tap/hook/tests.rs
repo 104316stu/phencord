@@ -10,6 +10,7 @@ use super::{
    frames::{
       FrameMeta,
       enter_div,
+      keys_from_path,
       next_text_context,
    },
    inherited_scopes,
@@ -109,6 +110,30 @@ fn nested_parents_are_learned_at_their_level() {
       around, inner
    ]));
    assert_eq!((l.get(10), l.get(20)), (Some(&[inner][..]), None));
+}
+
+#[test]
+fn the_frame_around_a_picture_is_found_by_its_path() {
+   // The picture of an attachment is laid out in a pass of its own.
+   let around = [
+      ("media-image-{}-{}-box", Some(7)),
+      ("", Some(0)),
+      ("el", Some(30)),
+      ("el", Some(40)),
+      ("el", Some(50)),
+   ];
+   assert_eq!(keys_from_path(around.into_iter()), [
+      Some(id_key("media-image-{}-{}-box", Some(7))),
+      Some(id_key("", Some(0))),
+      Some(element_key(Some(("el", Some(30))), Some((1, 2)))),
+      Some(element_key(Some(("el", Some(40))), None)),
+   ]);
+   assert_eq!(keys_from_path([("row", None)].into_iter()), [
+      Some(id_key("row", None)),
+      None,
+      None,
+      None
+   ]);
 }
 
 #[test]

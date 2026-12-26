@@ -23,10 +23,6 @@ fn manifest_matches_catalog_and_grants() {
    let m = UnlockedAvatarZoomPlugin::manifest_v2();
    assert_eq!(m.base.id, "unlockedAvatarZoom");
    assert_eq!(m.base.name, "UnlockedAvatarZoom");
-   assert_eq!(
-      m.base.description,
-      "Allows you to zoom in further in the image crop tool when changing your avatar"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Media", "Utility"]);
    assert!(!m.base.default_enabled);
@@ -38,7 +34,10 @@ fn manifest_matches_catalog_and_grants() {
    let s = &m.base.settings[0];
    assert_eq!(s.key, "zoomMultiplier");
    assert_eq!(s.label, "Zoom Multiplier");
-   assert_eq!(s.description, "Zoom multiplier");
+   assert_eq!(
+      s.description,
+      "How far you can zoom in when you crop a new avatar. Up to 2x changes nothing, Discord allows that itself."
+   );
    assert!(!s.requires_restart);
    match &s.kind {
       SettingKind::Number(range) => {

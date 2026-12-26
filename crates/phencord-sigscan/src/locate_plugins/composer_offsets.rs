@@ -444,7 +444,7 @@ fn is_callee_saved_reg(img: &BinaryImage<'_>, reg: u8) -> bool {
 
 /// Checks whether `va` is an ARM64 register-offset `LDRB wD, [xN, xM]` using
 /// index `rm_want` on a non-stack base register `xN`.
-fn is_arm64_ldrb_reg(img: &BinaryImage<'_>, va: u64, rm_want: u8) -> bool {
+pub(super) fn is_arm64_ldrb_reg(img: &BinaryImage<'_>, va: u64, rm_want: u8) -> bool {
    let Some(bytes) = img.text.slice_at(va, 4) else {
       return false;
    };

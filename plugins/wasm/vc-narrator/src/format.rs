@@ -14,7 +14,7 @@ pub struct VcNarratorSettings {
    #[setting(
       key = "voice",
       label = "Voice",
-      description = "",
+      description = "ID of a Mac voice like com.apple.voice.compact.en-US.Samantha, empty for the standard one. Windows ignores this.",
       default = "",
       placeholder = "System default voice"
    )]
@@ -22,7 +22,7 @@ pub struct VcNarratorSettings {
    #[setting(
       key = "volume",
       label = "Volume",
-      description = "Narrator Volume",
+      description = "How loud the voice is, from 0 for silent to 1 for the loudest",
       default = 1.0,
       min = 0.0,
       max = 1.0,
@@ -33,7 +33,7 @@ pub struct VcNarratorSettings {
    #[setting(
       key = "rate",
       label = "Rate",
-      description = "Narrator Speed",
+      description = "How fast the voice speaks, 1 is its normal speed",
       default = 1.0,
       min = 0.1,
       max = 2.0,
@@ -44,21 +44,21 @@ pub struct VcNarratorSettings {
    #[setting(
       key = "sayOwnName",
       label = "Say Own Name",
-      description = "Say own name",
+      description = "Say your own name when you join, leave or mute yourself",
       default = false
    )]
    pub say_own_name:     bool,
    #[setting(
       key = "latinOnly",
       label = "Latin Only",
-      description = "Strip non latin characters from names before saying them",
+      description = "Leave letters that are not Latin out of the names of people and channels",
       default = false
    )]
    pub latin_only:       bool,
    #[setting(
       key = "joinMessage",
       label = "Join Message",
-      description = "Join Message",
+      description = "What the voice says when somebody joins your channel. Their username goes where {{USER}} stands.",
       default = "{{USER}} joined",
       placeholder = "{{USER}} joined"
    )]
@@ -66,7 +66,7 @@ pub struct VcNarratorSettings {
    #[setting(
       key = "leaveMessage",
       label = "Leave Message",
-      description = "Leave Message",
+      description = "What the voice says when somebody leaves your channel. Their username goes where {{USER}} stands.",
       default = "{{USER}} left",
       placeholder = "{{USER}} left"
    )]
@@ -74,7 +74,7 @@ pub struct VcNarratorSettings {
    #[setting(
       key = "moveMessage",
       label = "Move Message",
-      description = "Move Message",
+      description = "What the voice says when you go to another channel. Its name goes where {{CHANNEL}} stands.",
       default = "{{USER}} moved to {{CHANNEL}}",
       placeholder = "{{USER}} moved to {{CHANNEL}}"
    )]
@@ -82,7 +82,7 @@ pub struct VcNarratorSettings {
    #[setting(
       key = "muteMessage",
       label = "Mute Message",
-      description = "Mute Message (only self for now)",
+      description = "What the voice says when you mute yourself",
       default = "{{USER}} muted",
       placeholder = "{{USER}} muted"
    )]
@@ -90,7 +90,7 @@ pub struct VcNarratorSettings {
    #[setting(
       key = "unmuteMessage",
       label = "Unmute Message",
-      description = "Unmute Message (only self for now)",
+      description = "What the voice says when you unmute yourself",
       default = "{{USER}} unmuted",
       placeholder = "{{USER}} unmuted"
    )]
@@ -98,7 +98,7 @@ pub struct VcNarratorSettings {
    #[setting(
       key = "deafenMessage",
       label = "Deafen Message",
-      description = "Deafen Message (only self for now)",
+      description = "What the voice says when you deafen yourself",
       default = "{{USER}} deafened",
       placeholder = "{{USER}} deafened"
    )]
@@ -106,7 +106,7 @@ pub struct VcNarratorSettings {
    #[setting(
       key = "undeafenMessage",
       label = "Undeafen Message",
-      description = "Undeafen Message (only self for now)",
+      description = "What the voice says when you undeafen yourself",
       default = "{{USER}} undeafened",
       placeholder = "{{USER}} undeafened"
    )]

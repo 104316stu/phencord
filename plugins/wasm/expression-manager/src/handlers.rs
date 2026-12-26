@@ -56,8 +56,45 @@ impl ExpressionManager {
             let id = target.message_id.as_deref().and_then(validate_snowflake)?;
             self.cache.get(id).map(CachedExpression::canonical_url)
          },
+         MenuKind::Message => {
+            match self.message_expressions(target) {
+               [only] => Some(only.canonical_url()),
+               _ => None,
+            }
+         },
          _ => None,
       }
+   }
+
+   /// The emoji and stickers inside the message whose menu is open.
+   fn message_expressions(&self, target: &MenuTarget) -> &[CachedExpression] {
+      if target.kind != MenuKind::Message {
+         return &[];
+      }
+      target
+         .message_id
+         .as_deref()
+         .map_or(&[], |id| self.messages.get(id))
+   }
+
+   /// A message with several emoji offers to clone each of them.
+   fn clone_items(&self, target: &MenuTarget) -> Vec<DynamicMenuItem> {
+      if !self.edit_and_delete {
+         return Vec::new();
+      }
+      self
+         .message_expressions(target)
+         .iter()
+         .filter(|e| e.kind == ExpressionKind::Emoji)
+         .map(|e| {
+            let name = e.name.as_deref().unwrap_or("emoji");
+            Self::menu_item(
+               &format!("{ITEM_CLONE_EMOJI}:{}", e.id),
+               &format!("Clone :{name}: to Server"),
+               false,
+            )
+         })
+         .collect()
    }
 
    pub(crate) fn allow_copy_open(&self, kind: ExpressionKind) -> bool {
@@ -154,7 +191,16 @@ impl ExpressionManager {
       expr: &ExpressionUrl,
    ) {
       self.clear_pending_clone(cx);
-      let cached_name = self.cache.get(&expr.id).and_then(|e| e.name.as_deref());
+      let cached_name = self
+         .cache
+         .get(&expr.id)
+         .or_else(|| {
+            self
+               .message_expressions(target)
+               .iter()
+               .find(|e| e.id == expr.id)
+         })
+         .and_then(|e| e.name.as_deref());
       let name = if self.clone_emoji_name.trim().is_empty() {
          derive_clone_emoji_name(cached_name, &expr.id)
       } else if let Some(valid) = validate_emoji_name(&self.clone_emoji_name) {
@@ -259,7 +305,7 @@ impl ExpressionManager {
          return Vec::new();
       }
       let Some(expr) = self.resolve_target(target) else {
-         return Vec::new();
+         return self.clone_items(target);
       };
       let mut items = Vec::with_capacity(7);
       if self.allow_copy_open(expr.kind) {
@@ -326,6 +372,17 @@ impl ExpressionManager {
          return;
       }
       let Some(expr) = self.resolve_target(target) else {
+         let id = item_id
+            .strip_prefix(ITEM_CLONE_EMOJI)
+            .and_then(|rest| rest.strip_prefix(':'));
+         let expr = self
+            .message_expressions(target)
+            .iter()
+            .find(|e| Some(e.id.as_str()) == id && e.kind == ExpressionKind::Emoji)
+            .map(CachedExpression::canonical_url);
+         if let Some(expr) = expr.filter(|_| self.edit_and_delete) {
+            self.handle_clone_emoji(cx, target, &expr);
+         }
          return;
       };
       match item_id {

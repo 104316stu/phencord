@@ -26,7 +26,7 @@ unsafe extern "C" fn dummy_hovered(_: *const c_void, _: *mut c_void) -> u8 {
    1
 }
 
-fn test_syms() -> TapSyms {
+pub(super) fn test_syms() -> TapSyms {
    TapSyms {
       div_layout:          0,
       text_model:          None,

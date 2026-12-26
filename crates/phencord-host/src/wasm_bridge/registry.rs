@@ -56,6 +56,8 @@ static DISCORD_REST_WRITE_IDS: LazyLock<RwLock<HashSet<String>>> =
    LazyLock::new(|| RwLock::new(HashSet::new()));
 static MESSAGE_ACTIONS_GRANT_IDS: LazyLock<RwLock<HashSet<String>>> =
    LazyLock::new(|| RwLock::new(HashSet::new()));
+static DISCORD_REST_READ_IDS: LazyLock<RwLock<HashSet<String>>> =
+   LazyLock::new(|| RwLock::new(HashSet::new()));
 
 pub(super) fn set_shadowed_snapshot(next: HashSet<String>) -> bool {
    let mut guard = SHADOWED_IDS.write().unwrap_or_else(PoisonError::into_inner);
@@ -73,6 +75,7 @@ pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
    let mut ui_mouse_ids = HashSet::new();
    let mut rest_write_ids = HashSet::new();
    let mut message_actions_ids = HashSet::new();
+   let mut rest_read_ids = HashSet::new();
    let mut gw_events = BTreeSet::new();
    let mut starting = GrantSet::EMPTY;
    let mut starting_rest_readers = BTreeSet::new();
@@ -110,6 +113,9 @@ pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
                if m2.needs_v2.contains(&GrantV2::MessageActions) {
                   message_actions_ids.insert(m.id.clone());
                }
+               if m2.needs_v2.contains(&GrantV2::DiscordRestRead) {
+                  rest_read_ids.insert(m.id.clone());
+               }
                if m.needs.contains(&Grant::Gateway) {
                   gw_events.extend(m2.gateway_events.iter().cloned());
                }
@@ -128,6 +134,7 @@ pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
       || grants.contains_v2(GrantV2::Navigation);
    crate::actions::set_active_channel_tracking(track_channel);
    publish_message_actions_grant_ids(message_actions_ids);
+   publish_discord_rest_read_ids(rest_read_ids);
    publish_active_snapshot(active_set, ui_mouse_ids, rest_write_ids, grants);
    STARTING_GRANTS.store(starting.bits_u64(), Ordering::SeqCst);
    if !awaits_plugin_with(GrantV2::PresenceControl) {
@@ -361,6 +368,21 @@ pub(super) fn plugin_has_message_actions_grant(id: &str) -> bool {
       .unwrap_or(false)
 }
 
+pub(super) fn publish_discord_rest_read_ids(ids: HashSet<String>) {
+   *DISCORD_REST_READ_IDS
+      .write()
+      .unwrap_or_else(PoisonError::into_inner) = ids;
+}
+
+/// Whether `id` is an active (or restarting) WASM plugin holding
+/// `GrantV2::DiscordRestRead`.
+pub(super) fn plugin_has_discord_rest_read_grant(id: &str) -> bool {
+   DISCORD_REST_READ_IDS
+      .read()
+      .map(|s| s.contains(id))
+      .unwrap_or(false)
+}
+
 #[cfg(test)]
 pub(super) fn set_discord_rest_write_for_tests(id: &str, granted: bool) {
    let bit = GrantSet::bit_v2(GrantV2::DiscordRestWrite);
@@ -408,6 +430,10 @@ pub(super) fn reset_snapshots_for_tests() {
       .unwrap_or_else(PoisonError::into_inner)
       .clear();
    MESSAGE_ACTIONS_GRANT_IDS
+      .write()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clear();
+   DISCORD_REST_READ_IDS
       .write()
       .unwrap_or_else(PoisonError::into_inner)
       .clear();

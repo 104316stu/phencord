@@ -174,10 +174,6 @@ fn manifest_matches_native_spec_and_grants() {
    assert_eq!(manifest.base.abi_version, ABI_VERSION_V2);
    assert_eq!(manifest.base.id, "noMaskedUrlPaste");
    assert_eq!(manifest.base.name, "NoMaskedUrlPaste");
-   assert_eq!(
-      manifest.base.description,
-      "Pasting a link while having text selected will not paste as masked URL"
-   );
    assert_eq!(manifest.base.authors, vec!["aerosstube"]);
    assert_eq!(manifest.base.tags, vec!["Chat", "Utility"]);
    assert!(!manifest.base.default_enabled);

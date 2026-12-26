@@ -160,14 +160,23 @@ fn resolve_linux_wrapper_target(path: &Path) -> Option<PathBuf> {
    None
 }
 
+/// Follows a link, `/usr/bin/discord-development` for example. The files of
+/// Discord are not beside the link, and Phencord must not take its place.
+fn behind_link(path: &Path) -> PathBuf {
+   if path.is_symlink() {
+      if let Ok(real) = fs::canonicalize(path) {
+         return real;
+      }
+   }
+   path.to_path_buf()
+}
+
 /// Resolves the main executable file inside a Discord Phoenix bundle or
 /// directory.
 pub fn resolve_executable(app_path: &Path) -> Result<PathBuf> {
    if app_path.is_file() {
-      if let Some(real_exe) = resolve_linux_wrapper_target(app_path) {
-         return Ok(real_exe);
-      }
-      return Ok(app_path.to_path_buf());
+      let exe = behind_link(app_path);
+      return Ok(resolve_linux_wrapper_target(&exe).unwrap_or(exe));
    }
    for c in [
       app_path.join("Contents/MacOS/Discord Development"),
@@ -179,16 +188,29 @@ pub fn resolve_executable(app_path: &Path) -> Result<PathBuf> {
       app_path.join("DiscordDevelopment"),
    ] {
       if c.is_file() {
-         if let Some(real_exe) = resolve_linux_wrapper_target(&c) {
-            return Ok(real_exe);
-         }
-         return Ok(c);
+         let exe = behind_link(&c);
+         return Ok(resolve_linux_wrapper_target(&exe).unwrap_or(exe));
       }
    }
    bail!(
       "Discord Phoenix executable not found inside {}",
       app_path.display()
    )
+}
+
+/// The usual Discord is made with Electron and keeps its pages in `app.asar`,
+/// no Phoenix has such a file. Phencord finds nothing in it to work with.
+pub fn refuse_usual_discord(app_path: &Path) -> Result<()> {
+   let resources = if cfg!(target_os = "macos") {
+      "../Resources"
+   } else {
+      "resources"
+   };
+   let exe = resolve_executable(app_path)?;
+   if exe.with_file_name(resources).join("app.asar").exists() {
+      bail!("This is the usual Discord. Phencord works only in Discord Phoenix.");
+   }
+   Ok(())
 }
 
 /// Returns true if the given Discord Phoenix installation is currently patched
@@ -214,9 +236,42 @@ pub fn is_patched(app_path: &Path) -> bool {
    }
 }
 
+/// macOS refuses a program or a library that does not match its signature,
+/// which is what stays when somebody denies `codesign` the key. Phencord
+/// changes the program and the library for voice, and the program needs the
+/// library of Phencord. The rest of the app does not count: the updater inside
+/// Discord replaces and signs the library of Phencord without signing the app
+/// anew.
+#[cfg(target_os = "macos")]
+pub fn is_startable(app_path: &Path) -> bool {
+   let Ok(exe) = resolve_executable(app_path) else {
+      return true;
+   };
+   let bundle = exe
+      .ancestors()
+      .find(|dir| dir.extension().is_some_and(|e| e == "app"));
+   let matches_signature = |path: &Path| {
+      std::process::Command::new("/usr/bin/codesign")
+         .args(["--verify", "--ignore-resources", "--"])
+         .arg(path)
+         .output()
+         .map_or(true, |out| out.status.success())
+   };
+   matches_signature(bundle.unwrap_or(&exe))
+      && resolve_media_core(&exe).is_none_or(|library| matches_signature(&library))
+      && (!macho::loads_phencord(&exe)
+         || matches_signature(&exe.with_file_name("libphencord.dylib")))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn is_startable(_app_path: &Path) -> bool {
+   true
+}
+
 /// Directly patches `app_path` in place so launching Discord Phoenix normally
 /// loads Phencord.
 pub fn patch_install(app_path: &Path, loader_lib: &Path) -> Result<String> {
+   refuse_usual_discord(app_path)?;
    let exe = resolve_executable(app_path)?;
    let exe_dir = exe.parent().context("executable has no parent directory")?;
 

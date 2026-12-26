@@ -29,7 +29,7 @@ pub struct OverrideForumDefaultsSettings {
    #[setting(
       key = "defaultLayout",
       label = "Default Layout",
-      description = "Which layout to use as default",
+      description = "The layout a forum opens with",
       default = "1",
       options = [("List", "1"), ("Gallery", "2")],
       requires_restart = false
@@ -38,7 +38,7 @@ pub struct OverrideForumDefaultsSettings {
    #[setting(
       key = "defaultSortOrder",
       label = "Default Sort Order",
-      description = "Which sort order to use as default",
+      description = "The order of posts a forum opens with",
       default = "0",
       options = [("Recently Active", "0"), ("Date Posted", "1")],
       requires_restart = false
@@ -87,7 +87,7 @@ pub fn policy_bits(settings: &OverrideForumDefaultsSettings) -> u32 {
 #[phencord_sdk::plugin_v2(
     id = "overrideForumDefaults",
     name = "OverrideForumDefaults",
-    description = "Allows you to override default forum layout/sort order. you can still change it on a per-channel basis",
+    description = "Opens forums as a list or gallery, sorted the way you choose",
     authors = ["aerosstube"],
     tags = ["Servers", "Organisation", "Customisation"],
     default_enabled = false,

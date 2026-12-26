@@ -107,9 +107,16 @@ impl<K: Eq + Hash + Clone, V> FifoMap<K, V> {
    }
 }
 
+#[derive(Debug)]
+struct KnownUser {
+   username:    String,
+   global_name: Option<String>,
+   avatar:      Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct RoleColorCache {
-   user_names:   FifoMap<u64, (String, Option<String>)>,
+   user_names:   FifoMap<u64, KnownUser>,
    guild_roles:  FifoMap<u64, FifoMap<u64, (i64, u32)>>,
    member_roles: FifoMap<(u64, u64), (Option<String>, Vec<u64>)>,
    name_colors:  FifoMap<u64, FifoMap<String, u32>>,
@@ -228,9 +235,29 @@ impl RoleColorCache {
          .as_deref()
          .filter(|s| !s.trim().is_empty())
          .map(|s| truncate_utf8(s, MAX_NAME_BYTES).to_owned());
-      self
-         .user_names
-         .insert(uid, (username, global_name), MAX_MEMBER_CACHE);
+      let known = KnownUser {
+         username,
+         global_name,
+         avatar: user.avatar.clone(),
+      };
+      self.user_names.insert(uid, known, MAX_MEMBER_CACHE);
+   }
+
+   /// The name Discord shows for a person on this server, or everywhere without
+   /// one, and the picture.
+   pub(crate) fn name_and_avatar(
+      &self,
+      guild: Option<u64>,
+      user: u64,
+   ) -> Option<(&str, Option<&str>)> {
+      let known = self.user_names.get(&user)?;
+      let nick = guild
+         .and_then(|guild| self.member_roles.get(&(guild, user)))
+         .and_then(|(nick, _)| nick.as_deref());
+      let name = nick
+         .or(known.global_name.as_deref())
+         .unwrap_or(&known.username);
+      Some((name, known.avatar.as_deref()))
    }
 
    pub(crate) fn ingest_member(
@@ -264,7 +291,7 @@ impl RoleColorCache {
          let same_as_user = self
             .user_names
             .get(&uid)
-            .is_some_and(|(u, gn)| u == &old || gn.as_deref() == Some(old.as_str()));
+            .is_some_and(|u| u.username == old || u.global_name.as_ref() == Some(&old));
          if !same_as_user {
             if let Some(gmap) = self.name_colors.get_mut(&gid) {
                gmap.remove(&old);
@@ -293,11 +320,9 @@ impl RoleColorCache {
       if let Some(n) = nick {
          names.push(n.to_owned());
       }
-      if let Some((username, global_name)) = self.user_names.get(&uid) {
-         if let Some(gn) = global_name {
-            names.push(gn.clone());
-         }
-         names.push(username.clone());
+      if let Some(user) = self.user_names.get(&uid) {
+         names.extend(user.global_name.clone());
+         names.push(user.username.clone());
       }
       if names.is_empty() {
          return;

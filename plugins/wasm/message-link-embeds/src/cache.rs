@@ -20,6 +20,16 @@ pub(crate) struct CachedLinkTarget {
    pub(crate) timestamp:   Option<String>,
 }
 
+/// Fields present on a message or partial `MESSAGE_UPDATE` payload.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PartialLinkTarget {
+   pub(crate) guild_id:    Option<String>,
+   pub(crate) author_id:   Option<String>,
+   pub(crate) author_name: Option<String>,
+   pub(crate) content:     Option<String>,
+   pub(crate) timestamp:   Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct LinkEmbedCache {
    map:                         HashMap<(String, String), CachedLinkTarget>,
@@ -28,24 +38,42 @@ pub(crate) struct LinkEmbedCache {
 }
 
 impl LinkEmbedCache {
-   pub(crate) fn insert(
-      &mut self,
-      channel_id: String,
-      msg_id: String,
-      mut target: CachedLinkTarget,
-   ) {
+   /// Merges present fields into an existing entry so partial updates (such as
+   /// embed unfurls without `content` or `author`) keep earlier data intact.
+   pub(crate) fn upsert(&mut self, channel_id: String, msg_id: String, part: PartialLinkTarget) {
       let key = (channel_id, msg_id);
-      // A later copy without guild_id (history page, reply target, own send
-      // answer) must not forget the guild an earlier copy told us.
-      if target.guild_id.is_none() {
-         target.guild_id = self.map.get(&key).and_then(|old| old.guild_id.clone());
+      if let Some(old) = self.map.get_mut(&key) {
+         if let Some(g) = part.guild_id {
+            old.guild_id = Some(g);
+         }
+         if let Some(a) = part.author_id {
+            old.author_id = Some(a);
+         }
+         if let Some(name) = part.author_name {
+            old.author_name = name;
+         }
+         if let Some(content) = part.content {
+            old.content = content;
+         }
+         if let Some(ts) = part.timestamp {
+            old.timestamp = Some(ts);
+         }
+         return;
       }
-      if !self.map.contains_key(&key) {
-         self.order.push_back(key.clone());
-         while self.order.len() > LINK_EMBED_CACHE_CAPACITY {
-            if let Some(oldest) = self.order.pop_front() {
-               self.map.remove(&oldest);
-            }
+      if part.author_name.is_none() && part.content.is_none() {
+         return;
+      }
+      let target = CachedLinkTarget {
+         guild_id:    part.guild_id,
+         author_id:   part.author_id,
+         author_name: part.author_name.unwrap_or_else(|| "Unknown".to_owned()),
+         content:     part.content.unwrap_or_default(),
+         timestamp:   part.timestamp,
+      };
+      self.order.push_back(key.clone());
+      while self.order.len() > LINK_EMBED_CACHE_CAPACITY {
+         if let Some(oldest) = self.order.pop_front() {
+            self.map.remove(&oldest);
          }
       }
       self.map.insert(key, target);

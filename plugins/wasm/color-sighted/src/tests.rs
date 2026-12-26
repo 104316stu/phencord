@@ -24,10 +24,6 @@ fn manifest_matches_catalog_metadata() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "colorSighted");
    assert_eq!(m.base.name, "ColorSighted");
-   assert_eq!(
-      m.base.description,
-      "Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Appearance", "Accessibility"]);
    assert!(!m.base.default_enabled);

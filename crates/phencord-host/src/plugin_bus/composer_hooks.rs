@@ -20,6 +20,7 @@ use phencord_sigscan::ComposerHookSigs;
 use super::{
    install_plugin_hooks::attach_once,
    retry::SyncOutcome,
+   sticker_picked_hook::sync_sticker_picked_hook,
 };
 use crate::plugins::{
    api::HookCaps,
@@ -54,7 +55,7 @@ fn effective_show_all_buttons() -> (bool, bool) {
    (legacy.enabled, legacy.no_reactions)
 }
 
-fn effective_super_reaction_config() -> crate::plugins::chat_input::SuperReactionConfig {
+pub(super) fn effective_super_reaction_config() -> crate::plugins::chat_input::SuperReactionConfig {
    if let Some(cfg) = crate::wasm_bridge::super_reaction_policy() {
       return crate::plugins::chat_input::SuperReactionConfig {
          enabled:                true,
@@ -150,6 +151,13 @@ pub(super) unsafe fn sync_composer_hooks(
          } {
             attached = attached.union(HookCaps::PICKER_SEND);
          }
+      }
+   }
+   if crate::wasm_v2_io::wants_sticker_picker() {
+      // SAFETY: `sticker_picked_rva` is the verified function a picked sticker
+      // goes to.
+      if unsafe { sync_sticker_picked_hook(base_live, sigs.sticker_picked_rva, outcome) } {
+         attached = attached.union(HookCaps::PICKER_SEND);
       }
    }
    if want_sticker || crate::wasm_v2_io::wants_sticker_picker() {

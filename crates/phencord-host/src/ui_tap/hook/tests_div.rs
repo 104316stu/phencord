@@ -300,6 +300,44 @@ fn build_gid_arc(names: &[&str]) -> Vec<u64> {
    inner
 }
 
+/// The picture of an attachment is laid out without the frames around it. What
+/// is around it is learned from its path all the same.
+#[test]
+fn the_parent_of_a_div_without_frames_is_learned_from_its_path() {
+   const PICTURE: UiTarget = UiTarget::Id("picture");
+   const AROUND_PICTURE: UiTarget = UiTarget::ParentOf(&PICTURE);
+
+   let _g = crate::ui_tap::refresh::tests::setup_with_theme_lock(Some(true), Some(true));
+   let plugins = vec![UiPlugin {
+      index:       1,
+      id:          "around-a-picture",
+      targets:     &[AROUND_PICTURE],
+      text_scopes: &[],
+   }];
+   *TABLE.write().unwrap_or_else(PoisonError::into_inner) =
+      Some(Arc::new(Table::new(plugins, Arc::default())));
+   GENERATION.fetch_add(1, Ordering::AcqRel);
+   STACK.with_borrow_mut(Vec::clear);
+   LOCAL.with_borrow_mut(|l| l.learned = Default::default());
+
+   let path = build_gid_arc(&["message", "frame", "picture"]);
+   let gid = [path.as_ptr() as u64, 3];
+   let gid_ptr = gid.as_ptr() as usize;
+   let mut picture = make_div(Some("picture"), None, 0);
+   let closure = [
+      picture.as_mut_ptr() as usize,
+      0,
+      (&raw const gid_ptr) as usize,
+   ];
+   // SAFETY: the test buffers live across the call.
+   assert!(unsafe { before_div_with(ptr::null_mut(), closure.as_ptr(), &SYMS) });
+   drop(PopGuard);
+
+   let learned = ["message", "frame", "picture"]
+      .map(|name| LOCAL.with_borrow(|l| l.learned.get(id_key(name, None)).is_some()));
+   assert_eq!(learned, [false, true, false]);
+}
+
 /// Regression test for wrapper-depth deduplication across an anonymous `Div` +
 /// named child `Div`, and for `UiTarget::Within` inheritance onto anonymous
 /// descendant `Div`s.

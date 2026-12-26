@@ -15,10 +15,10 @@ use super::{
       draw_card_shell,
       draw_close_button,
       draw_header_meta,
-      draw_medallion,
       draw_progress_bar,
       to_cg,
    },
+   macos_draw_medal::draw_medallion,
    macos_objc::{
       CGRect,
       NS_FONT_WEIGHT_BOLD,
@@ -31,23 +31,7 @@ use super::{
       draw_text_in_rect,
       text_attrs,
    },
-   style::{
-      BTN_PRIMARY_BG,
-      BTN_PRIMARY_BUSY,
-      BTN_PRIMARY_DONE,
-      BTN_PRIMARY_HOVER,
-      BTN_SECONDARY_BG,
-      BTN_SECONDARY_HOVER,
-      BTN_SUCCESS_HOVER,
-      TEXT_BODY,
-      TEXT_BUSY,
-      TEXT_ERROR,
-      TEXT_MUTED,
-      TEXT_PRIMARY,
-      TEXT_SECONDARY,
-      TEXT_SUCCESS,
-      TEXT_WHITE,
-   },
+   skin::Skin,
 };
 
 #[derive(Clone, Debug)]
@@ -77,12 +61,14 @@ pub(super) enum RenderMode {
    },
 }
 
-unsafe fn draw_plain_toast(bounds: CGRect, title: &str, body: &str) {
-   // SAFETY: Draws compact Discord Dark/Ash notification toast (`376 × 84`).
+unsafe fn draw_plain_toast(bounds: CGRect, skin: &Skin, title: &str, body: &str) {
+   let palette = &skin.palette;
+   // SAFETY: Draws the compact notification toast (`376 × 84`).
    unsafe {
-      draw_card_shell(bounds);
+      draw_card_shell(bounds, skin);
       draw_medallion(
          PromptRect::new(14.0, 26.0, 32.0, 32.0),
+         palette,
          PromptTone::Update,
          false,
          true,
@@ -91,12 +77,13 @@ unsafe fn draw_plain_toast(bounds: CGRect, title: &str, body: &str) {
       );
       draw_close_button(
          PromptRect::new(bounds.size.width - 34.0, 10.0, 22.0, 22.0),
+         palette,
          false,
       );
       let title_attrs = text_attrs(
          13.0,
          NS_FONT_WEIGHT_BOLD,
-         TEXT_PRIMARY,
+         palette.title,
          NS_TEXT_ALIGN_LEFT,
          NS_LINE_BREAK_TRUNCATE_TAIL,
       );
@@ -108,7 +95,7 @@ unsafe fn draw_plain_toast(bounds: CGRect, title: &str, body: &str) {
       let body_attrs = text_attrs(
          11.5,
          NS_FONT_WEIGHT_REGULAR,
-         TEXT_BODY,
+         palette.body,
          NS_TEXT_ALIGN_LEFT,
          NS_LINE_BREAK_WORD_WRAP,
       );
@@ -126,12 +113,13 @@ unsafe fn draw_plain_toast(bounds: CGRect, title: &str, body: &str) {
 /// # Safety
 /// Must be called inside AppKit's `drawRect:` (or `cacheDisplayInRect:`) with a
 /// live context.
-pub(super) unsafe fn draw_toast_card(bounds: CGRect, mode: &RenderMode) {
+pub(super) unsafe fn draw_toast_card(bounds: CGRect, skin: &Skin, mode: &RenderMode) {
+   let palette = &skin.palette;
    // SAFETY: All AppKit drawing calls run on the main thread with an active
    // graphics context.
    unsafe {
       match mode {
-         RenderMode::PlainToast { title, body } => draw_plain_toast(bounds, title, body),
+         RenderMode::PlainToast { title, body } => draw_plain_toast(bounds, skin, title, body),
          RenderMode::InteractivePrompt {
             tone,
             title,
@@ -152,9 +140,10 @@ pub(super) unsafe fn draw_toast_card(bounds: CGRect, mode: &RenderMode) {
             medallion_pulse,
          } => {
             let l = PromptLayout::STANDARD;
-            draw_card_shell(bounds);
+            draw_card_shell(bounds, skin);
             draw_medallion(
                l.medallion,
+               palette,
                *tone,
                *is_error,
                false,
@@ -165,7 +154,7 @@ pub(super) unsafe fn draw_toast_card(bounds: CGRect, mode: &RenderMode) {
             let title_attrs = text_attrs(
                13.5,
                NS_FONT_WEIGHT_BOLD,
-               TEXT_PRIMARY,
+               palette.title,
                NS_TEXT_ALIGN_LEFT,
                NS_LINE_BREAK_TRUNCATE_TAIL,
             );
@@ -175,16 +164,20 @@ pub(super) unsafe fn draw_toast_card(bounds: CGRect, mode: &RenderMode) {
                l.title_no_close
             };
             draw_text_in_rect(title, to_cg(title_rect), title_attrs);
-            draw_header_meta(l.pills_row, header_meta, *tone);
+            draw_header_meta(l.pills_row, palette, header_meta, *tone);
             if *show_close {
-               draw_close_button(l.close_btn, *hover == PromptHit::CloseButton);
+               draw_close_button(l.close_btn, palette, *hover == PromptHit::CloseButton);
             }
 
             if matches!(progress, PromptProgress::Hidden) {
                let body_attrs = text_attrs(
                   12.0,
                   NS_FONT_WEIGHT_REGULAR,
-                  if *is_error { TEXT_ERROR } else { TEXT_BODY },
+                  if *is_error {
+                     palette.error
+                  } else {
+                     palette.body
+                  },
                   NS_TEXT_ALIGN_LEFT,
                   NS_LINE_BREAK_WORD_WRAP,
                );
@@ -199,9 +192,9 @@ pub(super) unsafe fn draw_toast_card(bounds: CGRect, mode: &RenderMode) {
                   11.5,
                   NS_FONT_WEIGHT_MEDIUM,
                   if *is_complete {
-                     TEXT_SUCCESS
+                     palette.success
                   } else {
-                     TEXT_SECONDARY
+                     palette.title
                   },
                   NS_TEXT_ALIGN_LEFT,
                   NS_LINE_BREAK_TRUNCATE_TAIL,
@@ -220,7 +213,7 @@ pub(super) unsafe fn draw_toast_card(bounds: CGRect, mode: &RenderMode) {
                   let meta_attrs = text_attrs(
                      11.0,
                      NS_FONT_WEIGHT_MEDIUM,
-                     TEXT_MUTED,
+                     palette.muted,
                      NS_TEXT_ALIGN_RIGHT,
                      NS_LINE_BREAK_TRUNCATE_TAIL,
                   );
@@ -237,43 +230,42 @@ pub(super) unsafe fn draw_toast_card(bounds: CGRect, mode: &RenderMode) {
                }
                draw_progress_bar(
                   l.progress_track,
+                  palette,
                   progress,
                   *displayed_progress,
                   *shimmer_pos,
                );
             }
 
-            let (pri_bg, pri_fg) = if *is_complete {
-               (BTN_PRIMARY_DONE, TEXT_WHITE)
-            } else if *is_busy {
-               (BTN_PRIMARY_BUSY, TEXT_BUSY)
-            } else if *tone == PromptTone::Success {
-               let bg = if *hover == PromptHit::PrimaryButton {
-                  BTN_SUCCESS_HOVER
-               } else {
-                  BTN_PRIMARY_DONE
-               };
-               (bg, TEXT_WHITE)
-            } else if *hover == PromptHit::PrimaryButton {
-               (BTN_PRIMARY_HOVER, TEXT_WHITE)
+            let is_done = *is_complete || *tone == PromptTone::Success;
+            let button = if is_done {
+               &palette.done
             } else {
-               (BTN_PRIMARY_BG, TEXT_WHITE)
+               &palette.primary
+            };
+            let (fill, text) = if *is_busy {
+               (button.busy, button.faint)
+            } else if *hover == PromptHit::PrimaryButton && !*is_complete {
+               (button.hover, button.text)
+            } else {
+               (button.fill, button.text)
             };
             let pri_rect = if *single_button {
                l.full_primary_btn
             } else {
                l.primary_btn
             };
-            draw_button(pri_rect, primary_label, pri_bg, pri_fg);
+            draw_button(pri_rect, primary_label, fill, text);
 
             if !*single_button {
                if let Some(sec_label) = secondary_label.as_deref() {
-                  let sec_bg = if *hover == PromptHit::SecondaryButton {
-                     BTN_SECONDARY_HOVER
+                  let button = &palette.secondary;
+                  let fill = if *hover == PromptHit::SecondaryButton {
+                     button.hover
                   } else {
-                     BTN_SECONDARY_BG
+                     button.fill
                   };
-                  draw_button(l.secondary_btn, sec_label, sec_bg, TEXT_PRIMARY);
+                  draw_button(l.secondary_btn, sec_label, fill, button.text);
                }
             }
          },

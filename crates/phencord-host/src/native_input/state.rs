@@ -7,18 +7,18 @@ use std::sync::{
    PoisonError,
    atomic::{
       AtomicBool,
+      AtomicU64,
       Ordering,
    },
 };
 
-use super::text::{
-   collect_sanitized_capped,
-   truncate_utf8_to_max,
-};
-
-/// Maximum UTF-8 byte length accepted by any native Phencord text input
-/// (prevents OOM / huge `config.json`).
-pub const MAX_INPUT_BYTES: usize = 16_384;
+pub use super::text::MAX_INPUT_BYTES;
+#[cfg_attr(
+   not(any(target_os = "macos", target_os = "windows")),
+   allow(unused_imports)
+)]
+use super::text::collect_sanitized_capped;
+use super::text::truncate_utf8_to_max;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputField {
@@ -121,6 +121,15 @@ pub(super) fn take_test_theme_param_commits() -> Vec<(String, String, String)> {
 
 static STATE: LazyLock<Mutex<InputState>> = LazyLock::new(|| Mutex::new(InputState::default()));
 static HAS_FOCUS: AtomicBool = AtomicBool::new(false);
+static FOCUS_GEN: AtomicU64 = AtomicU64::new(1);
+
+#[cfg_attr(
+   not(any(target_os = "macos", target_os = "windows", test)),
+   allow(dead_code)
+)]
+pub(super) fn focus_gen() -> u64 {
+   FOCUS_GEN.load(Ordering::Acquire)
+}
 
 pub fn is_focused(field: InputField) -> bool {
    HAS_FOCUS.load(Ordering::Acquire)
@@ -141,6 +150,7 @@ pub fn focus(field: InputField, initial: &str) {
    super::ensure_ui_thread_hook();
    let pending = {
       let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      FOCUS_GEN.fetch_add(1, Ordering::AcqRel);
       if st.focused == Some(field)
          && field != InputField::PluginSettingText
          && field != InputField::ThemeParamText
@@ -174,6 +184,7 @@ pub fn focus_plugin_setting(plugin_id: &str, setting_key: &str, initial: &str) {
    super::ensure_ui_thread_hook();
    let pending = {
       let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      FOCUS_GEN.fetch_add(1, Ordering::AcqRel);
       let target = (plugin_id.to_owned(), setting_key.to_owned());
       if st.focused == Some(InputField::PluginSettingText)
          && st.active_plugin_setting.as_ref() == Some(&target)
@@ -196,6 +207,7 @@ pub fn focus_theme_param(theme_file: &str, param_name: &str, initial: &str) {
    super::ensure_ui_thread_hook();
    let pending = {
       let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      FOCUS_GEN.fetch_add(1, Ordering::AcqRel);
       let target = (theme_file.to_owned(), param_name.to_owned());
       if st.focused == Some(InputField::ThemeParamText)
          && st.active_theme_param.as_ref() == Some(&target)
@@ -287,33 +299,70 @@ pub fn display_plugin_setting(plugin_id: &str, setting_key: &str, saved: &str) -
    }
 }
 
-pub fn blur() {
-   let (had_focus, in_history, pending) = {
-      let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-      let in_history = st.focused == Some(InputField::HistorySearch);
-      let was_focused = st.focused.is_some() && !in_history;
-      let pending = st.take_pending_theme_param_commit();
-      if st.focused == Some(InputField::PluginSearch) {
-         st.plugin_search_query = st.buffer.clone();
-      }
-      st.focused = None;
-      st.active_plugin_setting = None;
-      st.theme_param_orig = None;
-      st.select_all = false;
-      HAS_FOCUS.store(false, Ordering::Release);
-      (was_focused, in_history, pending)
-   };
-   if in_history {
+fn clear_focus_locked(st: &mut InputState) -> (bool, bool, Option<PendingThemeParam>) {
+   let prev_field = st.focused;
+   let was_focused = prev_field.is_some();
+   let pending = st.take_pending_theme_param_commit();
+   if prev_field == Some(InputField::PluginSearch) {
+      st.plugin_search_query = st.buffer.clone();
+   }
+   st.focused = None;
+   st.active_plugin_setting = None;
+   st.theme_param_orig = None;
+   st.select_all = false;
+   HAS_FOCUS.store(false, Ordering::Release);
+   let flush_cfg = was_focused && !matches!(
+         prev_field,
+         Some(InputField::PluginSearch | InputField::HistorySearch)
+      );
+   if prev_field == Some(InputField::HistorySearch) {
+      // It is not on a page of the settings.
       super::sync_typing();
       crate::ui_tap::request_refresh();
    }
+   (was_focused, flush_cfg, pending)
+}
+
+pub fn blur() {
+   let (_, flush_cfg, pending) = {
+      let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      clear_focus_locked(&mut st)
+   };
    #[cfg(not(test))]
-   spawn_bg_apply(pending, had_focus);
+   spawn_bg_apply(pending, flush_cfg);
    #[cfg(test)]
    {
-      let _ = had_focus;
+      let _ = flush_cfg;
       flush_theme_param_commit(pending, false);
    }
+}
+
+/// Blurs the active input when no `focus*()` call occurred since
+/// `expected_gen` was captured on mouse-down. Returns `true` if focus was
+/// cleared.
+#[cfg_attr(
+   not(any(target_os = "macos", target_os = "windows", test)),
+   allow(dead_code)
+)]
+pub(super) fn blur_if_unchanged(expected_gen: u64) -> bool {
+   if expected_gen == 0 || !has_any_focus() || focus_gen() != expected_gen {
+      return false;
+   }
+   let (was_focused, flush_cfg, pending) = {
+      let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      if st.focused.is_none() || focus_gen() != expected_gen {
+         return false;
+      }
+      clear_focus_locked(&mut st)
+   };
+   #[cfg(not(test))]
+   spawn_bg_apply(pending, flush_cfg);
+   #[cfg(test)]
+   {
+      let _ = flush_cfg;
+      flush_theme_param_commit(pending, false);
+   }
+   was_focused
 }
 
 /// Ensures keyboard capture is only active while the page of the focused field

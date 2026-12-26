@@ -35,7 +35,7 @@ fn hex_off(v: Option<usize>) -> Option<String> {
    v.map(|o| format!("{o:#x}"))
 }
 
-fn print_ui_tap(ui_tap: Option<UiTapSigs>) {
+fn print_ui_tap(ui_tap: Option<&UiTapSigs>) {
    match ui_tap {
       Some(t) => {
          let listeners_ok = t.mouse_down_vec_off.is_some()
@@ -47,7 +47,7 @@ fn print_ui_tap(ui_tap: Option<UiTapSigs>) {
             && t.window_id_stack_off.is_some();
          let tag = if listeners_ok { "[OK]  " } else { "[WARN]" };
          println!(
-            "{tag} ui_tap       -> div_layout={:#x}, text_model={:?}, alloc={:#x}, dealloc={:#x}, el_id={:#x}, style={:#x}, auto_id={:?}, md={:?}, mu={:?}, click={:?}, aux={:?}, prop={:?}, hovered={:?}, id_stack={:?}",
+            "{tag} ui_tap       -> div_layout={:#x}, text_model={:?}, alloc={:#x}, dealloc={:#x}, el_id={:#x}, style={:#x}, auto_id={:?}, md={:?}, mu={:?}, click={:?}, aux={:?}, prop={:?}, hovered={:?}, id_stack={:?}, keep_boxes={:?}",
             t.div_layout_rva,
             hex_opt(t.text_model_rva),
             t.alloc_rva,
@@ -62,6 +62,7 @@ fn print_ui_tap(ui_tap: Option<UiTapSigs>) {
             hex_off(t.app_propagate_off),
             hex_opt(t.hitbox_is_hovered_rva),
             hex_off(t.window_id_stack_off),
+            hex_opt(t.keep_boxes_patch.as_ref().map(|p| p.rva)),
          );
       },
       None => println!("[FAIL] ui_tap       -> NONE"),
@@ -158,7 +159,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
    match &report.settings {
       Ok(s) => {
          println!(
-            "[OK]   settings     -> guards={:?}, page_vis={:?} (p{}), section={:?} (page_off={:?}), sidebar={:?}, overlay={:?} (vec_push={:?}, grow={:?}, defer={:?}, layer_prio={:?}, mark_modal={:?}), win_dirty={:?} (inv={:?}, ref={:?}), push={:?} (grow={:?}, entries={:?}, entry_sz={:?}), row={:?} (click_vt={:?}+{:?}), heading={:?}, exp={:?}, sep={:?}, selected={:?}@{:?}, setter={:?}, changed={:?}, select={:?}, notify={:?}, title={:?}/{:?}, icons={}",
+            "[OK]   settings     -> guards={:?}, page_vis={:?} (p{}), section={:?} (page_off={:?}), sidebar={:?}, host_drop={:?}, overlay={:?} (vec_push={:?}, grow={:?}, defer={:?}, layer_prio={:?}, mark_modal={:?}), win_dirty={:?} (inv={:?}, ref={:?}), push={:?} (grow={:?}, entries={:?}, entry_sz={:?}), row={:?} (click_vt={:?}+{:?}), heading={:?}, exp={:?}, sep={:?}, selected={:?}@{:?}, setter={:?}, changed={:?}, select={:?}, notify={:?}, title={:?}/{:?}, icons={}",
             s.visibility_guards
                .iter()
                .map(|g| format!("{:#x}", g.cmp_rva))
@@ -168,6 +169,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
             s.section_rva.map(|r| format!("{r:#x}")),
             s.page_offset.map(|o| format!("{o:#x}")),
             s.sidebar_rva.map(|r| format!("{r:#x}")),
+            s.host_state_drop_rva.map(|r| format!("{r:#x}")),
             s.overlay_render_rva.map(|r| format!("{r:#x}")),
             s.overlay_vec_push_rva.map(|r| format!("{r:#x}")),
             s.overlay_grow_one_rva.map(|r| format!("{r:#x}")),
@@ -288,7 +290,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
          } else {
             println!("       style        -> NONE");
          }
-         print_ui_tap(g.ui_tap);
+         print_ui_tap(g.ui_tap.as_ref());
       },
       Err(e) => println!("[FAIL] gpui         -> {e}"),
    }

@@ -5,6 +5,7 @@ use phencord_common::PhencordConfig;
 use super::{
    actions::Action,
    builder::Builder,
+   builder_page::ROW_GAP,
    chat_modal,
    raw_div::RawDiv,
    style::{
@@ -178,21 +179,18 @@ fn special<'a>(plugin_id: &str, key: &str, setting: impl Fn(&str) -> &'a str) ->
    is_hidden.then_some(Special::Hidden)
 }
 
-/// Appends the Vencord-style `"Settings"` heading, typed controls, divider, and
-/// `"Reset to Defaults"` button to a plugin modal body.
-pub(super) fn append_plugin_settings_section(
+/// The settings of a plugin with the button that resets them.
+pub(super) fn plugin_settings_section(
    b: &Builder,
-   mut body: RawDiv,
    cfg: &PhencordConfig,
    plugin_id: &str,
    controls: &[SettingControl<'_>],
 ) -> RawDiv {
    if controls.is_empty() {
-      body = b.push_div(body, b.section_heading("Settings"));
-      return b.push_div(body, b.muted_text("There are no settings for this plugin."));
+      return b.page_head("Settings", "There are no settings for this plugin.");
    }
 
-   body = b.push_div(body, b.section_heading("Settings"));
+   let mut body = b.v_stack(ROW_GAP);
    for s in controls {
       match special(plugin_id, s.key, |key| {
          cfg.plugin_setting_str(plugin_id, key, "")
@@ -244,43 +242,31 @@ pub(super) fn append_plugin_settings_section(
                Some(serde_json::Value::Bool(v)) => v.to_string(),
                _ => (*default).to_owned(),
             };
-            let mut sec = b.v_stack(6.0);
-            sec = b.push_div(sec, b.card_title(s.label));
-            if !desc_str.is_empty() {
-               sec = b.push_div(sec, b.muted_text(desc_str));
-            }
             let native_opts: Vec<(String, String)> = options
                .iter()
                .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
                .collect();
-            if let Some(sel) = b.native_select(
+            let select = b.native_select(
                &ctl_id,
                s.label,
                &cur_owned,
                &native_opts,
                Action::SelectPluginSetting(plugin_id.to_owned(), s.key.to_owned()),
-            ) {
-               sec = b.push_div(sec, sel);
-            }
-            body = b.push_div(body, sec);
+            );
+            body = b.push_div(body, b.setting(s.label, desc_str, select));
          },
          SettingControlKind::String {
             default,
             placeholder,
          } => {
             let cur = cfg.plugin_setting_str(plugin_id, s.key, default);
-            let mut sec = b.v_stack(6.0);
-            sec = b.push_div(sec, b.card_title(s.label));
-            if !desc_str.is_empty() {
-               sec = b.push_div(sec, b.muted_text(desc_str));
-            }
             let ph = if placeholder.is_empty() {
                s.label
             } else {
                placeholder
             };
-            sec = b.push_div(sec, b.text_input_plugin_setting(plugin_id, s.key, cur, ph));
-            body = b.push_div(body, sec);
+            let input = b.text_input_plugin_setting(plugin_id, s.key, cur, ph);
+            body = b.push_div(body, b.setting(s.label, desc_str, Some(input)));
          },
          SettingControlKind::Number {
             default,
@@ -292,13 +278,8 @@ pub(super) fn append_plugin_settings_section(
             let cur = cfg
                .plugin_setting_f64(plugin_id, s.key, *default)
                .clamp(*min, *max);
-            let mut sec = b.v_stack(6.0);
-            sec = b.push_div(sec, b.card_title(s.label));
-            if !desc_str.is_empty() {
-               sec = b.push_div(sec, b.muted_text(desc_str));
-            }
             let step_count = discrete_step_count(*min, *max, *step);
-            if *step > 0.0 && (2..=21).contains(&step_count) {
+            let control = if *step > 0.0 && (2..=21).contains(&step_count) {
                let cur_val = format_number_setting(cur);
                let opts: Vec<(String, String)> = (0..step_count)
                   .map(|i| {
@@ -312,15 +293,13 @@ pub(super) fn append_plugin_settings_section(
                      (raw, lbl)
                   })
                   .collect();
-               if let Some(sel) = b.native_select(
+               b.native_select(
                   &ctl_id,
                   s.label,
                   &cur_val,
                   &opts,
                   Action::SelectPluginSetting(plugin_id.to_owned(), s.key.to_owned()),
-               ) {
-                  sec = b.push_div(sec, sel);
-               }
+               )
             } else {
                let cur_str = if cur.fract().abs() < 1.0e-6 {
                   format!("{}", cur.round() as i64)
@@ -332,29 +311,21 @@ pub(super) fn append_plugin_settings_section(
                } else {
                   format!("{min}..{max} {unit}")
                };
-               sec = b.push_div(
-                  sec,
-                  b.text_input_plugin_setting(plugin_id, s.key, &cur_str, &ph),
-               );
-            }
-            body = b.push_div(body, sec);
+               Some(b.text_input_plugin_setting(plugin_id, s.key, &cur_str, &ph))
+            };
+            body = b.push_div(body, b.setting(s.label, desc_str, control));
          },
       }
    }
 
-   body = b.push_div(body, b.divider());
-   let mut reset_row = b.h_row(10.0, true, false);
-   reset_row = b.push_button(
-      reset_row,
-      b.button(
+   body = b.push_div(
+      body,
+      b.reset_button(
          &format!("pc-np-reset-{plugin_id}"),
-         "Reset to Defaults",
-         BtnVariant::CriticalPrimary,
-         BtnSize::Sm,
          Action::ResetPluginSettings(plugin_id.to_owned()),
       ),
    );
-   b.push_div(body, reset_row)
+   b.page_section("Settings", "", body)
 }
 
 #[cfg(test)]

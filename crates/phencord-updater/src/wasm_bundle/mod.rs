@@ -25,6 +25,8 @@ use anyhow::{
    bail,
 };
 use flate2::read::GzDecoder;
+#[cfg(feature = "phoenix-download")]
+pub(crate) use fs_ops::rename_with_retry;
 #[cfg(test)] use fs_ops::swap_dir_with_rename;
 pub use fs_ops::{
    cleanup_stale_builtin_plugin_temps,
@@ -35,6 +37,7 @@ use fs_ops::{
    create_unique_staging_dir,
    ensure_contained_plugins_and_dest,
    read_regular_capped,
+   real_builtin_dir,
    set_dir_mode_0700,
    write_exclusive_0600,
 };
@@ -372,6 +375,29 @@ fn is_installed_up_to_date(
       actual_count += 1;
    }
    actual_count == expected_entries.len()
+}
+
+/// How many of the unpacked built-in plugins are not as they were delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuiltinPluginsCheck {
+   pub all: usize,
+   pub bad: usize,
+}
+
+/// Compares every unpacked built-in plugin with the list that came with it.
+/// `None` when there is no such list, so no built-in plugin can start. A link
+/// on the way to their folder leads to something else.
+pub fn check_builtin_plugins(paths: &PhencordPaths) -> Option<BuiltinPluginsCheck> {
+   let dir = real_builtin_dir(paths)?;
+   let list = read_regular_capped(&dir.join(WASM_MANIFEST_ASSET_NAME), MAX_WASM_MANIFEST_BYTES)?;
+   let manifest = parse_and_validate_manifest(&list).ok()?;
+   let good = |plugin: &&BuiltinPluginEntry| {
+      read_regular_capped(&dir.join(&plugin.file), MAX_WASM_COMPONENT_BYTES)
+         .is_some_and(|bytes| sha256_hex(&bytes) == plugin.sha256.to_ascii_lowercase())
+   };
+   let all = manifest.plugins.len();
+   let bad = all - manifest.plugins.iter().filter(good).count();
+   Some(BuiltinPluginsCheck { all, bad })
 }
 
 /// Verifies a built-in WASM plugin bundle and returns its components by plugin

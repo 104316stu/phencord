@@ -12,7 +12,14 @@ use phencord_sdk::{
    PresenceFilterPolicy,
    SettingReader,
    UiActionEvent,
-   testing::MockHost,
+   UiElement,
+   UiLeafElement,
+   UiNodeSnapshot,
+   UiOp,
+   testing::{
+      MockHost,
+      TestHarnessV2,
+   },
 };
 use serde_json::{
    Value,
@@ -20,8 +27,10 @@ use serde_json::{
 };
 
 use crate::{
+   ACTION_TOGGLE_GAME,
    GameActivityToggle,
    PANEL_ID,
+   RED,
    STORE_KEY,
    game_activity_state_from_store,
 };
@@ -193,7 +202,8 @@ fn manifest_v2_and_store_roundtrip_match_native() {
    ]);
    assert_eq!(manifest.needs_v2, vec![
       GrantV2::PresenceControl,
-      GrantV2::SettingsPanelSnapshot
+      GrantV2::SettingsPanelSnapshot,
+      GrantV2::UiTapLayout,
    ]);
    assert!(manifest.hooks.contains(ImplementedHooks::UI_ACTION));
 
@@ -262,4 +272,56 @@ fn game_activity_toggle_hides_spotify_and_games_and_persists_state() {
    assert!(!reloaded.state().show_current_game);
    assert!(!reloaded.state().show_spotify_activity);
    assert!(host.inner.store.contains_key(STORE_KEY));
+}
+
+#[test]
+fn a_button_beside_the_microphone_hides_the_game() {
+   let user_panel = UiNodeSnapshot {
+      node_handle:        1,
+      matched_target_idx: 0,
+      id_name:            None,
+      id_number:          None,
+      automation_id:      None,
+      label:              None,
+      child_count:        3,
+      background_rgba:    None,
+      view_id:            None,
+      nearest_id:         None,
+      ancestors:          Vec::new(),
+   };
+   // Color and tooltip of the button, which has to be the first in its row.
+   let button = |h: &mut TestHarnessV2<GameActivityToggle>| {
+      let ops = h.dispatch_ui(&user_panel);
+      let [UiOp::InsertElement(insert)] = ops.as_slice() else {
+         panic!("one new button, got {ops:?}");
+      };
+      let UiElement::Row(row) = &insert.element else {
+         panic!("a row, got {:?}", insert.element);
+      };
+      let [UiLeafElement::IconButton(button)] = row.children.as_slice() else {
+         panic!("a button, got {row:?}");
+      };
+      assert_eq!(insert.index, 0);
+      assert_eq!(button.action_id, ACTION_TOGGLE_GAME);
+      (button.color.clone(), button.tooltip.clone().unwrap())
+   };
+
+   let mut h = TestHarnessV2::<GameActivityToggle>::new();
+   h.enable().unwrap();
+   assert_eq!(h.host().ui_targets.len(), 1);
+   assert_eq!(button(&mut h), (None, "Hide Game Activity".to_owned()));
+
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    ACTION_TOGGLE_GAME.to_owned(),
+      target_id:    None,
+      payload_json: None,
+   });
+   assert!(h.host().presence_filter.as_ref().unwrap().hide_all_games);
+   assert_eq!(h.host().v1.refresh_requests, 1, "the button turns red now");
+   assert_eq!(button(&mut h), (Some(RED), "Show Game Activity".to_owned()));
+
+   h.disable();
+   assert!(h.host().ui_targets.is_empty());
+   assert!(h.host().presence_filter.is_none());
+   assert!(h.dispatch_ui(&user_panel).is_empty());
 }

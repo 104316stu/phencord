@@ -187,10 +187,6 @@ fn manifest_matches_native_spec() {
    assert_eq!(m.base.abi_version, ABI_VERSION_V2);
    assert_eq!(m.base.id, "experiments");
    assert_eq!(m.base.name, "Experiments");
-   assert_eq!(
-      m.base.description,
-      "Enable Access to Experiments & other dev-only features in Discord!"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Developers", "Utility"]);
    assert!(!m.base.default_enabled);

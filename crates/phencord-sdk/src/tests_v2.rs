@@ -226,6 +226,7 @@ fn grant_v2_covers_36_unique_bits_16_through_51() {
    assert!(ALLOWED_GATEWAY_EVENTS.len() <= MAX_GATEWAY_EVENTS);
    assert!(ALLOWED_GATEWAY_EVENTS.contains(&"USER_UPDATE"));
    assert!(ALLOWED_GATEWAY_EVENTS.contains(&"GUILD_MEMBER_ADD"));
+   assert!(ALLOWED_GATEWAY_EVENTS.contains(&"PASSIVE_UPDATE_V2"));
 
    let mut bits = BTreeSet::new();
    for &grant in GrantV2::ALL {

@@ -103,21 +103,43 @@ fn locate_visibility_guards_x64(img: &BinaryImage<'_>) -> Vec<VisibilityGuardSig
    // Fast pre-filter: locate functions containing an `imm8 == 0x0f` cmp byte
    // pattern near entry, then decode from the real function start with
    // `iced-x86` to enforce instruction boundaries and exact register matching.
-   let mut candidate_funcs = BTreeSet::new();
-   for i in 0..bytes.len().saturating_sub(2) {
-      let is_cmp_0f = ((bytes[i] == 0x83 || bytes[i] == 0x80)
-         && (bytes[i + 1] & 0xF8) == 0xF8
-         && bytes[i + 2] == 0x0F)
-         || (bytes[i] == 0x3C && bytes[i + 1] == 0x0F);
-      if !is_cmp_0f {
-         continue;
-      }
-      let va = base_va + i as u64;
-      if let Some(range) = img.find_function(va) {
-         if va.saturating_sub(range.start) < 160 {
-            candidate_funcs.insert((range.start, range.end));
+   let limit = bytes.len().saturating_sub(2);
+   let parts = crate::index::split_work(limit, bytes.len(), |range| {
+      let mut local = Vec::new();
+      let search_lo = range.start + 1;
+      let search_hi = (range.end + 2).min(bytes.len());
+      if search_lo < search_hi {
+         for rel in memchr::memchr_iter(0x0F, &bytes[search_lo..search_hi]) {
+            let p = search_lo + rel;
+            if p >= range.start + 2 {
+               let i = p - 2;
+               if (bytes[i] == 0x83 || bytes[i] == 0x80) && (bytes[i + 1] & 0xF8) == 0xF8 {
+                  let va = base_va + i as u64;
+                  if let Some(r) = img.find_function(va) {
+                     if va.saturating_sub(r.start) < 160 {
+                        local.push((r.start, r.end));
+                     }
+                  }
+               }
+            }
+            if p < range.end + 1 {
+               let i = p - 1;
+               if bytes[i] == 0x3C {
+                  let va = base_va + i as u64;
+                  if let Some(r) = img.find_function(va) {
+                     if va.saturating_sub(r.start) < 160 {
+                        local.push((r.start, r.end));
+                     }
+                  }
+               }
+            }
          }
       }
+      local
+   });
+   let mut candidate_funcs = BTreeSet::new();
+   for part in parts {
+      candidate_funcs.extend(part);
    }
 
    let mut found = Vec::new();
@@ -301,30 +323,39 @@ pub fn locate_visibility_guards(img: &BinaryImage<'_>) -> Vec<VisibilityGuardSig
    match img.arch {
       Arch::Arm64 => {
          let count = bytes.len() / 4;
-         for i in 0..count.saturating_sub(5) {
-            let w0 = u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
-            // `sub wD, wN, #9`: 0x5100_2400 (bits[31:10] == 0x5100_2400 >> 10)
-            if (w0 & 0xFFFF_FC00) == 0x5100_2400 {
-               let rd = w0 & 0x1F;
-               let expected_cmp = 0x7100_3C1F | (rd << 5); // `cmp wD, #15`
-               for j in 1..=3 {
-                  let w1 =
-                     u32::from_le_bytes(bytes[(i + j) * 4..(i + j) * 4 + 4].try_into().unwrap());
-                  if w1 == expected_cmp {
-                     let va = base_va + (i as u64) * 4;
-                     if let Some(range) = img.find_function(va) {
-                        if va.saturating_sub(range.start) < 160 {
-                           let cmp_va = base_va + ((i + j) as u64) * 4;
-                           found.push(VisibilityGuardSig {
-                              cmp_rva: img.va_to_rva(cmp_va),
-                              len:     4,
-                           });
+         let limit = count.saturating_sub(5);
+         let parts = crate::index::split_work(limit, bytes.len(), |range| {
+            let mut local = Vec::new();
+            for i in range {
+               let w0 = u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+               // `sub wD, wN, #9`: 0x5100_2400 (bits[31:10] == 0x5100_2400 >>
+               // 10)
+               if (w0 & 0xFFFF_FC00) == 0x5100_2400 {
+                  let rd = w0 & 0x1F;
+                  let expected_cmp = 0x7100_3C1F | (rd << 5); // `cmp wD, #15`
+                  for j in 1..=3 {
+                     let w1 =
+                        u32::from_le_bytes(bytes[(i + j) * 4..(i + j) * 4 + 4].try_into().unwrap());
+                     if w1 == expected_cmp {
+                        let va = base_va + (i as u64) * 4;
+                        if let Some(r) = img.find_function(va) {
+                           if va.saturating_sub(r.start) < 160 {
+                              let cmp_va = base_va + ((i + j) as u64) * 4;
+                              local.push(VisibilityGuardSig {
+                                 cmp_rva: img.va_to_rva(cmp_va),
+                                 len:     4,
+                              });
+                           }
                         }
+                        break;
                      }
-                     break;
                   }
                }
             }
+            local
+         });
+         for part in parts {
+            found.extend(part);
          }
       },
       Arch::X64 => {

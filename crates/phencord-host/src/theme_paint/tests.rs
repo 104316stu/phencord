@@ -18,6 +18,7 @@ use std::{
 };
 
 use phencord_common::health;
+use phencord_hook::HookError;
 use phencord_sigscan::ThemePaintSigs;
 use phencord_themes::{
    Color,
@@ -42,10 +43,13 @@ use super::{
    ORIG_PAINT_SVG,
    POISONED,
    PaintSyms,
+   QuadHook,
    RULES,
    RestoreOpacityGuard,
    SYMS,
    Surface,
+   attach_for_backdrop_with,
+   backdrop,
    init,
    is_poisoned,
    on_ui_thread,
@@ -956,6 +960,106 @@ fn detours_apply_overrides_without_mutating_caller_inputs() {
    }
    assert_eq!(orig_color, [0.1f32, 0.2, 0.3, 0.9]);
    assert_eq!(orig_radii, [1.0f32, 2.0, 3.0, 4.0]);
+}
+
+/// The hue, saturation, lightness and alpha `paint_quad` got in the end.
+fn quad_after_detour(window: &mut [u8; 0x600], quad: &[u8; quad::PAINT_QUAD_SIZE]) -> [f32; 4] {
+   // SAFETY: `window` has the layout of `sample_syms` and `quad` is whole.
+   unsafe { paint_quad_detour(window.as_mut_ptr().cast(), quad.as_ptr()) };
+   read_f32x4_at(&SEEN_QUAD.get(), 0x0C)
+}
+
+#[test]
+fn quad_detour_lets_the_wallpaper_through_in_its_window_only() {
+   let _guard = TestGuard::acquire();
+   let _turn = backdrop::WINDOW_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   store_syms(sample_syms());
+   ORIG_PAINT_QUAD.store(fake_orig_quad as *const () as usize, Ordering::Release);
+   let mark = f32::from(phencord_themes::BACKDROP_MARKS[1].1) / 255.0;
+   let mut pane = make_quad(quad::FILL_SOLID_TAG, [0.6, 0.1, 0.2, mark]);
+   write_f32x4_at(&mut pane, 0x4C, [375.0, 34.0, 905.0, 766.0]);
+   let frame = ["workspace", "app-body", "pane"];
+   let mut main = build_test_window(&frame, 1.0, 16.0, 16.0);
+   let mut other = build_test_window(&frame, 1.0, 16.0, 16.0);
+   let mut menu = build_test_window(&["workspace", "menu"], 1.0, 16.0, 16.0);
+   let marked = [0.6, 0.1, 0.2, mark];
+
+   backdrop::show_in(0);
+   backdrop::set_opacity(0.72);
+   assert_eq!(quad_after_detour(&mut main, &pane), marked);
+   backdrop::show_in(main.as_ptr() as usize);
+   let [h, s, l, alpha] = quad_after_detour(&mut main, &pane);
+   assert_eq!([h, s, l], [0.6, 0.1, 0.2]);
+   assert!(alpha > 0.2 && alpha < 0.4, "{alpha}");
+   assert_eq!(quad_after_detour(&mut other, &pane), marked);
+   assert_eq!(read_f32_at(&pane, 0x18), mark, "Discord's own copy");
+   backdrop::set_opacity(1.0);
+   assert_eq!(quad_after_detour(&mut main, &pane)[3], 1.0);
+
+   // What a theme paints over a background stays as the theme wants it.
+   backdrop::set_opacity(0.72);
+   store_rules(Some(compile_rules("#pane::box { background: #00ff00; }")));
+   ACTIVE_QUAD.store(true, Ordering::Release);
+   assert_eq!(
+      quad_after_detour(&mut main, &pane),
+      Color::rgba(0x00, 0xFF, 0x00, 0xFF).to_hsla_f32()
+   );
+   ACTIVE_QUAD.store(false, Ordering::Release);
+
+   backdrop::show_in(menu.as_ptr() as usize);
+   assert_eq!(quad_after_detour(&mut menu, &pane)[3], 1.0);
+   // Without the path nothing tells the main screen from a menu.
+   let window_mark = f32::from(phencord_themes::BACKDROP_MARKS[0].1) / 255.0;
+   let mut behind = make_quad(quad::FILL_SOLID_TAG, [0.6, 0.1, 0.2, window_mark]);
+   write_f32x4_at(&mut behind, 0x4C, [0.0, 0.0, 1280.0, 800.0]);
+   backdrop::show_in(main.as_ptr() as usize);
+   assert_eq!(quad_after_detour(&mut main, &behind)[3], 0.0);
+   *SYMS.write().unwrap() = None;
+   assert_eq!(quad_after_detour(&mut main, &behind)[3], 1.0);
+   backdrop::show_in(0);
+}
+
+#[test]
+fn the_wallpaper_attaches_the_quad_hook_once_and_without_rules() {
+   let _guard = TestGuard::acquire();
+   let never = |_: usize, _: usize, _: &AtomicUsize| panic!("attached");
+   assert_eq!(
+      attach_for_backdrop_with(never),
+      QuadHook::Missing,
+      "no address in this build"
+   );
+
+   store_syms(sample_syms());
+   let busy = |addr: usize, _: usize, _: &AtomicUsize| Err(HookError::Busy { addr });
+   for _ in 0..2 {
+      assert_eq!(attach_for_backdrop_with(busy), QuadHook::Busy);
+      assert!(!is_poisoned(), "a busy function is not a broken one");
+   }
+
+   let attached = attach_for_backdrop_with(|addr, detour, slot| {
+      assert_eq!(Some(addr), sample_syms().paint_quad);
+      assert_eq!(detour, paint_quad_detour as *const () as usize);
+      slot.store(0x1234, Ordering::Release);
+      Ok(())
+   });
+   assert_eq!(attached, QuadHook::Attached);
+   assert!(
+      !ACTIVE_QUAD.load(Ordering::Acquire),
+      "no element rules came with it"
+   );
+   assert_eq!(attach_for_backdrop_with(never), QuadHook::Attached);
+
+   ORIG_PAINT_QUAD.store(0, Ordering::Release);
+   let denied = |addr: usize, _: usize, _: &AtomicUsize| Err(HookError::InvalidTarget { addr });
+   assert_eq!(attach_for_backdrop_with(denied), QuadHook::Missing);
+   assert!(is_poisoned());
+   assert_eq!(
+      attach_for_backdrop_with(never),
+      QuadHook::Missing,
+      "not tried again"
+   );
 }
 
 #[test]

@@ -36,7 +36,7 @@ const STORE_KEY_ACTIVITY: &str = "activity";
 #[phencord_sdk::plugin_v2(
     id = "customRPC",
     name = "CustomRPC",
-    description = "Add a fully customisable Rich Presence (Game status) to your Discord profile",
+    description = "Shows an activity you write yourself, with your own text, pictures and two buttons",
     authors = ["aerosstube"],
     tags = ["Activity", "Customisation"],
     default_enabled = false,

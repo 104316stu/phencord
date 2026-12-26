@@ -27,9 +27,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check source file size limits (500 code / 2000 test lines)
         run: ./scripts/check-file-lines.sh
-      - name: Install WebKitGTK dev libraries
+      - name: Install dev libraries
         if: runner.environment == 'github-hosted'
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
@@ -163,7 +163,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: ci-linux
       - name: Run workspace tests (excluding wasm_e2e)
         run: cargo test --workspace --lib --bins --test no_alloc_while_parked --test thread_parking --test apply_update_e2e --test macros_integration
@@ -201,7 +201,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: ci-macos
       - name: Run workspace tests (excluding wasm_e2e)
         run: cargo test --workspace --lib --bins --test no_alloc_while_parked --test thread_parking --test apply_update_e2e --test macros_integration
@@ -236,7 +236,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: ci-macos-x64
       - name: Cross-check Intel macOS x86_64
         run: cargo check --target x86_64-apple-darwin --workspace
@@ -254,7 +254,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: ci-windows
       - name: Run workspace tests (excluding wasm_e2e)
         shell: pwsh
@@ -550,7 +550,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted' && hashFiles('wit/phencord-plugin.wit') != ''
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: ci-wasm-components
       - name: Clippy phencord-sdk for wasm32-unknown-unknown
         if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-sdk/Cargo.toml') != ''
@@ -653,7 +653,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted' && hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: ci-wasm-e2e-${{ matrix.os }}
       - name: Run phencord-wasm-host end-to-end tests
         if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''

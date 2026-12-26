@@ -209,20 +209,31 @@ pub(super) fn derive_chat_pane_text_slots(
    let mut valid_vts = BTreeSet::new();
    for sec in &img.data {
       let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let bytes = &sec.bytes;
-      let mut off = align_pad;
-      while off + 24 <= bytes.len() {
-         let sz = u64::from_le_bytes(bytes[off + 8..off + 16].try_into().unwrap_or([0; 8]));
-         if (0x18..=0x40).contains(&sz) && sz.is_multiple_of(8) {
-            let align = u64::from_le_bytes(bytes[off + 16..off + 24].try_into().unwrap_or([0; 8]));
-            if align == 8 {
-               let vt_va = sec.va + off as u64;
-               if is_chat_pane_vtable(img, vt_va, ch_slot, iw_slot, ins_slot, entity_map_read_va) {
-                  valid_vts.insert(vt_va);
+      let bytes = sec.bytes;
+      if bytes.len() < align_pad + 24 {
+         continue;
+      }
+      let slot_count = (bytes.len() - align_pad - 16) / 8;
+      let parts = crate::index::split_work(slot_count, bytes.len(), |range| {
+         let mut local = Vec::new();
+         for idx in range {
+            let off = align_pad + idx * 8;
+            let sz = u64::from_le_bytes(bytes[off + 8..off + 16].try_into().unwrap());
+            if (0x18..=0x40).contains(&sz) && sz.is_multiple_of(8) {
+               let align = u64::from_le_bytes(bytes[off + 16..off + 24].try_into().unwrap());
+               if align == 8 {
+                  let vt_va = sec.va + off as u64;
+                  if is_chat_pane_vtable(img, vt_va, ch_slot, iw_slot, ins_slot, entity_map_read_va)
+                  {
+                     local.push(vt_va);
+                  }
                }
             }
          }
-         off += 8;
+         local
+      });
+      for part in parts {
+         valid_vts.extend(part);
       }
    }
    let mut complete_pairs = BTreeSet::new();

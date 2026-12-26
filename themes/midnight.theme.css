@@ -1,0 +1,27 @@
+/**
+ * @name Midnight
+ * @author refact0r
+ * @description Quiet blue gray with one cold accent
+ * @version 1.0.0
+ */
+/* Colors from github.com/refact0r/midnight-discord, MIT License, Copyright (c) 2025 refact0r */
+:root {
+  --background-tertiary: #111317;
+  --background-secondary: #16181d;
+  --background-primary: #1e2229;
+  --background-floating: #1c1f26;
+  --background-modifier-hover: rgba(122, 144, 182, 0.12);
+  --background-modifier-selected: rgba(122, 144, 182, 0.2);
+  --ui-border-color: rgba(122, 144, 182, 0.13);
+
+  --text-1: #edf0f8;
+  --text-2: #c1c8d7;
+  --text-3: #8b98b1;
+  --text-4: #576175;
+  --interactive-normal: #a9b3c6;
+  --interactive-hover: #edf0f8;
+
+  --accent: #46aec5;
+  --text-link: #58bed5;
+  --text-brand: #46aec5;
+}

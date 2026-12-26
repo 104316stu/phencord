@@ -448,6 +448,7 @@ mod tests {
 
    #[test]
    fn attach_sret_relocates_outlined_prologue_bl_cleanly() {
+      let _serial = crate::memory::test_lock();
       // Target mimics LLVM's outlined prologue (`mov x4, x30; bl helper; mov
       // x30, x4; stp x29, x30`).
       let insns: &[u32] = &[
@@ -488,17 +489,18 @@ mod tests {
 
       ORIG_OUTLINED_SRET.store(0, Ordering::Release);
       {
-         let _hook = unsafe {
+         let mut hook = crate::tests::retry_busy(|| unsafe {
             InlineHook::attach_sret_into(
                target,
                detour_outlined_sret as *const () as usize,
                &ORIG_OUTLINED_SRET,
             )
-            .expect("attach_sret_into on outlined prologue")
-         };
+         })
+         .expect("attach_sret_into on outlined prologue");
          let mut hooked_out = [0u64; 4];
          unsafe { call_fn(&mut hooked_out, 3, 5) };
          assert_eq!(hooked_out, [38, 13, 25, 0x43]);
+         crate::tests::retry_busy(|| unsafe { hook.detach() }).expect("detach");
       }
       let mut restored = [0u64; 4];
       unsafe { call_fn(&mut restored, 3, 5) };

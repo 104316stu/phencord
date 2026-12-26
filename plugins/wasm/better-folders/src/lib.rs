@@ -20,15 +20,21 @@ use phencord_sdk::{
 pub const POLICY_BETTER_FOLDERS_CLOSE_OTHERS: u32 = 1 << 10;
 
 /// Declarative settings backed by live Discord Phoenix folder hooks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Settings)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
 pub struct BetterFoldersSettings {
    #[setting(
       key = "closeOthers",
       label = "Close Others",
-      description = "Close other folders when opening a folder",
-      default = false
+      description = "Keep only one server folder open at a time",
+      default = true
    )]
    pub close_others: bool,
+}
+
+impl Default for BetterFoldersSettings {
+   fn default() -> Self {
+      Self { close_others: true }
+   }
 }
 
 /// Returns `POLICY_BETTER_FOLDERS_CLOSE_OTHERS` strictly when `closeOthers ==
@@ -46,7 +52,7 @@ pub fn policy_bits(settings: &BetterFoldersSettings) -> u32 {
 #[phencord_sdk::plugin_v2(
     id = "betterFolders",
     name = "BetterFolders",
-    description = "Shows server folders on dedicated sidebar and adds folder related improvements",
+    description = "Closes the other server folders when you open one",
     authors = ["aerosstube"],
     tags = ["Organisation", "Servers", "Appearance"],
     default_enabled = false,

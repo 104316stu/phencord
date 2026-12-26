@@ -24,7 +24,10 @@ use super::{
    Func,
    Funcs,
    find_location_slots_by_file,
-   ops_vtable::locate_op_via_poll_vtable,
+   ops_vtable::{
+      locate_op_fn,
+      locate_op_via_poll_vtable,
+   },
    rest::{
       follow_stubs,
       resolved_calls,
@@ -76,6 +79,10 @@ pub struct OpsActionSigs {
    /// Byte size of the `mark_guilds_read` future state machine (`0x48`, read
    /// from `dyn Future` vtable).
    pub mark_guilds_read_fut_size:    Option<usize>,
+   /// What Discord's "Mark Folder As Read" calls since `2.0.101991`:
+   /// `(&Arc<Client>, key0, key1, ids, len, app)`. Copies the ids. `None` where
+   /// the three fields above resolved.
+   pub mark_guilds_read_fn_rva:      Option<u64>,
    /// `pick_status(17, 756, &Shared, status, &label, duration, &mut App)`.
    pub pick_status_rva:              Option<u64>,
    /// `status_label(out 0x28, status: u8, is_mobile: u8)` building Discord's
@@ -84,7 +91,7 @@ pub struct OpsActionSigs {
 }
 
 impl OpsActionSigs {
-   /// Number of non-`None` ops/files fields resolved in this scan (out of 10).
+   /// Number of non-`None` ops/files fields resolved in this scan (out of 11).
    pub fn resolved_count(&self) -> usize {
       [
          self.save_to_downloads_rva.is_some(),
@@ -95,6 +102,7 @@ impl OpsActionSigs {
          self.mark_guilds_read_spawn_rva.is_some(),
          self.mark_guilds_read_detach_rva.is_some(),
          self.mark_guilds_read_fut_size.is_some(),
+         self.mark_guilds_read_fn_rva.is_some(),
          self.pick_status_rva.is_some(),
          self.status_label_rva.is_some(),
       ]
@@ -208,10 +216,13 @@ impl OpsAnchors {
             guild_poll_va,
             // `2.0.101991` (`0x118` B) prepends an `Arc<Client>` clone at
             // `+0x00` and shifts `Vec<u64>` / `Arc<Client>` to `+0x08` /
-            // `+0x20`; stay fail-closed until `actions::ops::mark_guilds_read`
-            // writes that layout.
+            // `+0x20`; there `mark_guilds_read_fn_rva` is called instead.
             0x30..=0x100,
          );
+      let mark_guilds_read_fn_rva = mark_guilds_read_spawn_rva
+         .is_none()
+         .then(|| locate_op_fn(img, guild_poll_va, &(0x101..=0x200)))
+         .flatten();
 
       let status_label_rva = intersect_only(
          &funcs(&self.status_online_mobile),
@@ -237,6 +248,7 @@ impl OpsAnchors {
          mark_guilds_read_spawn_rva,
          mark_guilds_read_detach_rva,
          mark_guilds_read_fut_size,
+         mark_guilds_read_fn_rva,
          pick_status_rva,
          status_label_rva,
       }

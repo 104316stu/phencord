@@ -32,6 +32,10 @@ use phencord_sdk::{
       ImplementedHooks,
       PluginManifestV2,
    },
+   types_v2_ui::{
+      MenuKind,
+      MenuTarget,
+   },
 };
 use phencord_wasm_host::{
    MANIFEST_SECTION_NAME,
@@ -72,6 +76,7 @@ use crate::{
       is_observed_gateway_event,
       observe_for_tests,
       presence_publish_requests,
+      read_message_for_tests,
       telemetry,
    },
    plugins::api::HookCaps,
@@ -602,21 +607,40 @@ fn answers_reach_the_plugin_that_asked_by_themselves() {
          MockStore,
          StoreActionsTestGuard,
       },
-      plugins::api::{
-         actions::StoreGuild,
-         set_current_user_id,
+      plugins::{
+         api::{
+            actions::{
+               StoreGuild,
+               StoreUser,
+            },
+            set_current_user_id,
+         },
+         permissions_rpc_dev::{
+            select_server_info_guild,
+            server_info_picker_snapshot,
+         },
       },
    };
    const GUILD: u64 = 110_000_000_000_000_001;
+   const OTHER: u64 = 110_000_000_000_000_002;
+   const OWNER: u64 = 110_000_000_000_000_003;
 
    let wasm = build_plugin("plugins/wasm/server-info", "phencord-plugin-server-info");
    let _g = Guard::acquire();
    let actions = StoreActionsTestGuard::new();
    actions.set_full_addrs();
    let mut store = MockStore::default();
-   store.guilds.insert(GUILD, StoreGuild {
-      id: GUILD,
-      name: "Server".to_owned(),
+   for (id, name) in [(GUILD, "Server"), (OTHER, "Another")] {
+      store.guilds.insert(id, StoreGuild {
+         id,
+         name: name.to_owned(),
+         owner_id: OWNER,
+         ..Default::default()
+      });
+   }
+   store.users.insert(OWNER, StoreUser {
+      id: OWNER,
+      username: "kai".to_owned(),
       ..Default::default()
    });
    actions.set_mock_store(store);
@@ -635,6 +659,20 @@ fn answers_reach_the_plugin_that_asked_by_themselves() {
    }
    let panel = panel().expect("nobody handed it the answers");
    assert!(panel.contains("\"Server\""), "{panel}");
+
+   // The card on the Phencord page shows them, and its buttons choose one.
+   select_server_info_guild(&GUILD.to_string());
+   for _ in 0..3 {
+      crate::actions::on_ui_thread();
+   }
+   let (guilds, selected, extras) = server_info_picker_snapshot();
+   let names: Vec<_> = guilds.iter().map(|g| g.name.as_str()).collect();
+   assert_eq!(names, ["Another", "Server"]);
+   assert_eq!(selected, Some(GUILD.to_string()));
+   assert_eq!(
+      extras[&GUILD.to_string()].owner_name.as_deref(),
+      Some("kai")
+   );
 }
 
 #[test]
@@ -853,4 +891,85 @@ fn servers_that_are_not_open_are_heard_while_the_plugin_restarts() {
    super::dispatch_gateway_event("GUILD_CREATE", &server);
    assert_eq!(health_of(ID), PluginHealth::NeedsRestart);
    assert!(is_observed_gateway_event("PASSIVE_UPDATE_V2"));
+}
+
+/// Discord does not read a message again while it shows its channel.
+#[test]
+fn plugin_knows_the_messages_read_before_it_was_switched_on() {
+   const ID: &str = "directFileDownload.desktop";
+   let wasm = build_plugin(
+      "plugins/wasm/direct-file-download",
+      "phencord-plugin-direct-file-download",
+   );
+   let _g = Guard::acquire();
+   let home = TempHome::new("read-before");
+   let paths = home.paths();
+   fs::write(paths.plugins_dir.join("directFileDownload.wasm"), wasm).unwrap();
+   pre_scan_for_boot(&paths);
+   let mut off = PhencordConfig::default();
+   off.fake_nitro.enabled = false;
+   super::sync_config(&off);
+   let message = r#"{
+      "id": "900000000000000001", "channel_id": "2", "content": "", "author": { "id": "3" },
+      "attachments": [{
+         "id": "4", "filename": "notes.txt", "size": 5,
+         "url": "https://cdn.discordapp.com/attachments/200000000000000002/4/notes.txt"
+      }]
+   }"#;
+   read_message_for_tests(message);
+
+   super::sync_config(&enabled(ID));
+   assert_eq!(health_of(ID), PluginHealth::Active);
+   let target = MenuTarget {
+      kind:       MenuKind::Message,
+      guild_id:   None,
+      channel_id: None,
+      message_id: Some("900000000000000001".to_owned()),
+      user_id:    None,
+      role_id:    None,
+      query_text: None,
+      url:        None,
+   };
+   let menu = live::with_plugins(Vec::new(), |plugins| {
+      plugins.dispatch_build_menu_items(ID, &target)
+   });
+   assert_eq!(menu.len(), 1);
+}
+
+/// The two buttons on the Phencord page are the ones of the plugin.
+#[test]
+fn game_activity_buttons_on_the_settings_page_hide_and_show_activities() {
+   use crate::plugins::permissions_rpc_dev::{
+      game_activity_state,
+      toggle_game_activity,
+      toggle_spotify_activity,
+   };
+   const PLAYING: u8 = 0;
+   const LISTENING: u8 = 2;
+   let hidden = |kind, name| super::should_filter_outbound_activity(kind, name, None);
+
+   let wasm = build_plugin(
+      "plugins/wasm/game-activity-toggle",
+      "phencord-plugin-game-activity-toggle",
+   );
+   let _g = Guard::acquire();
+   let home = TempHome::new("game-activity");
+   let paths = home.paths();
+   fs::write(paths.plugins_dir.join("gameActivityToggle.wasm"), wasm).unwrap();
+   pre_scan_for_boot(&paths);
+   super::sync_config(&enabled("gameActivityToggle"));
+   assert!(game_activity_state().show_current_game);
+   assert!(!hidden(PLAYING, "Factorio"));
+
+   assert!(!toggle_game_activity().show_current_game);
+   assert!(hidden(PLAYING, "Factorio"));
+   assert!(!hidden(LISTENING, "Spotify"));
+   assert!(!toggle_spotify_activity().show_spotify_activity);
+   assert!(hidden(LISTENING, "Spotify"));
+
+   assert!(toggle_game_activity().show_current_game);
+   assert!(!hidden(PLAYING, "Factorio"));
+
+   super::sync_config(&PhencordConfig::default());
+   assert!(!hidden(LISTENING, "Spotify"));
 }

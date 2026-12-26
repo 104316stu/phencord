@@ -79,9 +79,15 @@ pub fn os_idle_duration_ms() -> Option<u64> {
 /// (`status`: `0=online, 1=idle, 2=dnd, 3=invisible, 4=offline`) and posts
 /// `set_status` jobs on game start/end without calling `pick_status`
 /// synchronously inside the presence hook. `CustomIdle` does not rewrite
-/// packets: it changes Discord's own idle threshold instead.
-pub fn transform_outbound_presence_status(status: u8, has_playing_game: bool) -> u8 {
-   if let Some(next) = crate::wasm_bridge::auto_dnd_on_presence_game(has_playing_game, status) {
+/// packets: it changes Discord's own idle threshold instead. `is_inactive`
+/// tells whether that threshold is passed.
+pub fn transform_outbound_presence_status(
+   status: u8,
+   has_playing_game: bool,
+   is_inactive: bool,
+) -> u8 {
+   let next = crate::wasm_bridge::auto_dnd_on_presence_game(has_playing_game, status, is_inactive);
+   if let Some(next) = next {
       let mapped = match next {
          phencord_sdk::types_v2_system::UserStatus::Online => {
             crate::plugins::api::actions::Status::Online
@@ -112,6 +118,7 @@ struct RawPresenceUpdate {
    activities_cap: usize,
    activities_ptr: *const u8,
    activities_len: usize,
+   /// Since when nobody has touched the computer, zero while somebody does.
    since:          u64,
    afk:            u8,
    status:         u8,
@@ -267,7 +274,8 @@ unsafe fn prepare_rewritten_presence(presence: *const u8) -> Option<(RawPresence
 
       OUTGOING_ACTIVITIES.store(shown, Ordering::Release);
 
-      let next_status = transform_outbound_presence_status(raw.status, has_playing_game);
+      let next_status =
+         transform_outbound_presence_status(raw.status, has_playing_game, raw.since != 0);
       if !filtered_any && next_status == raw.status {
          return false;
       }
@@ -657,6 +665,49 @@ mod tests {
          buf.len() * std::mem::size_of::<u64>(),
          RAW_ACTIVITY_STRIDE * 2
       );
+   }
+
+   /// The status from before a game comes back although Discord has called the
+   /// account idle in between.
+   #[test]
+   fn an_idle_computer_is_not_taken_for_a_picked_status() {
+      const ID: &str = "autoDndWhilePlaying.discordDesktop";
+      let _lock = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let discord = crate::actions::tests_store::StoreActionsTestGuard::new();
+      discord.set_full_addrs();
+      crate::plugins::reset_for_tests();
+      let policy = phencord_sdk::types_v2_system::AutoDndPolicy {
+         enabled:           true,
+         exclude_invisible: true,
+         target_status:     phencord_sdk::types_v2_system::UserStatus::Online,
+      };
+      crate::wasm_bridge::set_auto_dnd_policy(ID, Some(&policy)).unwrap();
+      let (game, _arc) = fake_activity(0, "Lab Game", Some(42));
+      let says = |status: u8, has_game: bool, since: u64| {
+         let activities_len = usize::from(has_game);
+         let presence = RawPresenceUpdate {
+            activities_cap: activities_len,
+            activities_ptr: game.as_ptr().cast::<u8>(),
+            activities_len,
+            since,
+            afk: 0,
+            status,
+            _pad: [0; 6],
+         };
+         // SAFETY: `presence` and the game it points at outlive the call.
+         let _ = unsafe { prepare_rewritten_presence((&raw const presence).cast()) };
+         discord.drain();
+         discord.take_action_calls()
+      };
+      let set = |code: u8| vec![("set_status".to_owned(), format!("{code}:255"))];
+      let (online, idle, dnd) = (0, 1, 2);
+      assert_eq!(says(dnd, true, 0), set(online));
+      assert_eq!(says(online, true, 0), []);
+      assert_eq!(says(idle, true, 1_798_000_000_000), []);
+      assert_eq!(says(online, false, 0), set(dnd));
+      crate::plugins::reset_for_tests();
    }
 
    #[test]

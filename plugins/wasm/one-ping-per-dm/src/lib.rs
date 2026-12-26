@@ -16,10 +16,14 @@ use gateway::{
 use phencord_sdk::{
    BoundedCache,
    Cx,
+   CxV2,
    GatewayEvent,
+   MessageAlertPolicy,
    Plugin,
    PluginError,
    PluginManifest,
+   PluginManifestV2,
+   PluginV2,
    SoundDecision,
    Verdict,
    VoiceDecision,
@@ -38,15 +42,25 @@ use state::{
    message_dm_kind,
 };
 
-#[phencord_sdk::plugin(
+#[phencord_sdk::plugin_v2(
     id = "onePingPerDM",
     name = "OnePingPerDM",
-    description = "If unread messages are sent by a user in DMs multiple times, you'll only receive one audio ping. Read the messages to reset the limit",
+    description = "Plays one sound per direct or group chat until you read it",
     authors = ["aerosstube"],
     tags = ["Notifications", "Customisation"],
     default_enabled = false,
     requires_restart = false,
     needs = [IncomingMessage, Sound, Gateway],
+    needs_v2 = [MessageAlertPolicy],
+    gateway_events = [
+        "READY",
+        "READY_SUPPLEMENTAL",
+        "CHANNEL_CREATE",
+        "CHANNEL_UPDATE",
+        "CHANNEL_DELETE",
+        "MESSAGE_ACK",
+    ],
+    hooks = [GatewayEvent, IncomingMessage, VoiceEvent],
 )]
 #[derive(Debug)]
 pub struct OnePingPerDm {
@@ -272,6 +286,30 @@ impl Plugin for OnePingPerDm {
       } else {
          VoiceDecision::Pass
       }
+   }
+}
+
+impl PluginV2 for OnePingPerDm {
+   fn manifest_v2() -> PluginManifestV2 {
+      OnePingPerDm::manifest_v2()
+   }
+
+   /// Only with this policy Discord's sounds come with their channel and
+   /// message. No channel in it means that the plugin decides about each sound.
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      cx.presence()
+         .set_message_alert_mute(Some(&MessageAlertPolicy {
+            enabled:           true,
+            channel_to_affect: String::new(),
+            allow_mentions:    false,
+            allow_everyone:    false,
+         }))?;
+      cx.with_v1(|v1| self.enable(v1))
+   }
+
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      let _ = cx.presence().set_message_alert_mute(None);
+      cx.with_v1(|v1| self.disable(v1));
    }
 }
 

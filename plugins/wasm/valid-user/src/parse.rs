@@ -27,7 +27,6 @@ pub const MAX_MEMBERS_PER_GUILD: usize = 512;
 pub const MAX_LIST_OPS: usize = 256;
 pub const MAX_LIST_ITEMS_PER_OP: usize = 128;
 pub const MAX_MENTIONS_PER_MSG: usize = 100;
-pub const MAX_INTERCEPT_MESSAGES: usize = 100;
 
 /// Deserializes at most `CAP` elements from a JSON array (or `null`), skipping
 /// the rest.
@@ -224,21 +223,4 @@ impl UserProfilePayload {
          state.upsert_user(id, self.username.as_deref(), self.global_name.as_deref());
       }
    }
-}
-
-/// Parses up to `MAX_INTERCEPT_MESSAGES` messages from a REST JSON array
-/// without a DOM.
-pub fn parse_bounded_channel_messages(body_json: &str) -> Vec<MessageUsersPayload> {
-   struct Wrapper(Vec<MessageUsersPayload>);
-
-   impl<'de> Deserialize<'de> for Wrapper {
-      fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-         deserialize_bounded_vec::<_, MessageUsersPayload, MAX_INTERCEPT_MESSAGES>(deserializer)
-            .map(Wrapper)
-      }
-   }
-
-   serde_json::from_str::<Wrapper>(body_json)
-      .map(|w| w.0)
-      .unwrap_or_default()
 }

@@ -33,7 +33,7 @@ pub struct OpenInAppSettings {
    #[setting(
       key = "spotify",
       label = "Spotify",
-      description = "Open Spotify links in the Spotify app",
+      description = "Use the Spotify app for links to songs, albums, playlists, artists and podcasts",
       default = true
    )]
    pub spotify: bool,
@@ -41,7 +41,7 @@ pub struct OpenInAppSettings {
    #[setting(
       key = "steam",
       label = "Steam",
-      description = "Open Steam links in the Steam app",
+      description = "Use the Steam app for links to its store, community and support pages",
       default = true
    )]
    pub steam: bool,
@@ -49,7 +49,7 @@ pub struct OpenInAppSettings {
    #[setting(
       key = "epic",
       label = "Epic",
-      description = "Open Epic Games links in the Epic Games Launcher",
+      description = "Use the Epic Games Launcher for links to pages in the Epic Games Store",
       default = true
    )]
    pub epic: bool,
@@ -57,7 +57,7 @@ pub struct OpenInAppSettings {
    #[setting(
       key = "tidal",
       label = "Tidal",
-      description = "Open Tidal links in the Tidal app",
+      description = "Use the Tidal app for links to songs, albums, playlists, artists and videos",
       default = true
    )]
    pub tidal: bool,
@@ -65,7 +65,7 @@ pub struct OpenInAppSettings {
    #[setting(
       key = "itunes",
       label = "iTunes",
-      description = "Open Apple Music links in the iTunes app",
+      description = "Use the Music app or iTunes for links to Apple Music",
       default = true
    )]
    pub itunes: bool,
@@ -88,7 +88,7 @@ impl Default for OpenInAppSettings {
 #[phencord_sdk::plugin_v2(
     id = "openInApp",
     name = "OpenInApp",
-    description = "Open links in their respective apps instead of your browser",
+    description = "Opens Spotify, Steam, Epic Games, Tidal and Apple Music links in their desktop apps",
     authors = ["aerosstube"],
     tags = ["Utility"],
     needs_v2 = [OpenUrl],

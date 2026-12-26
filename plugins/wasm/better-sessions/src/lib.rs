@@ -62,7 +62,7 @@ struct RestOutcome {
 #[phencord_sdk::plugin_v2(
     id = "betterSessions",
     name = "BetterSessions",
-    description = "Polls your active Discord sessions in the background (at most every 5 minutes) and alerts you with a toast when a new login is detected.",
+    description = "Warns you with a pop-up when your account is logged in somewhere new",
     authors = ["aerosstube"],
     tags = ["Notifications", "Customisation", "Utility"],
     default_enabled = false,

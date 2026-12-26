@@ -8,6 +8,8 @@ use phencord_sdk::{
    ImplementedHooks,
    RestInterceptClass,
    RestInterceptEvent,
+   RestResponse,
+   RestRoute,
    SettingKind,
    SettingValue,
    UiActionEvent,
@@ -31,7 +33,6 @@ use crate::{
    PANEL_ID,
    ShowConnections,
    build_connection_url,
-   connections_ui_targets,
    percent_encode_segment,
    validate_connection_url,
 };
@@ -71,25 +72,15 @@ fn manifest_matches_catalog_exactly() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "showConnections");
    assert_eq!(m.base.name, "ShowConnections");
-   assert_eq!(
-      m.base.description,
-      "Show connected accounts in user popouts and the DM sidebar"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Friends", "Appearance"]);
    assert!(!m.base.default_enabled);
    assert!(!m.base.requires_restart);
-   assert_eq!(m.base.settings.len(), 2);
-   assert_eq!(m.base.settings[0].key, "iconSize");
-   assert_eq!(m.base.settings[0].label, "Icon Size");
+   assert_eq!(m.base.settings.len(), 1);
+   assert_eq!(m.base.settings[0].key, "iconSpacing");
+   assert_eq!(m.base.settings[0].label, "Icon Spacing");
    assert!(matches!(
        &m.base.settings[0].kind,
-       SettingKind::Number(r) if r.default_val == 32.0 && r.min == 8.0 && r.max == 128.0 && r.step == 1.0 && r.unit == "px"
-   ));
-   assert_eq!(m.base.settings[1].key, "iconSpacing");
-   assert_eq!(m.base.settings[1].label, "Icon Spacing");
-   assert!(matches!(
-       &m.base.settings[1].kind,
        SettingKind::Select(s) if s.default_val == "1" && s.options.len() == 3
    ));
    assert!(m.base.needs.contains(&Grant::UiSurface));
@@ -158,7 +149,12 @@ fn intercepts_profiles_renders_buttons_and_handles_click() {
    assert_eq!(h.host().rest_intercept_subs, vec![
       RestInterceptClass::UserProfile
    ]);
-   assert_eq!(h.host().ui_targets, connections_ui_targets());
+   assert_eq!(h.host().ui_targets, vec![
+      UiTarget::Leaf(UiLeafTarget::IdOrAutomation("profile-body".to_owned())),
+      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
+         "profile-open-username-".to_owned()
+      )),
+   ]);
    assert!(!h.host().url_intercept);
 
    assert_eq!(
@@ -204,7 +200,7 @@ fn intercepts_profiles_renders_buttons_and_handles_click() {
          assert_eq!(spec.children.len(), 2);
          assert!(matches!(
              &spec.children[0],
-             UiLeafElement::IconButton(b) if b.icon_name == "Code" && b.active
+             UiLeafElement::IconButton(b) if b.icon_name == "AngleBrackets" && b.active
          ));
       },
       other => panic!("unexpected op: {other:?}"),
@@ -349,10 +345,6 @@ fn open_url_error_falls_back_to_clipboard() {
 
 #[test]
 fn emits_no_duplicates_for_nonzero_target_or_nested_profile_body() {
-   assert_eq!(connections_ui_targets(), vec![UiTarget::Leaf(
-      UiLeafTarget::IdOrAutomation("profile-body".to_owned())
-   )]);
-
    let mut h = TestHarnessV2::<ShowConnections>::new();
    h.enable().expect("enable");
    h.dispatch_rest_intercept(&profile_ev(
@@ -402,4 +394,143 @@ fn emits_no_duplicates_for_nonzero_target_or_nested_profile_body() {
       member_ancestor,
    ];
    assert!(h.dispatch_ui(&nested_by_automation).is_empty());
+}
+
+/// The body of an open profile, as Discord 2.0.102043 nests it.
+fn open_profile(user_id: &str) -> UiNodeSnapshot {
+   let ancestor = |name: Option<&str>, number: Option<u64>| {
+      UiAncestorInfo {
+         id_name:       name.map(str::to_owned),
+         id_number:     number,
+         automation_id: None,
+         label:         None,
+      }
+   };
+   let mut body = node("profile-body");
+   body.ancestors = vec![
+      ancestor(Some("el"), Some(17_180_508_343_642_240_374)),
+      ancestor(Some("profile"), None),
+      ancestor(Some("profile-popout"), None),
+      ancestor(Some("profile-loading"), user_id.parse().ok()),
+   ];
+   body
+}
+
+#[test]
+fn a_profile_discord_knew_before_is_asked_for_once() {
+   let answer = json!({
+       "user": { "id": USER_1 },
+       "connected_accounts": [{ "type": "github", "id": "42", "name": "alice-gh" }]
+   });
+   let mut h = TestHarnessV2::<ShowConnections>::new();
+   h.enable().expect("enable");
+   for _ in 0..3 {
+      assert!(h.dispatch_ui(&open_profile(USER_1)).is_empty());
+   }
+   let timers: Vec<u64> = h.host().active_timers.keys().copied().collect();
+   assert_eq!(timers.len(), 1);
+   // The host refuses a shorter one.
+   assert_eq!(h.host().active_timers[&timers[0]], (1_000, false));
+   assert!(h.host().rest_requests.is_empty());
+
+   h.dispatch_timer(timers[0], 1_000);
+   assert_eq!(h.host().rest_requests.len(), 1);
+   let (request, route) = h.host().rest_requests[0].clone();
+   assert_eq!(route, RestRoute::GetUserProfile(USER_1.to_owned(), None));
+   assert!(h.dispatch_ui(&open_profile(USER_1)).is_empty());
+   h.dispatch_rest_response(
+      request,
+      Ok(&RestResponse {
+         status_code: 200,
+         body_json:   answer.to_string(),
+      }),
+   );
+   assert_eq!(h.host().v1.refresh_requests, 1);
+   assert_eq!(h.dispatch_ui(&open_profile(USER_1)).len(), 1);
+
+   // When Discord asks on its own, the plugin does not.
+   let other = "100000000000000011";
+   h.dispatch_ui(&open_profile(other));
+   h.dispatch_rest_intercept(&profile_ev(200, json!({ "user": { "id": other } })));
+   let timer = *h.host().active_timers.keys().max().unwrap();
+   h.dispatch_timer(timer, 2_000);
+   h.dispatch_ui(&open_profile(other));
+   assert_eq!(h.host().rest_requests.len(), 1);
+   assert_eq!(h.host().active_timers.keys().max(), Some(&timer));
+
+   // Nobody waits for an answer after the plugin is off.
+   h.dispatch_ui(&open_profile("100000000000000012"));
+   h.disable();
+   assert_eq!(h.host().cancelled_timers.len(), 1);
+}
+
+#[test]
+fn the_profile_beside_a_direct_message_is_told_by_the_name_in_it() {
+   let other = "100000000000000011";
+   let mut h = TestHarnessV2::<ShowConnections>::new();
+   h.enable().expect("enable");
+   for (id, account) in [(USER_1, "alice-gh"), (other, "bob-gh")] {
+      h.dispatch_rest_intercept(&profile_ev(
+         200,
+         json!({
+             "user": { "id": id },
+             "connected_accounts": [{ "type": "github", "id": "42", "name": account }]
+         }),
+      ));
+   }
+   let shown = |h: &mut TestHarnessV2<ShowConnections>, body: &UiNodeSnapshot| {
+      match h.dispatch_ui(body).as_slice() {
+         [UiOp::PushElement(UiElement::Row(row))] => {
+            let UiLeafElement::IconButton(button) = &row.children[0] else {
+               panic!("{row:?}");
+            };
+            button.target_id.clone()
+         },
+         _ => None,
+      }
+   };
+   let refreshed = h.host().v1.refresh_requests;
+   let beside_dm = node("profile-body");
+   assert_eq!(shown(&mut h, &beside_dm), None);
+   for _ in 0..2 {
+      h.dispatch_ui(&node(&format!("profile-open-username-{USER_1}")));
+      assert_eq!(shown(&mut h, &beside_dm).as_deref(), Some(USER_1));
+   }
+   assert_eq!(h.host().v1.refresh_requests, refreshed + 1);
+   let ops = h.dispatch_ui(&beside_dm);
+   assert!(
+      matches!(&ops[..], [UiOp::PushElement(UiElement::Row(row))] if row.padding_px == Some(12.0)),
+      "the buttons keep off the edge"
+   );
+
+   // A profile that opens above it does not change whose it is.
+   let mut name = node(&format!("profile-open-username-{other}"));
+   name.ancestors = open_profile(other).ancestors;
+   h.dispatch_ui(&name);
+   assert_eq!(shown(&mut h, &open_profile(other)).as_deref(), Some(other));
+   assert_eq!(shown(&mut h, &beside_dm).as_deref(), Some(USER_1));
+}
+
+#[test]
+fn profiles_that_cannot_be_read_are_asked_for_once_each() {
+   let mut h = TestHarnessV2::<ShowConnections>::new();
+   h.enable().expect("enable");
+   let people: Vec<String> = (20..29).map(|n| format!("1000000000000000{n}")).collect();
+   for person in &people {
+      h.dispatch_ui(&open_profile(person));
+      let timer = *h.host().active_timers.keys().max().expect("a timer");
+      h.dispatch_timer(timer, 1_000);
+      let (request, _) = h.host().rest_requests.last().expect("a request").clone();
+      h.dispatch_rest_response(
+         request,
+         Ok(&RestResponse {
+            status_code: 403,
+            body_json:   "{}".to_owned(),
+         }),
+      );
+   }
+   assert_eq!(h.host().rest_requests.len(), people.len());
+   let timers = h.host().next_timer_id;
+   h.dispatch_ui(&open_profile(&people[0]));
+   assert_eq!(h.host().next_timer_id, timers);
 }

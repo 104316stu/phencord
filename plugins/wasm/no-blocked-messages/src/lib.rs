@@ -6,6 +6,8 @@
 mod decode;
 mod state;
 
+use std::collections::HashSet;
+
 use decode::{
    IncomingMessageRef,
    MessageAuthorBatch,
@@ -35,7 +37,6 @@ use state::{
    ReadyPayload,
    RelationshipPayload,
    is_valid_preloaded_proto_update,
-   node_message_id,
    parse_u64_id,
 };
 pub use state::{
@@ -46,15 +47,23 @@ pub use state::{
    build_css,
 };
 
-const TARGET_MESSAGE_ROW: u16 = 0;
-const TARGET_CHAT_ROW: u16 = 1;
+/// The line "2 blocked messages - Show" in place of the messages. Its number is
+/// the id of the first one.
+const COLLAPSED: &str = "collapsed";
+/// A message that is shown.
+const MESSAGE: &str = "msg";
+/// The row around either of them, with the same number. It has some room of its
+/// own that has to go too.
+const ROW: &str = "chat-item";
+/// The date of a new day, in the row of its first message.
+const DIVIDER: &str = "chat-divider";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
 pub struct NoBlockedMessagesSettings {
    #[setting(
       key = "ignoreMessages",
       label = "Ignore Messages",
-      description = "Completely ignores incoming messages from blocked and ignored (if enabled) users",
+      description = "Empty new messages from people you blocked or ignored as soon as they arrive",
       default = false,
       requires_restart = false
    )]
@@ -62,26 +71,29 @@ pub struct NoBlockedMessagesSettings {
    #[setting(
       key = "applyToIgnoredUsers",
       label = "Apply To Ignored Users",
-      description = "Additionally apply to 'ignored' users",
+      description = "Hide messages from people you ignored too, not only from those you blocked",
       default = true
    )]
    pub apply_to_ignored_users: bool,
 }
 
-/// Targets verified `2.0.101686` message row anchors.
+/// What Discord 2.0.102043 draws of messages from these people.
 pub fn no_blocked_targets() -> Vec<UiTarget> {
-   vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         "message-row-".to_owned(),
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix("chat-row-".to_owned())),
-   ]
+   [COLLAPSED, MESSAGE, ROW, DIVIDER]
+      .map(|id| UiTarget::Leaf(UiLeafTarget::Id(id.to_owned())))
+      .into()
+}
+
+/// Whether the label of a collapsed line is about blocked people, or about
+/// ignored ones if those count. Discord collapses spam in the same way.
+fn is_about_blocked(label: &str, apply_to_ignored: bool) -> bool {
+   label.contains("blocked message") || (apply_to_ignored && label.contains("ignored message"))
 }
 
 #[phencord_sdk::plugin_v2(
     id = "noBlockedMessages",
     name = "NoBlockedMessages",
-    description = "Hides all blocked/ignored messages from chat completely",
+    description = "Hides chat messages from people you have blocked or ignored",
     authors = ["aerosstube"],
     tags = ["Accessibility", "Chat"],
     default_enabled = false,
@@ -101,6 +113,10 @@ pub fn no_blocked_targets() -> Vec<UiTarget> {
 pub struct NoBlockedMessages {
    enabled: bool,
    state:   BlockedState,
+   /// Rows that hold nothing but a hidden line.
+   empty:   HashSet<u64>,
+   /// Rows with a date.
+   dated:   HashSet<u64>,
 }
 
 impl NoBlockedMessages {
@@ -140,6 +156,8 @@ impl NoBlockedMessages {
    pub fn apply_disable(&mut self, cx: &mut CxV2<'_, NoBlockedMessagesSettings>) {
       self.enabled = false;
       self.state.clear();
+      self.empty.clear();
+      self.dated.clear();
       let _ = cx.rest().subscribe_rest_responses(&[]);
       let _ = cx.ui_tap().set_ui_targets(&[]);
       let _ = cx.ui().clear_css();
@@ -181,6 +199,7 @@ impl PluginV2 for NoBlockedMessages {
          return;
       }
       if key == "applyToIgnoredUsers" {
+         self.empty.clear();
          let css = build_css(cx.settings().apply_to_ignored_users);
          let _ = cx.ui().set_css(&css);
          let _ = cx.ui().request_refresh();
@@ -215,6 +234,7 @@ impl PluginV2 for NoBlockedMessages {
          _ => false,
       };
       if changed {
+         self.empty.clear();
          let _ = cx.ui().request_refresh();
       }
    }
@@ -276,19 +296,44 @@ impl PluginV2 for NoBlockedMessages {
          return Vec::new();
       }
       let apply_ignored = cx.settings().apply_to_ignored_users;
-      match node.matched_target_idx {
-         TARGET_MESSAGE_ROW | TARGET_CHAT_ROW => {
-            let Some(msg_id) = node_message_id(node) else {
-               return Vec::new();
-            };
-            if self.state.should_hide_message(msg_id, apply_ignored) {
-               vec![UiOp::Hide]
-            } else {
-               Vec::new()
+      let Some(message) = node.id_number else {
+         return Vec::new();
+      };
+      let hide = match node.id_name.as_deref() {
+         Some(ROW) => self.empty.contains(&message),
+         Some(DIVIDER) => {
+            if self.dated.len() < MAX_TRACKED_MESSAGES {
+               self.dated.insert(message);
             }
+            false
          },
-         _ => Vec::new(),
-      }
+         Some(COLLAPSED) => {
+            let hide = match self.state.author_of(message) {
+               Some(author) => self.state.should_hide_author(author, apply_ignored),
+               // Loaded before the plugin was turned on.
+               None => {
+                  let label = node.label.as_deref().unwrap_or("");
+                  is_about_blocked(label, apply_ignored)
+               },
+            };
+            // The row was laid out before its line. It can go from now on.
+            if hide
+               && !self.dated.contains(&message)
+               && self.empty.len() < MAX_TRACKED_MESSAGES
+               && self.empty.insert(message)
+            {
+               let _ = cx.ui().request_refresh();
+            }
+            hide
+         },
+         _ => {
+            self
+               .state
+               .author_of(message)
+               .is_some_and(|author| self.state.should_hide_author(author, apply_ignored))
+         },
+      };
+      if hide { vec![UiOp::Hide] } else { Vec::new() }
    }
 }
 

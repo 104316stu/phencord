@@ -364,5 +364,12 @@ pub(super) fn parse_backdrop_overrides(
          _ => None,
       };
    }
+   if let Some(snow) = resolved_vars.get("--phencord-bg-snow") {
+      backdrop.snow = match unquote(snow).as_str() {
+         "1" => Some(true),
+         "0" => Some(false),
+         _ => None,
+      };
+   }
    backdrop
 }

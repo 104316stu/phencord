@@ -1,6 +1,9 @@
 //! x86-64 instruction decoder into normalized [`Step`]s.
 
-use super::Step;
+use super::{
+   Change,
+   Step,
+};
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 fn imm_signed(insn: &iced_x86::Instruction, op: u32) -> Option<i64> {
@@ -74,6 +77,106 @@ pub(crate) fn scan_x64_cmp_imm64(start: u64, bytes: &[u8], mut on_cmp: impl FnMu
 pub(crate) fn scan_x64_cmp_imm64(_start: u64, _bytes: &[u8], _on_cmp: impl FnMut(i64)) {}
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn reg_id(r: iced_x86::Register) -> u8 {
+   use iced_x86::Register;
+   match r {
+      Register::RAX | Register::EAX | Register::AX | Register::AL => 0,
+      Register::RCX | Register::ECX | Register::CX | Register::CL => 1,
+      Register::RDX | Register::EDX | Register::DX | Register::DL => 2,
+      Register::RBX | Register::EBX | Register::BX | Register::BL => 3,
+      Register::RSP | Register::ESP | Register::SP | Register::SPL => 4,
+      Register::RBP | Register::EBP | Register::BP | Register::BPL => 5,
+      Register::RSI | Register::ESI | Register::SI | Register::SIL => 6,
+      Register::RDI | Register::EDI | Register::DI | Register::DIL => 7,
+      Register::R8 | Register::R8D | Register::R8W | Register::R8L => 8,
+      Register::R9 | Register::R9D | Register::R9W | Register::R9L => 9,
+      Register::R10 | Register::R10D | Register::R10W | Register::R10L => 10,
+      Register::R11 | Register::R11D | Register::R11W | Register::R11L => 11,
+      Register::R12 | Register::R12D | Register::R12W | Register::R12L => 12,
+      Register::R13 | Register::R13D | Register::R13W | Register::R13L => 13,
+      Register::R14 | Register::R14D | Register::R14W | Register::R14L => 14,
+      Register::R15 | Register::R15D | Register::R15W | Register::R15L => 15,
+      _ => 255,
+   }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+pub(super) fn reg_movzx_x64(va: u64, bytes: &[u8]) -> Option<(u8, u8)> {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+   };
+   let insn = Decoder::with_ip(64, bytes, va, DecoderOptions::NONE).decode();
+   if insn.mnemonic() == Mnemonic::Movzx
+      && insn.op0_kind() == OpKind::Register
+      && insn.op1_kind() == OpKind::Register
+   {
+      let rd = reg_id(insn.op0_register());
+      let rm = reg_id(insn.op1_register());
+      if rd < 16 && rm < 16 {
+         return Some((rd, rm));
+      }
+   }
+   None
+}
+
+#[cfg(not(any(target_arch = "x86_64", feature = "all-targets")))]
+pub(super) fn reg_movzx_x64(_va: u64, _bytes: &[u8]) -> Option<(u8, u8)> {
+   None
+}
+
+/// What an instruction does to `reg` when its [`StepOp`](super::StepOp) does
+/// not tell. One that is not listed here counts as a change.
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+pub(super) fn change_by_other(va: u64, bytes: &[u8], reg: u8) -> Change {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+      Register,
+   };
+   let insn = Decoder::with_ip(64, bytes, va, DecoderOptions::NONE).decode();
+   let written = reg_id(insn.op0_register());
+   match insn.mnemonic() {
+      Mnemonic::Push | Mnemonic::Pop if reg == reg_id(Register::RSP) => Change::Yes,
+      Mnemonic::Push | Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Bt | Mnemonic::Nop => Change::No,
+      Mnemonic::Movaps | Mnemonic::Movups | Mnemonic::Xorps => Change::No,
+      Mnemonic::Movzx if written == reg && reg_id(insn.op1_register()) == reg => Change::AboveByte,
+      Mnemonic::Mov
+      | Mnemonic::Movzx
+      | Mnemonic::Movsx
+      | Mnemonic::Movsxd
+      | Mnemonic::Lea
+      | Mnemonic::Pop
+      | Mnemonic::Add
+      | Mnemonic::Sub
+      | Mnemonic::And
+      | Mnemonic::Or
+      | Mnemonic::Xor
+      | Mnemonic::Not
+      | Mnemonic::Neg
+      | Mnemonic::Inc
+      | Mnemonic::Dec
+      | Mnemonic::Shl
+      | Mnemonic::Shr
+      | Mnemonic::Sar
+         if insn.op0_kind() != OpKind::Register || ![reg, 255].contains(&written) =>
+      {
+         Change::No
+      },
+      _ => Change::Yes,
+   }
+}
+
+#[cfg(not(any(target_arch = "x86_64", feature = "all-targets")))]
+pub(super) fn change_by_other(_va: u64, _bytes: &[u8], _reg: u8) -> Change {
+   Change::Yes
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 pub(super) fn decode_x64<F>(start: u64, bytes: &[u8], resolve_got: F) -> Vec<Step>
 where
    F: Fn(u64) -> Option<u64>,
@@ -87,28 +190,6 @@ where
    };
 
    use super::StepOp;
-
-   fn reg_id(r: Register) -> u8 {
-      match r {
-         Register::RAX | Register::EAX | Register::AX | Register::AL => 0,
-         Register::RCX | Register::ECX | Register::CX | Register::CL => 1,
-         Register::RDX | Register::EDX | Register::DX | Register::DL => 2,
-         Register::RBX | Register::EBX | Register::BX | Register::BL => 3,
-         Register::RSP | Register::ESP | Register::SP | Register::SPL => 4,
-         Register::RBP | Register::EBP | Register::BP | Register::BPL => 5,
-         Register::RSI | Register::ESI | Register::SI | Register::SIL => 6,
-         Register::RDI | Register::EDI | Register::DI | Register::DIL => 7,
-         Register::R8 | Register::R8D | Register::R8W | Register::R8L => 8,
-         Register::R9 | Register::R9D | Register::R9W | Register::R9L => 9,
-         Register::R10 | Register::R10D | Register::R10W | Register::R10L => 10,
-         Register::R11 | Register::R11D | Register::R11W | Register::R11L => 11,
-         Register::R12 | Register::R12D | Register::R12W | Register::R12L => 12,
-         Register::R13 | Register::R13D | Register::R13W | Register::R13L => 13,
-         Register::R14 | Register::R14D | Register::R14W | Register::R14L => 14,
-         Register::R15 | Register::R15D | Register::R15W | Register::R15L => 15,
-         _ => 255,
-      }
-   }
 
    fn mem_bytes(sz: iced_x86::MemorySize) -> u8 {
       use iced_x86::MemorySize;
@@ -456,8 +537,19 @@ where
 #[cfg(all(test, any(target_arch = "x86_64", feature = "all-targets")))]
 mod tests {
    use super::{
-      super::StepOp,
+      super::{
+         StepOp,
+         change_of,
+         decode_func,
+      },
       *,
+   };
+   use crate::image::{
+      Arch,
+      BinaryFormat,
+      BinaryImage,
+      PointerMode,
+      Section,
    };
 
    #[test]
@@ -517,5 +609,52 @@ mod tests {
             imm:    Some(0xFFFF_FFFF),
          },
       ]);
+   }
+
+   #[test]
+   fn push_and_pop_change_the_stack_register() {
+      let code: &[u8] = &[
+         0x53, // push rbx
+         0xFF, 0x30, // push qword ptr [rax]
+         0x6A, 0x07, // push 7
+         0x5B, // pop rbx, one step with the constant
+         0x5B, // pop rbx
+         0x8F, 0x00, // pop qword ptr [rax]
+         0x31, 0xDB, // xor ebx, ebx
+         0xBB, 0x07, 0x00, 0x00, 0x00, // mov ebx, 7
+      ];
+      let img = BinaryImage {
+         format:          BinaryFormat::Elf,
+         arch:            Arch::X64,
+         base_va:         0,
+         slide:           0,
+         text:            Section {
+            name:       ".text".to_owned(),
+            va:         0x1000,
+            bytes:      code,
+            executable: true,
+         },
+         rodata:          Vec::new(),
+         data:            Vec::new(),
+         function_starts: Vec::new(),
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+         build_id:        None,
+      };
+      let steps = decode_func(&img, 0x1000, 0x1000 + code.len() as u64);
+      let changed_by = |reg| -> Vec<Change> {
+         steps
+            .iter()
+            .map(|step| change_of(&img, step, reg))
+            .collect()
+      };
+      use Change::{
+         No,
+         Yes,
+      };
+      let (rcx, rbx, rsp) = (1, 3, 4);
+      assert_eq!(changed_by(rsp), [Yes, Yes, Yes, Yes, Yes, Yes, No, No]);
+      assert_eq!(changed_by(rbx), [No, No, No, Yes, Yes, No, Yes, Yes]);
+      assert_eq!(changed_by(rcx), [No; 8]);
    }
 }

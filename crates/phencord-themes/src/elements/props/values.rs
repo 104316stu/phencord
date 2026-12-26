@@ -8,7 +8,6 @@ use super::{
    ElementStyle,
    JustifyVal,
    LengthVal,
-   MAX_CONTENT_BYTES,
    OverflowVal,
 };
 use crate::color::{
@@ -329,68 +328,6 @@ pub(super) fn parse_bounded_f32(val: &str, lo: f32, hi: f32, prop: &str) -> Resu
       return Err(format!("{prop} must be between {lo} and {hi}, got '{val}'"));
    }
    Ok(n)
-}
-
-pub(super) fn parse_content_string(val: &str) -> Result<String, String> {
-   let bytes = val.as_bytes();
-   if bytes.len() < 2 {
-      return Err(format!("content must be a quoted string, got '{val}'"));
-   }
-   let quote = bytes[0];
-   if (quote != b'"' && quote != b'\'') || bytes[bytes.len() - 1] != quote {
-      return Err(format!("content must be a quoted string, got '{val}'"));
-   }
-   let inner = &val[1..val.len() - 1];
-   let mut out = String::with_capacity(inner.len());
-   let mut chars = inner.chars().peekable();
-   while let Some(c) = chars.next() {
-      if c == '\\' {
-         match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some(first) if first.is_ascii_hexdigit() => {
-               let mut code = first.to_digit(16).unwrap_or(0);
-               for _ in 0..5 {
-                  if let Some(&next) = chars.peek() {
-                     if let Some(d) = next.to_digit(16) {
-                        code = (code << 4) | d;
-                        chars.next();
-                        continue;
-                     }
-                  }
-                  break;
-               }
-               if let Some(&ws) = chars.peek() {
-                  if matches!(ws, ' ' | '\t' | '\n' | '\r' | '\x0C') {
-                     chars.next();
-                     if ws == '\r' && chars.peek() == Some(&'\n') {
-                        chars.next();
-                     }
-                  }
-               }
-               let ch = if code == 0 || (0xD800..=0xDFFF).contains(&code) {
-                  '\u{FFFD}'
-               } else {
-                  char::from_u32(code).unwrap_or('\u{FFFD}')
-               };
-               out.push(ch);
-            },
-            Some(esc) => out.push(esc),
-            None => return Err("dangling escape in content string".to_owned()),
-         }
-      } else if c == quote as char {
-         return Err(format!("unescaped quote inside content string '{val}'"));
-      } else {
-         out.push(c);
-      }
-   }
-   if out.len() > MAX_CONTENT_BYTES {
-      return Err(format!(
-         "content exceeds {MAX_CONTENT_BYTES} byte limit ({} bytes)",
-         out.len()
-      ));
-   }
-   Ok(out)
 }
 
 pub(super) fn parse_font_family(val: &str) -> Result<String, String> {

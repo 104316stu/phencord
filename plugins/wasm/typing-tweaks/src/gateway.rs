@@ -22,6 +22,7 @@ const MAX_ROLES_PER_MEMBER: usize = 128;
 pub(crate) struct ReadyPayload {
    pub(crate) user:           Option<UserPayload>,
    pub(crate) users:          Option<Vec<UserPayload>>,
+   pub(crate) relationships:  Option<Vec<RelationshipPayload>>,
    pub(crate) guilds:         Option<Vec<GuildPayload>>,
    pub(crate) merged_members: Option<Vec<Vec<MemberPayload>>>,
 }
@@ -71,6 +72,7 @@ pub(crate) struct UserPayload {
    pub(crate) id:          Option<String>,
    pub(crate) username:    Option<String>,
    pub(crate) global_name: Option<String>,
+   pub(crate) avatar:      Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -88,10 +90,27 @@ pub(crate) struct MemberPayload {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct TypingStartPayload {
    #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub(crate) guild_id: Option<String>,
+   pub(crate) guild_id:   Option<String>,
    #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub(crate) user_id:  Option<String>,
-   pub(crate) member:   Option<MemberPayload>,
+   pub(crate) channel_id: Option<String>,
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub(crate) user_id:    Option<String>,
+   pub(crate) member:     Option<MemberPayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MessagePayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub(crate) channel_id: Option<String>,
+   pub(crate) author:     Option<UserPayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct RelationshipPayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub(crate) id:   Option<String>,
+   #[serde(default, rename = "type")]
+   pub(crate) kind: Option<u8>,
 }
 
 struct RoleIdItem(Option<u64>);

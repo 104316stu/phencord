@@ -22,9 +22,11 @@ use phencord_sdk::{
    StoreSnapshotEntry,
    ThemeToken,
    ToastKind,
+   UiActionEvent,
    UiBadge,
    UiMenuItem,
    UiPanelItem,
+   testing::TestHarnessV2,
 };
 use serde_json::json;
 
@@ -220,7 +222,8 @@ fn manifest_and_extract_server_info_match_native() {
    assert_eq!(m.base.needs, vec![
       Grant::Gateway,
       Grant::DynamicTheme,
-      Grant::Notifications
+      Grant::Notifications,
+      Grant::UiSurface,
    ]);
    assert_eq!(m.needs_v2, vec![
       GrantV2::ContextMenus,
@@ -541,4 +544,195 @@ fn compact_panel_fallback_preserves_selected_guild_and_extra() {
    assert!(compact.len() <= 32 * 1024);
    assert!(compact.contains(selected_id));
    assert!(compact.contains("Selected Owner"));
+}
+
+#[test]
+fn buttons_of_the_card_choose_a_server_and_ask_again() {
+   let mut h = TestHarnessV2::<ServerInfo>::new();
+   h.enable().unwrap();
+   let ready = json!({ "guilds": [
+      { "id": GID_ALPHA, "name": "Alpha Server" },
+      { "id": GID_PHOENIX, "name": "Phoenix HQ" },
+   ] });
+   h.dispatch_gateway(&gw_ev("READY", ready));
+   let selected = |h: &TestHarnessV2<ServerInfo>| {
+      let panel: serde_json::Value =
+         serde_json::from_str(&h.host().panel_snapshots["server-info"]).unwrap();
+      panel["selected_guild_id"].as_str().map(str::to_owned)
+   };
+   assert_eq!(selected(&h).as_deref(), Some(GID_ALPHA));
+   let press = |h: &mut TestHarnessV2<ServerInfo>, action: &str, target: Option<&str>| {
+      h.dispatch_ui_action(&UiActionEvent {
+         action_id:    action.to_owned(),
+         target_id:    target.map(str::to_owned),
+         payload_json: None,
+      });
+   };
+
+   press(&mut h, "select_server", Some("no server"));
+   assert_eq!(selected(&h).as_deref(), Some(GID_ALPHA));
+   press(&mut h, "select_server", Some(GID_PHOENIX));
+   assert_eq!(selected(&h).as_deref(), Some(GID_PHOENIX));
+   let asked = &h.host().store_reads.last().unwrap().1;
+   assert_eq!(asked[0], StoreQuery::Guild(GID_PHOENIX.to_owned()));
+   assert!(
+      h.host().typed_toasts.is_empty(),
+      "the card shows it, no pop-up"
+   );
+}
+
+fn click(h: &mut TestHarnessV2<ServerInfo>, action: &str, target: Option<&str>) {
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    action.to_owned(),
+      target_id:    target.map(str::to_owned),
+      payload_json: None,
+   });
+}
+
+/// Answers the newest question to the store.
+fn answer(h: &mut TestHarnessV2<ServerInfo>, said: &[serde_json::Value]) {
+   let (request, _) = h.host().store_reads.last().unwrap().clone();
+   let entries: Vec<_> = (0..)
+      .zip(said)
+      .map(|(query_index, said)| {
+         StoreSnapshotEntry {
+            query_index,
+            found: true,
+            snapshot_json: Some(said.to_string()),
+         }
+      })
+      .collect();
+   h.dispatch_store_response(request, Ok(&entries));
+}
+
+#[test]
+fn the_card_learns_the_owner_of_the_chosen_server_once() {
+   let mut h = TestHarnessV2::<ServerInfo>::new();
+   h.enable().unwrap();
+   let owner = [StoreQuery::User(UID_OWNER.to_owned())];
+   let server = |members: u64| {
+      let guild = json!({ "id": GID_PHOENIX, "name": "Phoenix HQ", "owner_id": UID_OWNER,
+         "member_count": members, "channel_ids": [1] });
+      [guild, json!([{ "id": "1" }])]
+   };
+   click(&mut h, "select_server", Some(GID_PHOENIX));
+   answer(&mut h, &server(320));
+   assert!(h.host().typed_toasts.is_empty(), "the card shows it");
+   assert_eq!(h.host().store_reads.last().unwrap().1, owner);
+   let refreshed = h.host().v1.refresh_requests;
+   answer(&mut h, &[json!({ "username": "dave" })]);
+   assert_eq!(h.host().v1.refresh_requests, refreshed + 1);
+   assert!(h.host().panel_snapshots["server-info"].contains("dave"));
+
+   click(&mut h, "select_server", Some(GID_PHOENIX));
+   answer(&mut h, &server(321));
+   let reads = h.host().store_reads.iter();
+   assert_eq!(reads.filter(|(_, about)| *about == owner).count(), 1);
+}
+
+#[test]
+fn the_refresh_button_asks_for_every_server_again() {
+   let mut h = TestHarnessV2::<ServerInfo>::new();
+   h.enable().unwrap();
+   answer(&mut h, &[json!([])]);
+   let asked = h.host().store_reads.len();
+   click(&mut h, "refresh", None);
+   assert_eq!(h.host().store_reads.len(), asked + 1);
+   assert_eq!(h.host().store_reads[asked].1, [StoreQuery::GuildList]);
+}
+
+#[test]
+fn guild_batch_refreshes_card_and_deduplicates_owner_lookups() {
+   let mut h = TestHarnessV2::<ServerInfo>::new();
+   h.enable().unwrap();
+
+   // 20 guilds produce three 8/8/4 batches.
+   let ids: Vec<String> = (0..20u64)
+      .map(|i| (110_000_000_000_000_000u64 + i).to_string())
+      .collect();
+   answer(&mut h, &[json!(ids)]);
+
+   let owner_query = [StoreQuery::User(UID_OWNER.to_owned())];
+   let owner_reads = |h: &TestHarnessV2<ServerInfo>| {
+      h.host()
+         .store_reads
+         .iter()
+         .filter(|(_, q)| *q == owner_query)
+         .count()
+   };
+   let batch_entries = |slice: &[String], members: u64| -> Vec<StoreSnapshotEntry> {
+      let mut out = Vec::new();
+      for (i, gid) in slice.iter().enumerate() {
+         let mut g = json!({
+            "id": gid,
+            "name": format!("Server {gid}"),
+            "member_count": members,
+            "channel_ids": [1]
+         });
+         if gid == &ids[0] {
+            g["owner_id"] = json!(UID_OWNER);
+         }
+         out.push(StoreSnapshotEntry {
+            query_index:   (i * 2) as u16,
+            found:         true,
+            snapshot_json: Some(g.to_string()),
+         });
+         out.push(StoreSnapshotEntry {
+            query_index:   (i * 2 + 1) as u16,
+            found:         true,
+            snapshot_json: Some("[]".to_owned()),
+         });
+      }
+      out
+   };
+
+   // Batch 1 updates guild data, refreshes the open card, and requests owner
+   // once.
+   let batch1_req = h.host().store_reads.last().unwrap().0;
+   let refreshed = h.host().v1.refresh_requests;
+   let e1 = batch_entries(&ids[0..8], 100);
+   h.dispatch_store_response(batch1_req, Ok(&e1));
+   assert_eq!(h.host().v1.refresh_requests, refreshed + 1);
+   assert_eq!(owner_reads(&h), 1);
+
+   // Batch 2 arrives while OwnerName is still in flight -> no duplicate User
+   // read.
+   let owner_req = h
+      .host()
+      .store_reads
+      .iter()
+      .find(|(_, q)| *q == owner_query)
+      .unwrap()
+      .0;
+   let batch2_req = h.host().store_reads.last().unwrap().0;
+   assert_ne!(batch2_req, owner_req);
+   let e2 = batch_entries(&ids[8..16], 100);
+   h.dispatch_store_response(batch2_req, Ok(&e2));
+   assert_eq!(owner_reads(&h), 1);
+
+   // OwnerName returns not found -> Batch 3 must not re-query the missing
+   // owner.
+   h.dispatch_store_response(
+      owner_req,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         false,
+         snapshot_json: None,
+      }]),
+   );
+   let batch3_req = h.host().store_reads.last().unwrap().0;
+   let e3 = batch_entries(&ids[16..20], 100);
+   h.dispatch_store_response(batch3_req, Ok(&e3));
+   assert_eq!(owner_reads(&h), 1);
+
+   // Clicking Refresh clears tried owners and refreshes the card when counts
+   // change.
+   click(&mut h, "refresh", None);
+   answer(&mut h, &[json!(&ids[0..1])]);
+   let batch_after_req = h.host().store_reads.last().unwrap().0;
+   let refreshed = h.host().v1.refresh_requests;
+   let e_after = batch_entries(&ids[0..1], 105);
+   h.dispatch_store_response(batch_after_req, Ok(&e_after));
+   assert_eq!(h.host().v1.refresh_requests, refreshed + 1);
+   assert_eq!(owner_reads(&h), 2);
 }

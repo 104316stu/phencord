@@ -392,3 +392,33 @@ fn ready_falls_back_to_payload_user_id_and_skips_unrelated_and_unknown_fields() 
    );
    assert_eq!(harness.plugin().lookup_channel_name("vc-1"), Some("Lounge"));
 }
+
+#[test]
+fn keeps_the_voice_channels_of_every_server() {
+   let mut harness = TestHarness::<VcNarrator>::new();
+   harness.enable().expect("enable");
+   let guilds: Vec<_> = (0..200)
+      .map(|guild| {
+         let mut channels: Vec<_> = (0..60)
+            .map(|n| json!({ "id": format!("{guild}-text-{n}"), "name": "chat", "type": 0 }))
+            .collect();
+         channels.extend(
+            (0..12)
+               .map(|n| json!({ "id": format!("{guild}-voice-{n}"), "name": "Room", "type": 2 })),
+         );
+         channels.push(json!({ "id": format!("{guild}-stage"), "name": "Stage", "type": 13 }));
+         json!({ "id": guild.to_string(), "channels": channels })
+      })
+      .collect();
+   harness.dispatch_gateway(&gw_event(
+      "READY",
+      json!({ "user": { "id": "42" }, "guilds": guilds }),
+      None,
+   ));
+
+   let name = |id: &str| harness.plugin().lookup_channel_name(id);
+   assert_eq!(name("0-voice-0"), Some("Room"));
+   assert_eq!(name("0-stage"), Some("Stage"));
+   assert_eq!(name("199-voice-11"), Some("Room"));
+   assert_eq!(name("199-text-0"), None);
+}

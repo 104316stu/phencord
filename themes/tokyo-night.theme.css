@@ -1,0 +1,27 @@
+/**
+ * @name Tokyo Night
+ * @author enkia
+ * @description Deep blue with violet and cyan
+ * @version 1.0.0
+ */
+/* Colors from github.com/tokyo-night/tokyo-night-vscode-theme, MIT License */
+:root {
+  --background-tertiary: #16161e;
+  --background-secondary: #1a1b26;
+  --background-primary: #24283b;
+  --background-floating: #1f2335;
+  --background-modifier-hover: rgba(122, 162, 247, 0.09);
+  --background-modifier-selected: rgba(122, 162, 247, 0.17);
+  --ui-border-color: rgba(122, 162, 247, 0.14);
+
+  --text-1: #e4e9fc;
+  --text-2: #c0caf5;
+  --text-3: #8b93bd;
+  --text-4: #565f89;
+  --interactive-normal: #a9b1d6;
+  --interactive-hover: #e4e9fc;
+
+  --accent: #7aa2f7;
+  --text-link: #7dcfff;
+  --text-brand: #7aa2f7;
+}

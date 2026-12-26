@@ -3,8 +3,6 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
-mod targets;
-
 use std::collections::{
    HashMap,
    VecDeque,
@@ -20,192 +18,200 @@ use phencord_sdk::{
    PluginManifest,
    PluginManifestV2,
    PluginV2,
+   SettingValue,
    Settings,
-   UiActionEvent,
+   TextContext,
+   ToastKind,
    UiColor,
+   UiLeafTarget,
    UiMouseBinding,
    UiMouseEvent,
    UiMouseVerdict,
    UiNodeSnapshot,
    UiOp,
+   UiTarget,
    UiTextOp,
    UiTextSnapshot,
 };
-pub use targets::{
-   HOSTED_ROLE_DOT_ID,
-   TARGET_HOSTED_ROLE_DOT_PARENT,
-};
-use targets::{
-   HOSTED_ROLES_MSG_ID,
-   PB_ROLES_LIST_ID,
-   TARGET_HOSTED_ROLE_DOT,
-   TARGET_PB_ROLES_LIST_WITHIN,
-   TARGET_PROFILE_ROLES_WITHIN,
-   ancestor_message_id,
-   ancestor_number,
-   format_role_color_hex,
-   has_ancestor,
-   in_profile_surface,
-   is_author_name_text,
-   is_profile_popout_role_dot,
-   parse_hex_rgb,
-   path_message_id,
-   rgba_to_rgb,
-   role_dot_targets,
-   role_dot_text_scopes,
-};
 
+/// The view Discord draws a dot with, wherever it is.
+const ROLE_DOT_ID: &str = "leyline::hosted::role_dot::RoleDot";
+/// What Discord puts around the dots in chat and in the member list to show
+/// the name of the role.
+const HINT_ID: &str = "{}-{}";
+/// A message, its number is the message.
+const MESSAGE_ID: &str = "msg";
+const MESSAGE_AUTHOR_PREFIX: &str = "message-author-";
+/// The list of channels, its number is the open server.
+const CHANNEL_LIST_ID: &str = "channel-list-box";
+/// What stands in its place when no server is open. Groups have a member list
+/// too.
+const DM_LIST_ID: &str = "dm-list-box";
+/// A person in the member list, its number is the person.
+const MEMBER_ID: &str = "member";
+const MEMBER_LIST_ID: &str = "member-list";
+/// A profile, the element around a dot is the whole role there.
+const PROFILE_ID: &str = "profile-body";
 const ACTION_COPY: &str = "role-dot-copy";
-const ACTION_POPOUT_COPY: &str = "role-dot-popout-copy";
-const MAX_ROLE_DOT_CACHE: usize = 512;
+const MAX_COLORS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
 pub struct BetterRoleDotSettings {
    #[setting(
       key = "bothStyles",
       label = "Both Styles",
-      description = "Show both role dot and coloured names",
+      description = "Color names in chat and in the member list too, not only the role dot",
       default = false
    )]
    pub both_styles:                       bool,
    #[setting(
       key = "copyRoleColorInProfilePopout",
       label = "Copy Role Color In Profile Popout",
-      description = "Allow click on role dot in profile popout to copy role color",
+      description = "Also copy the color when you click a role's dot on a profile",
       default = false
    )]
    pub copy_role_color_in_profile_popout: bool,
 }
 
-#[derive(Debug, Default)]
-struct U64ColorCache {
-   map:   HashMap<u64, u32>,
-   order: VecDeque<u64>,
+/// Which place is open on the left, so member-list colors stay on their server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Open {
+   #[default]
+   Unknown,
+   Guild(u64),
+   Dms,
 }
 
-impl U64ColorCache {
-   fn insert(&mut self, key: u64, rgb: u32) {
-      if !self.map.contains_key(&key) {
-         while self.order.len() >= MAX_ROLE_DOT_CACHE {
-            if let Some(old) = self.order.pop_front() {
-               self.map.remove(&old);
+/// What has the color of a dot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Colored {
+   /// The dot itself, by the number of the element it is in.
+   Dot(u64),
+   /// The author of a message.
+   Author(u64),
+   /// A person in the member list of one server, or before the server is known.
+   Member(Option<u64>, u64),
+}
+
+/// The colors of the dots Discord has drawn last.
+#[derive(Debug, Default)]
+struct Colors {
+   map:   HashMap<Colored, u32>,
+   order: VecDeque<Colored>,
+}
+
+impl Colors {
+   /// `true` if the color is not the one that was there.
+   fn insert(&mut self, name: Colored, rgb: u32) -> bool {
+      let old = self.map.insert(name, rgb);
+      if old.is_none() {
+         self.order.push_back(name);
+         if self.order.len() > MAX_COLORS {
+            if let Some(oldest) = self.order.pop_front() {
+               self.map.remove(&oldest);
             }
          }
-         self.order.push_back(key);
       }
-      self.map.insert(key, rgb);
+      old != Some(rgb)
    }
 
-   fn get(&self, key: u64) -> Option<u32> {
-      self.map.get(&key).copied()
-   }
-
-   fn clear(&mut self) {
-      self.map.clear();
-      self.order.clear();
+   fn remove(&mut self, name: &Colored) {
+      if self.map.remove(name).is_some() {
+         self.order.retain(|existing| existing != name);
+      }
    }
 }
 
-pub fn role_dot_copy_color(
-   role_color: u32,
-   in_profile_popout: bool,
-   settings: BetterRoleDotSettings,
-) -> Option<String> {
-   if in_profile_popout && !settings.copy_role_color_in_profile_popout {
-      return None;
-   }
-   format_role_color_hex(role_color)
-}
-
-pub fn build_css(settings: BetterRoleDotSettings) -> String {
-   let mut css = String::from(
-      "/* Phencord: BetterRoleDot */\n\
-         [class*=\"roleDot\"] { cursor: pointer; }\n",
-   );
-   if settings.both_styles {
-      css.push_str(
-         ":root { --phencord-role-dot-both-styles: 1; }\n\
-             [class*=\"username\"][style*=\"color\"] + [class*=\"roleDot\"],\n\
-             [class*=\"roleDot\"] + [class*=\"username\"] {\n\
-               display: inline-flex !important;\n\
-               opacity: 1 !important;\n\
-             }\n",
-      );
-   }
+fn targets(settings: BetterRoleDotSettings) -> Vec<UiTarget> {
+   let id = |id: &str| UiLeafTarget::Id(id.to_owned());
+   let mut targets = vec![
+      UiTarget::Within(id(ROLE_DOT_ID)),
+      UiTarget::Leaf(id(HINT_ID)),
+   ];
    if settings.copy_role_color_in_profile_popout {
-      css.push_str(
-         ":root { --phencord-role-dot-popout-copy: 1; }\n\
-             [class*=\"userPopout\"] [class*=\"roleCircle\"],\n\
-             [class*=\"userPopout\"] [class*=\"roleDot\"] {\n\
-               cursor: copy !important;\n\
-             }\n",
-      );
+      targets.push(UiTarget::Within(id(PROFILE_ID)));
    }
-   css
+   if settings.both_styles {
+      targets.push(UiTarget::Leaf(id(CHANNEL_LIST_ID)));
+      targets.push(UiTarget::Leaf(id(DM_LIST_ID)));
+      targets.push(UiTarget::Leaf(id(MEMBER_ID)));
+   }
+   targets
+}
+
+fn text_scopes(settings: BetterRoleDotSettings) -> Vec<UiTarget> {
+   if !settings.both_styles {
+      return Vec::new();
+   }
+   [MESSAGE_ID, MEMBER_LIST_ID]
+      .map(|id| UiTarget::Leaf(UiLeafTarget::Id(id.to_owned())))
+      .to_vec()
+}
+
+/// The color of the circle in a dot. What is around it has a child.
+fn circle_color(node: &UiNodeSnapshot) -> Option<u32> {
+   let rgba = node.background_rgba.filter(|_| node.child_count == 0)?;
+   (rgba & 0xFF != 0).then_some(rgba >> 8)
+}
+
+fn member_colored(open: Open, user: u64) -> Option<Colored> {
+   match open {
+      Open::Guild(guild) => Some(Colored::Member(Some(guild), user)),
+      Open::Unknown => Some(Colored::Member(None, user)),
+      Open::Dms => None,
+   }
+}
+
+fn name_next_to(node: &UiNodeSnapshot, open: Open) -> Option<Colored> {
+   // From the square the circle is in up to the row.
+   let mut in_line = 0;
+   for around in &node.ancestors {
+      match (around.id_name.as_deref(), around.id_number) {
+         // The author stands in a line of their own. The dot of the message
+         // this one answers has no such line around it.
+         (Some(MESSAGE_ID), Some(message)) if in_line == 3 => {
+            return Some(Colored::Author(message));
+         },
+         (Some(MEMBER_ID), Some(user)) => return member_colored(open, user),
+         (Some("el"), _) => in_line += 1,
+         (None | Some(HINT_ID | "chat-visit-{}"), _) => {},
+         _ => return None,
+      }
+   }
+   None
+}
+
+fn name_in_text(snap: &UiTextSnapshot, open: Open) -> Option<Colored> {
+   let nearest = snap.id_path.last()?;
+   if snap.context == TextContext::MessageAuthor {
+      let message = nearest.strip_prefix(MESSAGE_AUTHOR_PREFIX)?;
+      return message.parse().ok().map(Colored::Author);
+   }
+   // `mh.0.kmember-list-rows.k<user>.kmb-<user>.1.0.0`
+   let (_, user) = nearest.split_once(".kmb-")?;
+   let user = user.split('.').next()?.parse().ok()?;
+   member_colored(open, user)
 }
 
 #[phencord_sdk::plugin_v2(
     id = "betterRoleDot",
     name = "BetterRoleDot",
-    description = "Copy role colour on RoleDot (accessibility setting) click. Also allows using both RoleDot and coloured names simultaneously",
+    description = "Copies a role's color code when you click its dot, and can color names in chat and in the member list as well",
     authors = ["aerosstube"],
     tags = ["Roles", "Appearance"],
     default_enabled = false,
     requires_restart = false,
-    needs = [DynamicTheme, UiSurface],
+    needs = [Notifications],
     needs_v2 = [UiTapLayout, UiTapText, UiTapMouse, ClipboardWrite],
-    hooks = [UiLayout, UiText, UiMouse, UiAction],
+    hooks = [UiLayout, UiText, UiMouse],
 )]
 #[derive(Debug, Default)]
 pub struct BetterRoleDot {
    enabled:        bool,
-   msg_colors:     U64ColorCache,
-   wrapper_colors: U64ColorCache,
-}
-
-impl BetterRoleDot {
-   pub fn apply_enable(
-      &mut self,
-      cx: &mut CxV2<'_, BetterRoleDotSettings>,
-   ) -> Result<(), PluginError> {
-      self.enabled = true;
-      let css = build_css(*cx.settings());
-      let _ = cx.ui().set_css(&css);
-      cx.ui_tap().set_ui_targets(&role_dot_targets())?;
-      cx.ui_tap().set_ui_text_scopes(&role_dot_text_scopes())?;
-      Ok(())
-   }
-
-   pub fn apply_disable(&mut self, cx: &mut CxV2<'_, BetterRoleDotSettings>) {
-      self.enabled = false;
-      self.msg_colors.clear();
-      self.wrapper_colors.clear();
-      let _ = cx.ui_tap().set_ui_targets(&[]);
-      let _ = cx.ui_tap().set_ui_text_scopes(&[]);
-      let _ = cx.ui().clear_css();
-      let _ = cx.ui().clear_semantic_tokens();
-   }
-
-   fn handle_copy_action(
-      &mut self,
-      cx: &mut CxV2<'_, BetterRoleDotSettings>,
-      action_id: &str,
-      target_id: Option<&str>,
-   ) -> bool {
-      let in_popout = match action_id {
-         ACTION_COPY | "1" => false,
-         ACTION_POPOUT_COPY | "2" => true,
-         _ => return false,
-      };
-      let Some(rgb) = target_id.and_then(parse_hex_rgb) else {
-         return false;
-      };
-      if let Some(hex) = role_dot_copy_color(rgb, in_popout, *cx.settings()) {
-         let _ = cx.system().copy_text(&hex);
-         return in_popout;
-      }
-      false
-   }
+   open:           Open,
+   /// The member whose row is laid out, until its dot or its name comes.
+   pending_member: Option<Colored>,
+   colors:         Colors,
 }
 
 impl Plugin for BetterRoleDot {
@@ -218,19 +224,6 @@ impl Plugin for BetterRoleDot {
    fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
       Ok(())
    }
-
-   fn on_setting_changed(
-      &mut self,
-      cx: &mut Cx<'_, Self::Settings>,
-      _key: &str,
-      _value: &phencord_sdk::SettingValue,
-   ) {
-      if !self.enabled {
-         return;
-      }
-      let css = build_css(*cx.settings());
-      let _ = cx.ui().set_css(&css);
-   }
 }
 
 impl PluginV2 for BetterRoleDot {
@@ -239,123 +232,111 @@ impl PluginV2 for BetterRoleDot {
    }
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-      self.apply_enable(cx)
+      self.enabled = true;
+      let settings = *cx.settings();
+      cx.ui_tap().set_ui_targets(&targets(settings))?;
+      cx.ui_tap().set_ui_text_scopes(&text_scopes(settings))?;
+      Ok(())
    }
 
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-      self.apply_disable(cx);
+      *self = Self::default();
+      let _ = cx.ui_tap().set_ui_targets(&[]);
+      let _ = cx.ui_tap().set_ui_text_scopes(&[]);
    }
 
-   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
-      let _ = self.handle_copy_action(cx, &action.action_id, action.target_id.as_deref());
+   fn on_setting_changed_v2(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      _key: &str,
+      _value: &SettingValue,
+   ) {
+      if self.enabled {
+         let settings = *cx.settings();
+         if !settings.both_styles {
+            self.open = Open::Unknown;
+            self.pending_member = None;
+         }
+         let _ = cx.ui_tap().set_ui_targets(&targets(settings));
+         let _ = cx.ui_tap().set_ui_text_scopes(&text_scopes(settings));
+         let _ = cx.ui().request_refresh();
+      }
    }
 
    fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      let settings = *cx.settings();
-      if node.matched_target_idx == TARGET_PROFILE_ROLES_WITHIN
-         || node.matched_target_idx == TARGET_PB_ROLES_LIST_WITHIN
-      {
-         let in_hosted_roles = has_ancestor(&node.ancestors, HOSTED_ROLES_MSG_ID)
-            && ancestor_number(&node.ancestors, "el").is_some();
-         let in_pb_roles = has_ancestor(&node.ancestors, PB_ROLES_LIST_ID);
-         if !settings.copy_role_color_in_profile_popout
-            || node.id_name.is_some()
-            || node.label.is_some()
-            || node.automation_id.is_some()
-            || node.child_count > 1
-            || !(in_hosted_roles || in_pb_roles)
-            || !in_profile_surface(node)
-         {
+      if node.matched_target_idx == 0 {
+         let Some(rgb) = circle_color(node) else {
             return Vec::new();
+         };
+         // The circle is in a square, and that is in what gets clicked.
+         let dot = node.ancestors.get(1).and_then(|around| around.id_number);
+         let next_to = cx
+            .settings()
+            .both_styles
+            .then(|| name_next_to(node, self.open))
+            .flatten();
+         if next_to.is_some() && next_to == self.pending_member {
+            self.pending_member = None;
          }
-         let Some(rgb) = rgba_to_rgb(node.background_rgba) else {
-            return Vec::new();
-         };
-         let Some(hex) = role_dot_copy_color(rgb, true, settings) else {
-            return Vec::new();
-         };
-         return vec![UiOp::AttachMouseDown(UiMouseBinding {
-            action_id:    ACTION_POPOUT_COPY.to_owned(),
-            button:       MouseButton::Left,
-            phase:        DispatchPhase::Bubble,
-            target_id:    Some(hex),
-            payload_json: None,
-         })];
-      }
-
-      let rgb = match rgba_to_rgb(node.background_rgba) {
-         Some(rgb) => {
-            if node.matched_target_idx == TARGET_HOSTED_ROLE_DOT {
-               if let Some(wrapper_id) = ancestor_number(&node.ancestors, "el") {
-                  self.wrapper_colors.insert(wrapper_id, rgb);
-               }
-               if settings.both_styles {
-                  if let Some(msg_id) = ancestor_message_id(&node.ancestors) {
-                     self.msg_colors.insert(msg_id, rgb);
-                  }
-               }
-               return Vec::new();
+         for colored in dot.map(Colored::Dot).into_iter().chain(next_to) {
+            // Both were there before the circle.
+            if self.colors.insert(colored, rgb) {
+               let _ = cx.ui().request_refresh();
             }
-            rgb
-         },
-         None => {
-            let Some(wrapper_id) = node.id_number else {
-               return Vec::new();
-            };
-            let Some(rgb) = self.wrapper_colors.get(wrapper_id) else {
-               return Vec::new();
-            };
-            rgb
-         },
-      };
-
-      if settings.both_styles {
-         if let Some(msg_id) = ancestor_message_id(&node.ancestors) {
-            self.msg_colors.insert(msg_id, rgb);
          }
-      }
-      let in_popout = is_profile_popout_role_dot(node);
-      let Some(hex) = role_dot_copy_color(rgb, in_popout, settings) else {
          return Vec::new();
-      };
-      let action_id = if in_popout {
-         ACTION_POPOUT_COPY
-      } else {
-         ACTION_COPY
-      };
-      let binding = UiMouseBinding {
-         action_id:    action_id.to_owned(),
-         button:       MouseButton::Left,
-         phase:        DispatchPhase::Bubble,
-         target_id:    Some(hex),
-         payload_json: None,
-      };
-      vec![
-         UiOp::AttachClick(binding.clone()),
-         UiOp::AttachMouseDown(binding),
-      ]
+      }
+      match (node.id_name.as_deref(), node.id_number) {
+         (Some(CHANNEL_LIST_ID), Some(guild)) => {
+            self.open = Open::Guild(guild);
+            return Vec::new();
+         },
+         (Some(DM_LIST_ID), _) => {
+            self.open = Open::Dms;
+            return Vec::new();
+         },
+         (Some(MEMBER_ID), Some(user)) => {
+            self.pending_member = member_colored(self.open, user);
+            return Vec::new();
+         },
+         _ => {},
+      }
+      // Discord does not tell the dot itself about clicks.
+      node
+         .id_number
+         .and_then(|id| self.colors.map.get(&Colored::Dot(id)))
+         .map(|rgb| {
+            UiOp::AttachMouseDown(UiMouseBinding {
+               action_id:    ACTION_COPY.to_owned(),
+               button:       MouseButton::Left,
+               phase:        DispatchPhase::Bubble,
+               target_id:    Some(format!("#{rgb:06x}")),
+               payload_json: None,
+            })
+         })
+         .into_iter()
+         .collect()
    }
 
    fn on_ui_text(
       &mut self,
-      cx: &mut CxV2<'_, Self::Settings>,
+      _cx: &mut CxV2<'_, Self::Settings>,
       snap: &UiTextSnapshot,
    ) -> Vec<UiTextOp> {
-      if !cx.settings().both_styles {
-         return Vec::new();
-      }
-      if !is_author_name_text(&snap.id_path, &snap.text, snap.context) {
-         return Vec::new();
-      }
-      let Some(msg_id) = path_message_id(&snap.id_path) else {
+      let Some(name) = name_in_text(snap, self.open) else {
          return Vec::new();
       };
-      let Some(rgb) = self.msg_colors.get(msg_id) else {
-         return Vec::new();
-      };
-      vec![UiTextOp::SetColor(UiColor::Rgba(
-         ((rgb & 0x00FF_FFFF) << 8) | 0xFF,
-      ))]
+      // The dot comes before the name. A row without one has lost its role.
+      if self.pending_member == Some(name) {
+         self.colors.remove(&name);
+      }
+      self
+         .colors
+         .map
+         .get(&name)
+         .map(|rgb| UiTextOp::SetColor(UiColor::Rgba((rgb << 8) | 0xFF)))
+         .into_iter()
+         .collect()
    }
 
    fn on_ui_mouse_action(
@@ -363,9 +344,20 @@ impl PluginV2 for BetterRoleDot {
       cx: &mut CxV2<'_, Self::Settings>,
       ev: &UiMouseEvent,
    ) -> UiMouseVerdict {
-      let stop = self.handle_copy_action(cx, &ev.action_id, ev.target_id.as_deref());
+      let color = ev
+         .target_id
+         .as_deref()
+         .filter(|_| ev.action_id == ACTION_COPY);
+      if let Some(color) = color {
+         if cx.system().copy_text(color).is_ok() {
+            let _ = cx
+               .system()
+               .show_typed_toast(&format!("Copied {color}"), ToastKind::Success);
+         }
+      }
       UiMouseVerdict {
-         stop_propagation: stop,
+         // The member under the dot would open their profile.
+         stop_propagation: color.is_some(),
       }
    }
 }

@@ -1,5 +1,5 @@
-//! Unit tests for the host-resident + catalog inventory, schema validation,
-//! dependencies, and legacy aliases.
+//! Unit tests for the host-resident inventory, schema validation, dependencies,
+//! legacy aliases, and plugins that were removed.
 
 use std::collections::HashSet;
 
@@ -11,18 +11,39 @@ use crate::plugins::api::{
    SettingKind,
 };
 
+/// Plugins that were removed because Discord Phoenix has no web page for them
+/// to work on, or has the feature itself. Settings files still name them, so an
+/// id must not be used for another plugin.
+pub(crate) const REMOVED_IDS: &[&str] = &[
+   "addAttachments",
+   "consoleJanitor",
+   "consoleShortcuts",
+   "copyUserURLs",
+   "crashHandler",
+   "f8break",
+   "fixCodeblockGap",
+   "gifProviderSwitcher",
+   "noDevtoolsWarning",
+   "noMiddleClickPaste",
+   "noOnboardingDelay",
+   "permissionFreeWill",
+   "reactErrorDecoder",
+   "spotifyCrack",
+   "themeAttributes",
+];
+
 #[test]
-fn inventory_has_20_host_entries_and_valid_schema() {
+fn only_fakenitro_and_the_embeds_are_native_and_have_a_valid_schema() {
    let native = all_native_specs();
    let all = all_specs_including_fakenitro();
 
-   assert_eq!(
-      all.len(),
-      20,
-      "expected 20 host entries (1 FakeNitro + 2 embed plugins + 16 user catalog + 1 hidden noMiddleClickPaste), got {}",
-      all.len()
-   );
-   assert_eq!(native.len(), 19);
+   let ids: Vec<&str> = all.iter().map(|spec| spec.id).collect();
+   assert_eq!(ids, [
+      "fakeNitro",
+      "fixSpotifyEmbeds.desktop",
+      "betterYoutubeEmbeds.desktop"
+   ]);
+   assert_eq!(native.len(), 2);
 
    let mut seen_ids = HashSet::with_capacity(all.len());
    let mut duplicate_ids = Vec::new();
@@ -240,83 +261,10 @@ fn legacy_aliases_resolve_cleanly_in_canonical_id_find_spec_and_is_enabled() {
 }
 
 #[test]
-fn plugin_support_lists_are_valid_disjoint_and_accurate() {
-   use std::collections::HashMap;
-
-   use super::{
-      support::{
-         NOT_YET_WORKING_IDS,
-         UNSUPPORTED_ON_PHOENIX_IDS,
-      },
-      tests_lifecycle::TestEnvGuard,
-   };
-   use crate::plugins::api::PluginSpec;
+fn fakenitro_works_and_removed_plugins_stay_out_of_the_registry() {
+   use super::tests_lifecycle::TestEnvGuard;
 
    let _env = TestEnvGuard::acquire();
-
-   let all = all_specs_including_fakenitro();
-   let by_id: HashMap<&str, &PluginSpec> = all.iter().map(|s| (s.id, *s)).collect();
-
-   let mut seen = HashSet::new();
-   for &id in UNSUPPORTED_ON_PHOENIX_IDS {
-      let spec = by_id
-         .get(id)
-         .unwrap_or_else(|| panic!("unknown plugin id in UNSUPPORTED_ON_PHOENIX_IDS: {id}"));
-      assert!(
-         !spec.required && !spec.hidden,
-         "unexpected core/hidden id {id}"
-      );
-      assert!(
-         seen.insert(id),
-         "duplicate plugin id in support lists: {id}"
-      );
-      assert_eq!(plugin_support(id), PluginSupport::UnsupportedOnPhoenix);
-      assert!(!plugin_support(id).is_working());
-      assert!(plugin_support(id).card_badge().is_some());
-      assert!(plugin_support(id).modal_notice().is_some());
-   }
-
-   for &id in NOT_YET_WORKING_IDS {
-      let spec = by_id
-         .get(id)
-         .unwrap_or_else(|| panic!("unknown plugin id in NOT_YET_WORKING_IDS: {id}"));
-      assert!(!spec.hidden, "a hidden plugin has no card to mark: {id}");
-      assert!(
-         seen.insert(id),
-         "duplicate/overlapping plugin id in support lists: {id}"
-      );
-      assert_eq!(plugin_support(id), PluginSupport::NotYetWorking);
-      assert!(!plugin_support(id).is_working());
-      assert_eq!(plugin_support(id).card_badge(), Some("Not working yet"));
-      assert!(plugin_support(id).modal_notice().is_some());
-   }
-
-   for &id in super::support::BUILT_INTO_DISCORD_IDS {
-      let spec = by_id
-         .get(id)
-         .unwrap_or_else(|| panic!("unknown plugin id in BUILT_INTO_DISCORD_IDS: {id}"));
-      assert!(
-         !spec.hidden && spec.capabilities.is_empty(),
-         "{id} must have a card and no hooks"
-      );
-      assert!(
-         seen.insert(id),
-         "duplicate/overlapping plugin id in support lists: {id}"
-      );
-      assert_eq!(plugin_support(id), PluginSupport::BuiltIntoDiscord);
-      assert!(!plugin_support(id).is_working());
-      assert_eq!(plugin_support(id).card_badge(), Some("Built into Discord"));
-   }
-   // Reclassified Wave 3 findings: Discord already saves voice messages and
-   // renders onboarding with zero click delay.
-   assert_eq!(
-      plugin_support("voiceDownload"),
-      PluginSupport::BuiltIntoDiscord
-   );
-   assert_eq!(
-      plugin_support("noOnboardingDelay"),
-      PluginSupport::BuiltIntoDiscord
-   );
 
    // Spot-check the sole host-resident native plugin after core/api cleanup.
    for id in ["fakeNitro", "fakenitro"] {
@@ -329,12 +277,6 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
       assert!(plugin_support(id).card_badge().is_none());
       assert!(plugin_support(id).modal_notice().is_none());
    }
-
-   // Hidden platform-unavailable marker stays unavailable on every platform.
-   assert!(
-      plugin_support("noMiddleClickPaste").is_unavailable_on_platform(),
-      "noMiddleClickPaste should be unavailable on this platform"
-   );
 
    // Retired native/pseudo-plugin IDs and Wave 3 WASM-migrated IDs must not
    // remain in the native registry.
@@ -357,10 +299,36 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
       "_core/settings",
       "_core/noTrack",
       "_core/supportHelper",
+   ]
+   .iter()
+   .chain(REMOVED_IDS)
+   {
+      assert!(
+         find_spec(id).is_none(),
+         "{id} should have been removed from native REGISTRY"
+      );
+   }
+}
+
+#[test]
+fn retired_native_plugin_directories_are_removed() {
+   let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+   for retired in [
+      "catalog",
+      "chat_input",
+      "core_api",
+      "css_theming",
+      "message_pipeline",
+      "network_urls",
+      "notifications_state",
+      "permissions_rpc_dev",
+      "ui_rendering_a",
+      "ui_rendering_b",
+      "voice_audio",
    ] {
       assert!(
-         !by_id.contains_key(id),
-         "{id} should have been removed from native REGISTRY"
+         !root.join(retired).exists(),
+         "retired native plugin dir must be removed: plugins/{retired}"
       );
    }
 }

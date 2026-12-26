@@ -13,6 +13,7 @@ use crate::ui_tap::{
    table::{
       Hit,
       Learned,
+      MAX_PARENT_LEVELS,
       Names,
       Table,
       id_key,
@@ -216,6 +217,19 @@ pub(super) fn learn(
       }
    }
    new
+}
+
+/// Keys of what is around a `Div` that Discord lays out in a pass of its own,
+/// like the picture of an attachment. No frames are around it then, so they
+/// come from the `ids` in its path, nearest first.
+pub(super) fn keys_from_path<'n>(
+   ids: impl Iterator<Item = (&'n str, Option<u64>)>,
+) -> [Option<u64>; MAX_PARENT_LEVELS] {
+   let mut up = [None; MAX_PARENT_LEVELS];
+   for (slot, (name, number)) in up.iter_mut().zip(ids) {
+      *slot = Some(id_key(name, number));
+   }
+   up
 }
 
 /// Text scopes a `Div` gets from around it: its parent's. A list row is laid

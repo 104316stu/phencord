@@ -152,17 +152,22 @@ pub(super) unsafe fn init(base_live: usize, sigs: &Wave3HookSigs) {
 
 /// Returns `true` when `ChatPaneOps` direct Reply/Edit dispatch is ready on
 /// this target.
-#[allow(dead_code)]
 pub(crate) fn is_available() -> bool {
-   #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-   {
-      app::addrs_if_ready().is_some_and(|a| composer::has_pane_addrs(&a))
-         && chat_ops_addrs().is_some()
-   }
-   #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-   {
-      false
-   }
+   #[cfg(test)]
+   let set_by_a_test = test_hook::is_set();
+   #[cfg(not(test))]
+   let set_by_a_test = false;
+   set_by_a_test || found_in_discord()
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn found_in_discord() -> bool {
+   app::addrs_if_ready().is_some_and(|a| composer::has_pane_addrs(&a)) && chat_ops_addrs().is_some()
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn found_in_discord() -> bool {
+   false
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -306,6 +311,11 @@ pub(crate) mod test_hook {
       st.edit_result = edit;
       st.replies.clear();
       st.edits.clear();
+   }
+
+   pub(super) fn is_set() -> bool {
+      let st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      st.reply_result.is_some() || st.edit_result.is_some()
    }
 
    pub(crate) fn take_replies() -> Vec<(u64, u64, bool)> {

@@ -31,15 +31,10 @@ const S_VIEW_SERVER: &str = "view-server-profile";
 const S_VIEW_MAIN: &str = "view-main-profile";
 const S_ACCOUNT_TRIGGER: &str = "user-panel-account-trigger";
 const S_ACCOUNT_TARGET: &str = "account-target";
-const S_MENTION_ICON: &str = "mention-icon";
-const S_MENTION_GUILD_ICON: &str = "mention-guild-icon";
-const S_GAME_MENTION_ICON: &str = "game-mention-icon";
-const S_REPLY_MENTION_ICON: &str = "reply-mention-icon";
 
 #[derive(Clone, Copy)]
 enum Op {
    Text(&'static str),
-   TextTail(&'static str, usize),
    StrSlot(&'static str),
    Pad(usize),
    Ret,
@@ -74,7 +69,7 @@ fn arm64_adrp(rd: u32, pc: u64, target: u64) -> u32 {
 
 fn encode_op(arch: Arch, op: Op, pc: u64, target: u64) -> Vec<u8> {
    match (arch, op) {
-      (Arch::Arm64, Op::Text(_) | Op::TextTail(..) | Op::StrSlot(_)) => {
+      (Arch::Arm64, Op::Text(_) | Op::StrSlot(_)) => {
          words(&[
             arm64_adrp(9, pc, target),
             0x9100_0000 | (((target & 0xFFF) as u32) << 10) | (9 << 5) | 9,
@@ -83,7 +78,7 @@ fn encode_op(arch: Arch, op: Op, pc: u64, target: u64) -> Vec<u8> {
       (Arch::Arm64, Op::Pad(n)) => words(&vec![0xD503_201F; n / 4]),
       (Arch::Arm64, Op::Ret) => words(&[0xD65F_03C0]),
 
-      (Arch::X64, Op::Text(_) | Op::TextTail(..) | Op::StrSlot(_)) => {
+      (Arch::X64, Op::Text(_) | Op::StrSlot(_)) => {
          [&[0x48, 0x8D, 0x15][..], &rel32(pc, 7, target)].concat()
       },
       (Arch::X64, Op::Pad(n)) => vec![0x90; n],
@@ -127,7 +122,7 @@ fn scan_fixture(
    for (_, ops) in program {
       for op in ops {
          match *op {
-            Op::Text(s) | Op::TextTail(s, _) => {
+            Op::Text(s) => {
                intern(&mut rodata, &mut str_vas, s);
             },
             Op::StrSlot(s) => {
@@ -158,7 +153,6 @@ fn scan_fixture(
       for op in ops {
          let target = match *op {
             Op::Text(s) => str_vas.iter().find(|(k, _)| *k == s).unwrap().1,
-            Op::TextTail(s, off) => str_vas.iter().find(|(k, _)| *k == s).unwrap().1 + off as u64,
             Op::StrSlot(s) => slot_vas.iter().find(|(k, _)| *k == s).unwrap().1,
             Op::Pad(_) | Op::Ret => pc,
          };
@@ -316,111 +310,6 @@ fn profile_mentions_defaults_and_field_count_match() {
    assert_eq!(d.open_user_profile_rva, None);
    assert_eq!(d.open_user_profile_drop_rva, None);
    assert_eq!(d.user_panel_account_trigger_rva, None);
-   assert!(d.mention_pill_builder_rvas.is_empty());
-}
-
-fn mention_program(use_slots: bool) -> Prog {
-   let ref_str = |s: &'static str| {
-      if use_slots {
-         Op::StrSlot(s)
-      } else {
-         Op::Text(s)
-      }
-   };
-   vec![
-      ("decoy_icon_and_guild", vec![
-         Op::Pad(0x20),
-         ref_str(S_MENTION_ICON),
-         ref_str(S_MENTION_GUILD_ICON),
-      ]),
-      ("decoy_game_and_icon", vec![
-         Op::Pad(0x20),
-         ref_str(S_GAME_MENTION_ICON),
-         ref_str(S_MENTION_ICON),
-      ]),
-      ("decoy_game_and_guild", vec![
-         Op::Pad(0x20),
-         ref_str(S_GAME_MENTION_ICON),
-         ref_str(S_MENTION_GUILD_ICON),
-      ]),
-      ("decoy_reply_icon", vec![
-         Op::Pad(0x20),
-         ref_str(S_REPLY_MENTION_ICON),
-         ref_str(S_MENTION_GUILD_ICON),
-         ref_str(S_GAME_MENTION_ICON),
-      ]),
-      ("mention_builder_a", vec![
-         Op::Pad(0x40),
-         ref_str(S_GAME_MENTION_ICON),
-         Op::Pad(0x10),
-         ref_str(S_MENTION_ICON),
-         Op::Pad(0x10),
-         ref_str(S_MENTION_GUILD_ICON),
-      ]),
-      ("mention_builder_b", vec![
-         Op::Pad(0x40),
-         ref_str(S_MENTION_ICON),
-         Op::Pad(0x10),
-         ref_str(S_MENTION_GUILD_ICON),
-         Op::Pad(0x10),
-         ref_str(S_GAME_MENTION_ICON),
-      ]),
-   ]
-}
-
-#[test]
-fn resolves_mention_pill_builders_and_rejects_decoys_across_os_formats() {
-   for (format, arch) in targets() {
-      for use_slots in [false, true] {
-         let (sigs, at) = scan_fixture(format, arch, &mention_program(use_slots));
-         let ctx = format!("{format:?}/{arch:?} slots={use_slots}");
-         assert_eq!(
-            sigs.mention_pill_builder_rvas,
-            vec![
-               at("mention_builder_a").unwrap(),
-               at("mention_builder_b").unwrap(),
-            ],
-            "{ctx}"
-         );
-         assert_eq!(sigs.resolved_count(), 1, "{ctx}");
-      }
-   }
-}
-
-#[test]
-fn resolves_tail_merged_mention_icon_and_fails_closed_when_absent() {
-   for (format, arch) in targets() {
-      // Simulate MSVC/LLD suffix pooling: "mention-icon" shares the tail of
-      // "game-mention-icon" at offset +5.
-      let tail_merged: Prog = vec![
-         ("decoy_game_plus_guild_only", vec![
-            Op::Pad(0x20),
-            Op::Text(S_GAME_MENTION_ICON),
-            Op::Text(S_MENTION_GUILD_ICON),
-         ]),
-         ("mention_builder_merged", vec![
-            Op::Pad(0x20),
-            Op::Text(S_GAME_MENTION_ICON),
-            Op::TextTail(S_GAME_MENTION_ICON, 5),
-            Op::Text(S_MENTION_GUILD_ICON),
-         ]),
-      ];
-      let (sigs, at) = scan_fixture(format, arch, &tail_merged);
-      assert_eq!(
-         sigs.mention_pill_builder_rvas,
-         vec![at("mention_builder_merged").unwrap()],
-         "{format:?}/{arch:?}"
-      );
-
-      let mut missing = mention_program(false);
-      missing.retain(|(n, _)| !n.starts_with("mention_builder_"));
-      let (sigs_missing, _) = scan_fixture(format, arch, &missing);
-      assert!(
-         sigs_missing.mention_pill_builder_rvas.is_empty(),
-         "{format:?}/{arch:?}"
-      );
-      assert_eq!(sigs_missing.resolved_count(), 0, "{format:?}/{arch:?}");
-   }
 }
 
 fn arm64_bl(pc: u64, target: u64) -> u32 {

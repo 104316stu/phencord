@@ -33,10 +33,7 @@ use super::{
       REGISTRY,
       canonical_plugin_id,
    },
-   support::{
-      PluginSupport,
-      static_plugin_support,
-   },
+   support::PluginSupport,
 };
 
 /// Target operating system for per-platform availability rules.
@@ -223,15 +220,6 @@ pub(super) fn support_entry(
    platform: TargetPlatform,
    scan: Option<&ScanAvailability>,
 ) -> CachedEntry {
-   let base = static_plugin_support(spec.id);
-   if !base.is_working() {
-      let modal_notice = base.modal_notice();
-      return CachedEntry {
-         support: base,
-         partial: None,
-         modal_notice,
-      };
-   }
    let eval = rules::evaluate(spec, platform, scan);
    match eval.unavailable {
       Some(reason) => {
@@ -263,9 +251,19 @@ pub(super) fn support_entry(
 
 const WASM_AVAILABILITY_IDS: &[&str] = &[
    "readAllNotificationsButton",
+   "betterGifPicker",
    "betterRoleContext",
+   "colorSighted",
+   "customIdle",
+   "dontRoundMyTimestamps",
+   "fixImagesQuality",
+   "moreQuickReactions",
+   "noMosaic",
    "permissionsViewer",
+   "pictureInPicture",
    "showHiddenChannels",
+   "stickerPaste",
+   "superReactionTweaks",
 ];
 
 fn wasm_availability_spec(id: &'static str) -> PluginSpec {

@@ -69,6 +69,7 @@ const ALLOWED_REQUEST_HEADERS: &[&str] = &[
    "content-type",
    "user-agent",
    "authorization",
+   "range",
 ];
 
 /// Hard-forbidden request headers rejected case-insensitively before sending.
@@ -170,7 +171,7 @@ pub const DEFAULT_PUBLIC_HTTP_HOSTS: &[HttpHostRule] = &[
    ),
    host_rule(
       "usrbg.is-hardly.online",
-      &["/users"],
+      &["/usrbg/v2/"],
       HTTP_METHOD_GET,
       false,
    ),
@@ -671,7 +672,7 @@ mod tests {
          "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=abc",
          "https://pronoundb.org/api/v2/lookup?ids=123",
          "https://manti.vendicated.dev/api/reviewdb/users/123/reviews",
-         "https://usrbg.is-hardly.online/users",
+         "https://usrbg.is-hardly.online/usrbg/v2/110000000000000001",
          "https://decor.fieryflames.dev/api/users",
          "https://cdn.decor.fieryflames.dev/hash.png",
          "https://raw.githubusercontent.com/org/repo/main/data.json",
@@ -691,6 +692,18 @@ mod tests {
          validate_http_request(&req(HttpFetchMethod::Get, &overlong), &[]),
          Err(HostError::LimitExceeded)
       );
+   }
+
+   #[test]
+   fn a_plugin_may_ask_for_a_part_of_a_file() {
+      let url = "https://usrbg.is-hardly.online/usrbg/v2/110000000000000001";
+      let mut part = req(HttpFetchMethod::Get, url);
+      part.headers.push(HttpHeader {
+         name:  "Range".to_owned(),
+         value: "bytes=0-0".to_owned(),
+      });
+      let sent = validate_http_request(&part, &[]).expect("allowed").headers;
+      assert_eq!((&*sent[0].name, &*sent[0].value), ("range", "bytes=0-0"));
    }
 
    #[test]

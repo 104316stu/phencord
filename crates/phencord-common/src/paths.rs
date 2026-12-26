@@ -1,8 +1,13 @@
 use std::{
    env,
    ffi::OsString,
-   fs,
+   fs::{
+      self,
+      File,
+      TryLockError,
+   },
    io::{
+      self,
       ErrorKind,
       Read,
    },
@@ -16,6 +21,7 @@ use std::{
 use anyhow::{
    Context,
    Result,
+   bail,
 };
 use sha2::{
    Digest,
@@ -26,6 +32,9 @@ use crate::private_file::is_symlink;
 
 /// Read size of the streaming file hash.
 const HASH_CHUNK_BYTES: usize = 256 * 1024;
+
+/// Locked by the program that changes Discord and the files of Phencord.
+const CHANGES_LOCK: &str = "changes.lock";
 
 /// Cross-platform directory layout for Phencord user data.
 #[derive(Clone, Debug)]
@@ -126,16 +135,35 @@ impl PhencordPaths {
          &self.plugins_dir,
          &self.logs_dir,
       ] {
-         fs::create_dir_all(dir)
-            .with_context(|| format!("failed to create directory {}", dir.display()))?;
-         #[cfg(unix)]
-         {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-               .with_context(|| format!("failed to set permissions on {}", dir.display()))?;
-         }
+         create_private_dir(dir)?;
       }
       Ok(())
+   }
+
+   /// Keeps a second installer or `phencord install` out until the returned
+   /// file is dropped or this program ends. Both would write into the same
+   /// files. Where a file cannot be locked there is `None`, and the work goes
+   /// on.
+   pub fn lock_for_changes(&self) -> Result<Option<File>> {
+      let taken = self
+         .open_changes_lock()
+         .map_err(TryLockError::Error)
+         .and_then(|file| file.try_lock().map(|()| file));
+      lock_or_go_on(taken)
+   }
+
+   fn open_changes_lock(&self) -> io::Result<File> {
+      if !self.root.exists() {
+         create_private_dir(&self.root).map_err(io::Error::other)?;
+      }
+      let path = self
+         .resolve_contained(CHANGES_LOCK)
+         .ok_or(ErrorKind::InvalidInput)?;
+      let mut options = File::options();
+      options.read(true).write(true).create(true).truncate(false);
+      #[cfg(unix)]
+      std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+      options.open(path)
    }
 
    /// Validates `binary_sha256` as ASCII hex (1..=128 chars) and returns the
@@ -226,6 +254,31 @@ impl PhencordPaths {
          return None;
       }
       Some(cur)
+   }
+}
+
+fn create_private_dir(dir: &Path) -> Result<()> {
+   fs::create_dir_all(dir)
+      .with_context(|| format!("failed to create directory {}", dir.display()))?;
+   #[cfg(unix)]
+   {
+      use std::os::unix::fs::PermissionsExt;
+      fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+         .with_context(|| format!("failed to set permissions on {}", dir.display()))?;
+   }
+   Ok(())
+}
+
+fn lock_or_go_on(taken: Result<File, TryLockError>) -> Result<Option<File>> {
+   match taken {
+      Ok(file) => Ok(Some(file)),
+      Err(TryLockError::WouldBlock) => {
+         bail!("Another Phencord installer is still working. Wait until it is done.")
+      },
+      Err(TryLockError::Error(e)) => {
+         log::debug!("a second installer would not be noticed: {e}");
+         Ok(None)
+      },
    }
 }
 
@@ -395,6 +448,36 @@ mod tests {
       );
 
       let _ = fs::remove_dir_all(&base);
+   }
+
+   #[test]
+   fn a_second_installer_waits_for_the_first() {
+      let root = temp_dir("lock").join("home");
+      let p = PhencordPaths::from_root(root.clone());
+      let first = p.lock_for_changes().unwrap();
+      assert!(first.is_some());
+      let refused = p.lock_for_changes().unwrap_err().to_string();
+      assert!(refused.contains("still working"), "{refused}");
+      drop(first);
+      assert!(p.lock_for_changes().unwrap().is_some());
+      assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+
+      let _ = fs::remove_dir_all(root.parent().unwrap());
+   }
+
+   #[test]
+   fn without_a_lock_the_work_goes_on() {
+      let cannot_lock = TryLockError::Error(ErrorKind::Unsupported.into());
+      assert!(lock_or_go_on(Err(cannot_lock)).unwrap().is_none());
+
+      // The folder of Phencord cannot be made.
+      let dir = temp_dir("no-lock");
+      let file = dir.join("file");
+      fs::write(&file, "").unwrap();
+      let p = PhencordPaths::from_root(file.join("home"));
+      assert!(p.lock_for_changes().unwrap().is_none());
+
+      let _ = fs::remove_dir_all(&dir);
    }
 
    #[test]

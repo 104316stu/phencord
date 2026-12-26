@@ -69,6 +69,10 @@ pub struct MockHost {
    pub narrator_utterances:       Vec<NarratorUtterance>,
    pub narrator_stops:            usize,
    pub toasts:                    Vec<(String, String)>,
+   /// How many more toasts pass before the limit. `None` lets all pass.
+   pub toasts_left:               Option<usize>,
+   /// The same for changes in the store.
+   pub store_changes_left:        Option<usize>,
    pub badges:                    BTreeMap<String, UiBadge>,
    pub panel_items:               BTreeMap<String, UiPanelItem>,
    pub menu_items:                BTreeMap<String, UiMenuItem>,
@@ -76,6 +80,14 @@ pub struct MockHost {
    pub semantic_tokens:           Vec<ThemeToken>,
    pub refresh_requests:          usize,
    pub permission_denials:        Vec<String>,
+}
+
+/// Takes one of what is left before a limit.
+fn take_one(left: &mut Option<usize>) -> Result<(), HostError> {
+   if let Some(left) = left {
+      *left = left.checked_sub(1).ok_or(HostError::LimitExceeded)?;
+   }
+   Ok(())
 }
 
 impl MockHost {
@@ -210,6 +222,7 @@ impl HostApi for MockHost {
 
    fn store_set(&mut self, key: &str, value: &str) -> Result<(), HostError> {
       self.require_grant(Grant::LocalStore, "host-store::set")?;
+      take_one(&mut self.store_changes_left)?;
       if key.is_empty() || key.len() > MAX_STORE_KEY_BYTES || value.len() > MAX_STORE_VALUE_BYTES {
          return Err(HostError::LimitExceeded);
       }
@@ -231,6 +244,7 @@ impl HostApi for MockHost {
 
    fn store_remove(&mut self, key: &str) -> Result<(), HostError> {
       self.require_grant(Grant::LocalStore, "host-store::remove")?;
+      take_one(&mut self.store_changes_left)?;
       self.store.remove(key);
       Ok(())
    }
@@ -353,6 +367,7 @@ impl HostApi for MockHost {
 
    fn show_toast(&mut self, title: &str, body: &str) -> Result<(), HostError> {
       self.require_grant(Grant::Notifications, "host-ui::show-toast")?;
+      take_one(&mut self.toasts_left)?;
       self.toasts.push((title.to_owned(), body.to_owned()));
       Ok(())
    }

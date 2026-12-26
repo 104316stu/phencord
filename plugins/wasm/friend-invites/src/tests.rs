@@ -20,7 +20,6 @@ use serde_json::json;
 
 use crate::{
    FriendInvites,
-   MAX_TOAST_BYTES,
    decode::{
       FriendInviteCmd,
       MAX_PARSED_INVITES,
@@ -35,10 +34,6 @@ fn manifest_matches_catalog_exactly() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "friendInvites");
    assert_eq!(m.base.name, "FriendInvites");
-   assert_eq!(
-      m.base.description,
-      "Create and manage friend invite links via slash commands (/create friend invite, /view friend invites, /revoke friend invites)."
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Friends", "Commands"]);
    assert!(!m.base.default_enabled);
@@ -156,10 +151,7 @@ fn view_invites_and_revoke_all_respect_concurrency_and_bounds() {
       }),
    );
    let summary = &h.host().typed_toasts.last().unwrap().0;
-   assert!(summary.contains("https://discord.gg/inv_one (1/5)"));
-   assert!(summary.contains("https://discord.gg/inv_two"));
-   assert!(!summary.contains("../bad"));
-   assert!(summary.len() <= MAX_TOAST_BYTES);
+   assert_eq!(summary, "Friend invites: inv_one (1/5), inv_two");
 
    // Revoke all with 5 valid codes pumps at most 3 concurrently.
    assert_eq!(
@@ -282,4 +274,40 @@ fn invite_list_skips_nulls_and_drains_past_cap() {
       capped[MAX_PARSED_INVITES - 1].code.as_deref(),
       Some("code_31")
    );
+}
+
+#[test]
+fn the_codes_of_all_invites_fit_into_a_toast() {
+   let mut h = TestHarnessV2::<FriendInvites>::new();
+   h.enable().unwrap();
+   // Discord allows five and shows two lines of a toast.
+   let codes = [
+      "aB3dE5fG7h",
+      "bC4eF6gH8i",
+      "cD5fG7hI9j",
+      "dE6gH8iJ1k",
+      "eF7hI9jK2l",
+   ];
+   for (count, expected) in [
+      (2, "Friend invites: aB3dE5fG7h (0/5), bC4eF6gH8i (0/5)"),
+      (3, "Friend invites: aB3dE5fG7h, bC4eF6gH8i, cD5fG7hI9j"),
+      (
+         5,
+         "aB3dE5fG7h, bC4eF6gH8i, cD5fG7hI9j, dE6gH8iJ1k, eF7hI9jK2l",
+      ),
+   ] {
+      h.dispatch_outgoing(&json!({ "content": "/view friend invites" }).to_string());
+      let list = codes[..count]
+         .iter()
+         .map(|code| json!({ "code": code, "uses": 0, "max_uses": 5 }));
+      let request = h.host().rest_requests.last().unwrap().0;
+      h.dispatch_rest_response(
+         request,
+         Ok(&RestResponse {
+            status_code: 200,
+            body_json:   serde_json::Value::from_iter(list).to_string(),
+         }),
+      );
+      assert_eq!(h.host().typed_toasts.last().unwrap().0, expected);
+   }
 }

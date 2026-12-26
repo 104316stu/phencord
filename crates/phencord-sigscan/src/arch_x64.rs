@@ -1,71 +1,95 @@
-use std::collections::HashSet;
+use std::{
+   collections::HashSet,
+   ops::Range,
+};
 
 use crate::image::{
    CodeRef,
    Section,
 };
 
+/// Decodes a RIP-relative `LEA` / `MOV` / SSE load whose opcode byte
+/// (`48`/`4C`/`0F`) is at `bytes[i]`, returning `(insn_start_off, target_va)`.
+#[inline(always)]
+pub(crate) fn reference_at(bytes: &[u8], base_va: u64, i: usize) -> Option<(usize, u64)> {
+   let tail = bytes.get(i..)?;
+   let b0 = *tail.first()?;
+   let insn_start = if (b0 & 0xFB) == 0x48 {
+      if tail.len() < 7 {
+         return None;
+      }
+      if !(((tail[1] == 0x8D) | (tail[1] == 0x8B)) & ((tail[2] & 0xC7) == 0x05)) {
+         return None;
+      }
+      i
+   } else if b0 == 0x0F {
+      if tail.len() < 7 {
+         return None;
+      }
+      let op = tail[1];
+      if !(((op == 0x10) | (op == 0x28) | (op == 0x6F)) & ((tail[2] & 0xC7) == 0x05)) {
+         return None;
+      }
+      sse_insn_start(bytes, i, op)?
+   } else {
+      return None;
+   };
+   let disp = i32::from_le_bytes(tail[3..7].try_into().unwrap()) as i64;
+   let next_rip = base_va + (i + 7) as u64;
+   Some((insn_start, (next_rip as i64).wrapping_add(disp) as u64))
+}
+
 /// Scans x86-64 code for RIP-relative `LEA` / `MOV` / SSE load references to
 /// any VA in `targets`.
 pub fn find_references(code: &Section<'_>, targets: &HashSet<u64>) -> Vec<CodeRef> {
+   find_references_with(code, targets, crate::index::workers_for(code.bytes.len()))
+}
+
+pub(crate) fn find_references_with(
+   code: &Section<'_>,
+   targets: &HashSet<u64>,
+   workers: usize,
+) -> Vec<CodeRef> {
    if targets.is_empty() || code.bytes.len() < 7 {
       return Vec::new();
    }
 
    let min_t = *targets.iter().min().unwrap();
    let max_t = *targets.iter().max().unwrap();
-
-   let mut refs = Vec::new();
    let bytes = code.bytes;
    let base_va = code.va;
+   let limit = bytes.len() - 6;
 
-   // Fast byte scan for RIP-relative addressing (ModRM mod=00, rm=101 ->
-   // (b & 0xc7) == 0x05):
-   // - REX.W (0x48/0x4c) + LEA (0x8d) / MOV (0x8b)
-   // - [66|F2|F3] [REX] 0F (10|28) (movups/movupd/movss/movsd/movaps/movapd)
-   // - (66|F3) [REX] 0F 6F (movdqa/movdqu)
-   // SSE forms match at the `0F` byte so preceding prefixes cannot emit
-   // duplicate hits.
-   for i in 0..bytes.len() - 6 {
-      let b0 = bytes[i];
-      let insn_start = if b0 == 0x48 || b0 == 0x4C {
-         let op = bytes[i + 1];
-         if op != 0x8D && op != 0x8B {
-            continue;
+   let parts = crate::index::split_work_with(limit, workers, |range: Range<usize>| {
+      scan_x64_refs_range(base_va, bytes, range, targets, min_t, max_t)
+   });
+   parts.into_iter().flatten().collect()
+}
+
+fn scan_x64_refs_range(
+   base_va: u64,
+   bytes: &[u8],
+   range: Range<usize>,
+   targets: &HashSet<u64>,
+   min_t: u64,
+   max_t: u64,
+) -> Vec<CodeRef> {
+   let mut refs = Vec::new();
+   for i in range {
+      if let Some((insn_start, cand)) = reference_at(bytes, base_va, i) {
+         if cand >= min_t && cand <= max_t && targets.contains(&cand) {
+            refs.push(CodeRef {
+               insn_va:   base_va + insn_start as u64,
+               target_va: cand,
+            });
          }
-         i
-      } else if b0 == 0x0F {
-         let op = bytes[i + 1];
-         if op != 0x10 && op != 0x28 && op != 0x6F {
-            continue;
-         }
-         let Some(start) = sse_insn_start(bytes, i, op) else {
-            continue;
-         };
-         start
-      } else {
-         continue;
-      };
-      let modrm = bytes[i + 2];
-      if (modrm & 0xC7) != 0x05 {
-         continue;
-      }
-      let disp = i32::from_le_bytes(bytes[i + 3..i + 7].try_into().unwrap()) as i64;
-      let next_rip = base_va + (i + 7) as u64;
-      let cand = (next_rip as i64).wrapping_add(disp) as u64;
-      if cand >= min_t && cand <= max_t && targets.contains(&cand) {
-         refs.push(CodeRef {
-            insn_va:   base_va + insn_start as u64,
-            target_va: cand,
-         });
       }
    }
-
    refs
 }
 
 #[inline]
-fn sse_insn_start(bytes: &[u8], op_0f_idx: usize, op: u8) -> Option<usize> {
+pub(crate) fn sse_insn_start(bytes: &[u8], op_0f_idx: usize, op: u8) -> Option<usize> {
    let mut start = op_0f_idx;
    if start >= 1 && (0x40..=0x4F).contains(&bytes[start - 1]) {
       start -= 1;

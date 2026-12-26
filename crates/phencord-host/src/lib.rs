@@ -9,7 +9,10 @@ pub(crate) mod actions;
 #[forbid(unsafe_code)] mod boot_gate;
 mod bootstrap;
 #[forbid(unsafe_code)] pub(crate) mod diagnostics;
+#[forbid(unsafe_code)] mod gallery;
 mod gpui;
+mod holiday;
+mod lying_snow;
 pub(crate) mod menus;
 pub(crate) mod narrator;
 mod native_input;
@@ -31,11 +34,15 @@ pub(crate) mod spotify;
 #[forbid(unsafe_code)] pub(crate) mod spotify_session;
 #[forbid(unsafe_code)] pub(crate) mod startup_timings;
 pub(crate) mod system_badge;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod test_hooks;
 pub(crate) mod theme_fonts;
 mod theme_hook;
 pub(crate) mod theme_node;
 pub(crate) mod theme_paint;
 pub(crate) mod ui_tap;
+mod wallpaper;
 #[forbid(unsafe_code)] pub(crate) mod wasm_bridge;
 #[forbid(unsafe_code)] pub(crate) mod wasm_v2_io;
 #[forbid(unsafe_code)] mod watcher;
@@ -50,6 +57,7 @@ mod watcher_own_tests;
 mod watcher_tests;
 #[cfg(windows)] pub(crate) mod win_pipe;
 #[cfg(all(test, windows))] pub(crate) mod win_pipe_test;
+mod window_backdrop;
 
 pub(crate) use bootstrap::{
    apply_all_user_config,

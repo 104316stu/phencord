@@ -23,7 +23,7 @@ use url_text::{
 #[phencord_sdk::plugin(
     id = "clearURLs",
     name = "ClearURLs",
-    description = "Automatically removes tracking elements from URLs you send",
+    description = "Strips tracking parts from links in messages you send or edit",
     authors = ["aerosstube"],
     tags = ["Privacy", "Utility"],
     default_enabled = false,

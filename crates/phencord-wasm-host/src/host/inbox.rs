@@ -123,6 +123,9 @@ pub(super) enum Message {
    /// One of the servers of a long account. Hook calls do not wait until the
    /// plugin has read them all, only for the one their message is from.
    Server(Arc<GatewayEvent>),
+   /// JSON of a message Discord read before the plugin started. Hook calls do
+   /// not wait for these.
+   Heard(Arc<str>),
    /// An answer Discord got to a request of its own.
    Rest(Arc<RestInterceptEvent>),
    Answer(Answer),
@@ -135,6 +138,7 @@ impl Message {
             event.payload_json.len()
          },
          Self::Long(event) => event.whole().payload_json.len(),
+         Self::Heard(message) => message.len(),
          Self::Rest(event) => event.body_json.len(),
          Self::Answer(answer) => answer.bytes(),
       }
@@ -221,7 +225,10 @@ impl Inbox {
 
    /// Whether a hook call goes ahead of what waits.
    pub(super) fn lets_calls_ahead(&self) -> bool {
-      matches!(self.messages.front(), Some(Message::Server(_)))
+      matches!(
+         self.messages.front(),
+         Some(Message::Server(_) | Message::Heard(_))
+      )
    }
 
    pub(super) fn waiting(&self) -> Option<Waiting> {

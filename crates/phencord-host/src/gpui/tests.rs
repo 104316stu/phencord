@@ -1,12 +1,19 @@
 use std::{
+   cell::Cell,
+   ffi::c_void,
    fs,
-   sync::PoisonError,
+   sync::{
+      Mutex,
+      PoisonError,
+   },
 };
 
 use phencord_common::{
    PhencordConfig,
    PhencordPaths,
 };
+use phencord_sigscan::StyleOffsets;
+use serde_json::json;
 
 #[cfg(unix)]
 use super::net_backup::{
@@ -15,10 +22,13 @@ use super::net_backup::{
    write_file_atomic_private,
 };
 use super::{
+   builder::{
+      Builder,
+      UI_IMG_ELEMENT_ID,
+   },
    callbacks::{
       ACTION_MD_VTBL,
       BACKDROP_MD_VTBL,
-      RESTART_MD_VTBL,
    },
    net_backup::{
       MAX_QUICKCSS_BYTES,
@@ -32,17 +42,20 @@ use super::{
    },
    raw_div::{
       INTERNED,
+      RawDiv,
+      RawImg,
       RawSelectOption,
       SharedString,
       SharedStringStatic,
       shared_string_to_str,
    },
+   symbols::GpuiSymbols,
 };
+use crate::plugins::api::Ui;
 
 #[test]
 fn mouse_down_box_vtables_have_zero_size_to_skip_discord_dealloc() {
    assert_eq!(BACKDROP_MD_VTBL.size, 0);
-   assert_eq!(RESTART_MD_VTBL.size, 0);
    assert_eq!(ACTION_MD_VTBL.size, 0);
 }
 
@@ -257,6 +270,35 @@ fn apply_settings_json_preserves_security_fields_validates_backdrop_and_clears_q
 }
 
 #[test]
+fn old_backup_that_names_removed_plugins_is_restored() {
+   let ids = crate::plugins::tests_inventory::REMOVED_IDS;
+   let root = std::env::temp_dir().join(format!("phencord-old-backup-{}", std::process::id()));
+   let paths = PhencordPaths::from_root(root.clone());
+   paths.ensure_dirs().expect("create temp dirs");
+
+   let mut config = serde_json::to_value(PhencordConfig::default()).unwrap();
+   for &id in ids {
+      config["plugins"][id] = json!(true);
+      config["plugin_settings"][id] = json!({ "provider": "giphy" });
+   }
+   config["plugins"]["petpet"] = json!(true);
+   config["favorite_plugins"] = json!(ids);
+   let backup = json!({ "version": "0.3.6", "exported_at_unix": 123, "config": config });
+   let restored = apply_settings_json(&paths, &backup.to_string());
+   let saved = PhencordConfig::load_or_default(&paths.config_file);
+   let _ = fs::remove_dir_all(&root);
+
+   restored.expect("an old backup must be accepted");
+   let saved = saved.unwrap();
+   assert_eq!(saved.plugins.get("petpet"), Some(&true));
+   for &id in ids {
+      assert_eq!(saved.plugins.get(id), Some(&true), "{id}");
+      assert!(saved.plugin_settings.contains_key(id), "{id}");
+   }
+   assert_eq!(saved.favorite_plugins, ids);
+}
+
+#[test]
 fn url_and_filename_sanitizers_block_ssrf_and_injection() {
    assert!(
       validate_public_https_url("https://raw.githubusercontent.com/u/r/main/t.theme.css").is_ok()
@@ -391,6 +433,32 @@ fn select_tab_closes_theme_modal_when_switching_to_plugins() {
       !has_active_modal(),
       "switching from Themes to Plugins must dismiss open ThemeInfo modal"
    );
+}
+
+/// Discord draws no last frame of the settings when they close.
+#[test]
+fn settings_open_again_without_the_plugin_that_was_open_in_them() {
+   use super::state::{
+      ModalState,
+      OPEN_PLUGIN_MODAL,
+      PluginModal,
+      Tab,
+      has_active_modal,
+      select_tab,
+   };
+
+   let _input_guard = crate::native_input::INPUT_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   select_tab(Tab::Plugins);
+   *OPEN_PLUGIN_MODAL
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = Some(ModalState::Open(PluginModal::PluginInfo(
+      "dearrow".to_owned(),
+   )));
+   crate::settings::note_closed();
+   select_tab(Tab::Plugins);
+   assert!(!has_active_modal());
 }
 
 #[test]
@@ -760,30 +828,16 @@ fn clamp_img_metrics_clamps_bounds_and_non_finite_values() {
    assert_eq!(clamp_img_metrics(f32::INFINITY, 5.0), (16.0, 5.0));
 }
 
-#[test]
-fn push_img_url_does_not_intern_url_or_id_and_clamps_style() {
-   use std::{
-      ffi::c_void,
-      sync::Mutex,
-   };
+/// The address, its place in memory and the id of the picture built last.
+static SEEN: Mutex<(Option<String>, Option<usize>, Option<String>)> =
+   Mutex::new((None, None, None));
 
-   use phencord_sigscan::StyleOffsets;
+thread_local! {
+   static CHILDREN: Cell<usize> = const { Cell::new(0) };
+}
 
-   use super::{
-      builder::{
-         Builder,
-         UI_IMG_ELEMENT_ID,
-      },
-      raw_div::{
-         RawDiv,
-         RawImg,
-      },
-      symbols::GpuiSymbols,
-   };
-
-   static SEEN: Mutex<(Option<String>, Option<usize>, Option<String>)> =
-      Mutex::new((None, None, None));
-
+/// Builders that build nothing.
+fn mock_symbols() -> &'static GpuiSymbols {
    unsafe extern "C" fn mock_from_url(ptr: *const u8, len: usize) -> *mut c_void {
       let s = std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) })
          .unwrap()
@@ -825,6 +879,7 @@ fn push_img_url_does_not_intern_url_or_id_and_clamps_style() {
       _p: *mut RawDiv,
       _c: *mut RawDiv,
    ) -> *mut RawDiv {
+      CHILDREN.set(CHILDREN.get() + 1);
       out
    }
    unsafe extern "C" fn mock_div_any(
@@ -885,6 +940,8 @@ fn push_img_url_does_not_intern_url_or_id_and_clamps_style() {
       img_from_url:              Some(mock_from_url),
       img_into_element:          Some(mock_into_elem),
       div_child_img:             Some(mock_child_img),
+      img_file_kind:             None,
+      img_object_fit:            None,
       select_new:                None,
       select_options:            None,
       select_options_takes_vec:  false,
@@ -899,7 +956,7 @@ fn push_img_url_does_not_intern_url_or_id_and_clamps_style() {
       div_push_any:              None,
       interactivity_occlude_off: None,
       mouse_down_vec_off:        None,
-      mouse_up_vec_off:          None,
+      mouse_up_vec_off: None,
       raw_vec_grow:              None,
       hitbox_is_hovered:         None,
       text_block:                mock_text,
@@ -959,14 +1016,36 @@ fn push_img_url_does_not_intern_url_or_id_and_clamps_style() {
       }),
       style_font_family_off:     None,
    };
+   &SYM
+}
 
-   let before = INTERNED
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .len();
+/// Without the whole row the parts before it would leak, in every frame.
+#[test]
+fn a_row_goes_without_a_picture_that_cannot_be_built() {
+   let builder = Builder::new(mock_symbols());
+   let picture = Ui::Picture {
+      url:   String::new(),
+      size:  16.0,
+      round: true,
+   };
+   assert!(builder.ui_div(&picture, 0).is_none());
+   let row = |children| {
+      Ui::Row {
+         gap: 0.0,
+         padding: 0.0,
+         children,
+      }
+   };
+   let row = row(vec![row(vec![]), picture, row(vec![])]);
+   assert!(builder.ui_div(&row, 0).is_some());
+   assert_eq!(CHILDREN.get(), 2);
+}
+
+#[test]
+fn push_img_url_does_not_intern_url_or_id_and_clamps_style() {
    let url =
       String::from("https://cdn.discordapp.com/avatars/123456789012345678/deadbeef.png?size=32");
-   let b = Builder::new(&SYM);
+   let b = Builder::new(mock_symbols());
    assert!(
       b.push_img_url(RawDiv::zeroed(), UI_IMG_ELEMENT_ID, &url, 16.0, 8.0)
          .is_some()
@@ -975,14 +1054,923 @@ fn push_img_url_does_not_intern_url_or_id_and_clamps_style() {
       b.push_img_url(RawDiv::zeroed(), UI_IMG_ELEMENT_ID, "", 16.0, 8.0)
          .is_none()
    );
-   let after = INTERNED
+   // Not by its size, other tests put their own strings into the same table.
+   let interned = INTERNED
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .len();
-   assert_eq!(after, before, "push_img_url must not intern url or id");
+      .clone();
+   for kept in [url.as_str(), UI_IMG_ELEMENT_ID] {
+      assert!(
+         !interned.contains(kept),
+         "push_img_url must not intern {kept}"
+      );
+   }
 
    let seen = SEEN.lock().unwrap().clone();
    assert_eq!(seen.0.as_deref(), Some(url.as_str()));
    assert_eq!(seen.1, Some(url.as_ptr() as usize));
    assert_eq!(seen.2.as_deref(), Some(UI_IMG_ELEMENT_ID));
+}
+
+#[test]
+fn mouse_down_blurs_focused_input_only_on_capture_outside_its_hitbox() {
+   use super::{
+      actions::Action,
+      callbacks::{
+         MouseDownDecision,
+         decide_mouse_down,
+         is_action_input_focused,
+      },
+   };
+   use crate::native_input::{
+      self,
+      InputField,
+   };
+
+   let _input_guard = crate::native_input::INPUT_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   native_input::blur();
+
+   let search = Action::FocusInput(InputField::PluginSearch);
+   let online = Action::FocusInput(InputField::OnlineThemeUrl);
+   let setting_a = Action::FocusPluginSettingText("demo".into(), "keyA".into());
+   let setting_b = Action::FocusPluginSettingText("demo".into(), "keyB".into());
+   let param_a = Action::FocusThemeParamText("a.theme.css".into(), "glow".into());
+   let param_b = Action::FocusThemeParamText("a.theme.css".into(), "accent".into());
+   let non_input = Action::ReloadAll;
+
+   // Capture phase (0): blur only when this exact input is focused and the
+   // pointer is outside its hitbox.
+   assert_eq!(
+      decide_mouse_down(0, false, true),
+      MouseDownDecision::BlurOutside
+   );
+   assert_eq!(decide_mouse_down(0, true, true), MouseDownDecision::Ignore);
+   assert_eq!(
+      decide_mouse_down(0, false, false),
+      MouseDownDecision::Ignore
+   );
+   assert_eq!(decide_mouse_down(0, true, false), MouseDownDecision::Ignore);
+
+   // Bubble phase (1): dispatch only when hovered; never blur on outside
+   // clicks.
+   assert_eq!(
+      decide_mouse_down(1, true, true),
+      MouseDownDecision::Dispatch
+   );
+   assert_eq!(
+      decide_mouse_down(1, true, false),
+      MouseDownDecision::Dispatch
+   );
+   assert_eq!(decide_mouse_down(1, false, true), MouseDownDecision::Ignore);
+   assert_eq!(
+      decide_mouse_down(1, false, false),
+      MouseDownDecision::Ignore
+   );
+
+   // `is_action_input_focused` matches only the currently focused input action.
+   assert!(!is_action_input_focused(&search));
+   assert!(!is_action_input_focused(&non_input));
+
+   native_input::focus(InputField::PluginSearch, "");
+   assert!(is_action_input_focused(&search));
+   assert!(!is_action_input_focused(&online));
+   assert!(!is_action_input_focused(&setting_a));
+   assert!(!is_action_input_focused(&param_a));
+   assert!(!is_action_input_focused(&non_input));
+
+   native_input::focus_plugin_setting("demo", "keyA", "v");
+   assert!(is_action_input_focused(&setting_a));
+   assert!(!is_action_input_focused(&setting_b));
+   assert!(!is_action_input_focused(&search));
+
+   native_input::focus_theme_param("a.theme.css", "glow", "#fff");
+   assert!(is_action_input_focused(&param_a));
+   assert!(!is_action_input_focused(&param_b));
+   assert!(!is_action_input_focused(&setting_a));
+
+   native_input::blur();
+   assert!(!is_action_input_focused(&param_a));
+}
+
+#[test]
+fn file_img_translates_url_handle_rejects_unknown_and_writes_nothing_without_kind() {
+   use super::file_img::{
+      FILE_IMG_TEST_LOCK,
+      reset_unknown_shape_for_tests,
+   };
+
+   const PATH: &str = "/home/somebody/.phencord/cache/theme-cards/fedcba9876543210.png";
+
+   let _lock = FILE_IMG_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   reset_unknown_shape_for_tests();
+
+   thread_local! {
+      static FROM_URL_CALLS: Cell<usize> = const { Cell::new(0) };
+      static INTO_ELEM_CALLS: Cell<usize> = const { Cell::new(0) };
+      static CHILD_IMG_CALLS: Cell<usize> = const { Cell::new(0) };
+      static MOCK_HANDLE: std::cell::RefCell<([u64; 17], Vec<u64>)> =
+         const { std::cell::RefCell::new(([0; 17], Vec::new())) };
+      static CORRUPT_HANDLE: Cell<bool> = const { Cell::new(false) };
+   }
+
+   unsafe extern "C" fn mock_from_url_file(ptr: *const u8, len: usize) -> *mut c_void {
+      FROM_URL_CALLS.set(FROM_URL_CALLS.get() + 1);
+      let text = std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) }).unwrap();
+      MOCK_HANDLE.with_borrow_mut(|(words, string)| {
+         *string = vec![0_u64; 2 + text.len().div_ceil(8)];
+         string[0] = 1;
+         string[1] = 1;
+         for (word, bytes) in string[2..].iter_mut().zip(text.as_bytes().chunks(8)) {
+            let mut whole = [0u8; 8];
+            whole[..bytes.len()].copy_from_slice(bytes);
+            *word = u64::from_le_bytes(whole);
+         }
+         *words = [0; 17];
+         let tag = if CORRUPT_HANDLE.get() { 0x10 } else { 0x19 };
+         words[..6].copy_from_slice(&[1, 1, 5, tag, string.as_ptr() as u64, text.len() as u64]);
+         words.as_mut_ptr().cast()
+      })
+   }
+   unsafe extern "C" fn mock_into_elem_file(
+      out: *mut RawImg,
+      _handle: *mut c_void,
+      _id: *const u8,
+      _len: usize,
+   ) -> *mut RawImg {
+      INTO_ELEM_CALLS.set(INTO_ELEM_CALLS.get() + 1);
+      out
+   }
+   unsafe extern "C" fn mock_child_img_file(
+      out: *mut RawDiv,
+      _p: *mut RawDiv,
+      _i: *mut RawImg,
+   ) -> *mut RawDiv {
+      CHILD_IMG_CALLS.set(CHILD_IMG_CALLS.get() + 1);
+      out
+   }
+
+   unsafe extern "C" fn mock_div_new_f(out: *mut RawDiv, _loc: *const c_void) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn mock_div_mut_f(out: *mut RawDiv, _d: *mut RawDiv) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn mock_div_child_f(
+      out: *mut RawDiv,
+      _p: *mut RawDiv,
+      _c: *mut RawDiv,
+   ) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn mock_div_any_f(
+      out: *mut super::raw_div::RawAnyElement,
+      _d: *mut RawDiv,
+   ) -> *mut super::raw_div::RawAnyElement {
+      out
+   }
+   unsafe extern "C" fn mock_text_f(
+      out: *mut RawDiv,
+      _t: *const SharedString,
+      _s: *const SharedString,
+   ) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn mock_switch_new_f(
+      out: *mut super::raw_div::RawSwitch,
+      _id: *const u8,
+      _len: usize,
+      _checked: u8,
+   ) -> *mut super::raw_div::RawSwitch {
+      out
+   }
+   unsafe extern "C" fn mock_switch_div_f(
+      out: *mut RawDiv,
+      _s: *mut super::raw_div::RawSwitch,
+   ) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn mock_btn_new_f(
+      out: *mut super::raw_div::RawButton,
+      _id: *const u8,
+      _len: usize,
+      _lbl: *const SharedString,
+   ) -> *mut super::raw_div::RawButton {
+      out
+   }
+   unsafe extern "C" fn mock_action_row_f(
+      out: *mut RawDiv,
+      _t: *const SharedString,
+      _s: *const SharedString,
+      _b: *mut super::raw_div::RawButton,
+   ) -> *mut RawDiv {
+      out
+   }
+
+   const STYLE: StyleOffsets = StyleOffsets {
+      bytes:           0x280,
+      font_weight:     0,
+      font_size:       0,
+      line_height:     0,
+      text_color:      0,
+      flex_grow:       0,
+      flex_shrink:     0,
+      opacity:         0,
+      border_widths:   0,
+      corner_radii:    0x140,
+      background:      0,
+      padding:         0,
+      gap:             0,
+      size:            0x1E8,
+      min_size:        0,
+      max_size:        0,
+      margin:          0,
+      inset:           0,
+      border_color:    0,
+      overflow:        0x260,
+      position:        0,
+      flex_wrap:       0,
+      align_items:     0,
+      justify_content: 0,
+      mouse_cursor:    0,
+      display:         None,
+      flex_direction:  None,
+      align_self:      None,
+   };
+
+   const fn make_syms(kind: Option<u64>) -> GpuiSymbols {
+      GpuiSymbols {
+         caller_loc:                std::ptr::null(),
+         div_new:                   mock_div_new_f,
+         div_flex:                  mock_div_mut_f,
+         div_flex_col:              mock_div_mut_f,
+         div_style_mut:             None,
+         div_id:                    None,
+         div_interactivity:         None,
+         div_child_div:             mock_div_child_f,
+         div_child_button:          None,
+         div_child_str:             None,
+         img_from_url:              Some(mock_from_url_file),
+         img_into_element:          Some(mock_into_elem_file),
+         div_child_img:             Some(mock_child_img_file),
+         img_file_kind:             kind,
+         img_object_fit:            None,
+         select_new:                None,
+         select_options:            None,
+         select_options_takes_vec:  false,
+         select_options_vec_off:    None,
+         discord_alloc:             None,
+         div_child_select:          None,
+         select_selected_off:       None,
+         select_placeholder_off:    None,
+         select_on_change_off:      None,
+         div_into_any:              mock_div_any_f,
+         stateful_into_any:         None,
+         div_push_any:              None,
+         interactivity_occlude_off: None,
+         mouse_down_vec_off:        None,
+         mouse_up_vec_off: None,
+         raw_vec_grow:              None,
+         hitbox_is_hovered:         None,
+         text_block:                mock_text_f,
+         switch_new:                mock_switch_new_f,
+         switch_into_div:           mock_switch_div_f,
+         switch_label_off:          0,
+         switch_desc_off:           0,
+         switch_on_change_off:      0,
+         button_new:                mock_btn_new_f,
+         button_on_click_off:       0,
+         button_variant_off:        None,
+         button_scale_off:          None,
+         button_icon_off:           None,
+         button_icon_only_off:      None,
+         button_icon_size_off:      None,
+         button_tooltip_off: None,
+         button_tip_text_off: None,
+         button_label_off:          None,
+         button_min_width_off:      None,
+         button_bg_off:             None,
+         button_border_off:         None,
+         button_fg_off:             None,
+         button_hover_fg_off:       None,
+         button_height_off:         None,
+         button_pad_x_off:          None,
+         icons:                     None,
+         action_row:                mock_action_row_f,
+         style:                     Some(STYLE),
+         style_font_family_off:     None,
+      }
+   }
+
+   static SYMS_NO_KIND: GpuiSymbols = make_syms(None);
+   static SYMS_WITH_KIND: GpuiSymbols = make_syms(Some(1));
+
+   // 1. Without `img_file_kind`, nothing is called or written.
+   FROM_URL_CALLS.set(0);
+   INTO_ELEM_CALLS.set(0);
+   CHILD_IMG_CALLS.set(0);
+   assert!(
+      Builder::new(&SYMS_NO_KIND)
+         .file_img("phencord-theme-card", PATH, [252.0, 192.0])
+         .is_none()
+   );
+   assert_eq!(FROM_URL_CALLS.get(), 0);
+   assert_eq!(INTO_ELEM_CALLS.get(), 0);
+   assert_eq!(CHILD_IMG_CALLS.get(), 0);
+
+   // 2. With `img_file_kind = Some(1)`, valid handle is converted to file kind
+   //    and embedded.
+   CORRUPT_HANDLE.set(false);
+   reset_unknown_shape_for_tests();
+   assert!(
+      Builder::new(&SYMS_WITH_KIND)
+         .file_img("phencord-theme-card", PATH, [252.0, 192.0])
+         .is_some()
+   );
+   assert_eq!(FROM_URL_CALLS.get(), 1);
+   assert_eq!(INTO_ELEM_CALLS.get(), 1);
+   assert_eq!(CHILD_IMG_CALLS.get(), 1);
+   MOCK_HANDLE.with_borrow(|(words, string)| {
+      assert_eq!(words[..5], [
+         1,
+         1,
+         1,
+         string.as_ptr() as u64,
+         PATH.len() as u64
+      ]);
+   });
+
+   // 3. Unknown handle shape leaves words untouched and does not build element.
+   CORRUPT_HANDLE.set(true);
+   reset_unknown_shape_for_tests();
+   assert!(
+      Builder::new(&SYMS_WITH_KIND)
+         .file_img("phencord-theme-card", PATH, [252.0, 192.0])
+         .is_none()
+   );
+   assert_eq!(FROM_URL_CALLS.get(), 2);
+   assert_eq!(INTO_ELEM_CALLS.get(), 1);
+   assert_eq!(CHILD_IMG_CALLS.get(), 1);
+   MOCK_HANDLE.with_borrow(|(words, string)| {
+      assert_eq!(words[..6], [
+         1,
+         1,
+         5,
+         0x10,
+         string.as_ptr() as u64,
+         PATH.len() as u64
+      ]);
+   });
+
+   // 4. Nobody asks for a handle again that could not be used, it would be left
+   //    over with every frame. The same for a path that is too short.
+   let build = |path: &str| Builder::new(&SYMS_WITH_KIND).file_img("card", path, [252.0, 192.0]);
+   assert!(build(PATH).is_none());
+   reset_unknown_shape_for_tests();
+   assert!(build("/a.png").is_none());
+   assert_eq!(FROM_URL_CALLS.get(), 2);
+}
+
+#[test]
+fn wear_theme_picture_and_add_picture_toggle_and_preserve_backdrop_tweaks() {
+   use phencord_common::config::{
+      BackdropChange,
+      BackdropFit,
+      BackdropTweak,
+   };
+
+   use super::dispatch::{
+      apply_chosen_wallpaper,
+      apply_wear_to_config,
+      prepare_add_picture,
+      prepare_wear_picture,
+      prepare_wear_theme,
+   };
+
+   let dir = std::env::temp_dir().join(format!("phencord-dispatch-wear-{}", std::process::id()));
+   let _ = fs::remove_dir_all(&dir);
+   let paths = PhencordPaths::from_root(dir.clone());
+   paths.ensure_dirs().unwrap();
+
+   let mut cfg = PhencordConfig::default();
+   cfg.backdrop.enabled = true;
+   cfg.backdrop.image = Some("backgrounds/global.png".to_owned());
+   cfg.backdrop.blur = 12.0;
+   cfg.backdrop.snow = true;
+
+   // 1. `WearTheme` on a wallpaper theme unpacks it, turns it on, and clears
+   //    global `backdrop` so it does not cover the theme's wallpaper, blur it
+   //    or let it snow.
+   let is_on = cfg.active_theme.as_deref() == Some("blue-hour.theme.css");
+   let next = prepare_wear_theme(&paths, "blue-hour.theme.css", is_on)
+      .transpose()
+      .unwrap();
+   apply_wear_to_config(&paths, &mut cfg, next);
+   assert_eq!(cfg.active_theme.as_deref(), Some("blue-hour.theme.css"));
+   assert!(paths.themes_dir.join("blue-hour.theme.css").is_file());
+   assert_eq!(cfg.backdrop, Default::default());
+
+   // User tweaks the theme's wallpaper settings.
+   cfg.change_backdrop(BackdropChange::Dim(0.45));
+   cfg.change_backdrop(BackdropChange::Fit(BackdropFit::Contain));
+   let saved_tweak = cfg.theme_backdrops["blue-hour.theme.css"];
+   assert_eq!(saved_tweak, BackdropTweak {
+      shown:           None,
+      dim:             Some(0.45),
+      surface_opacity: None,
+      blur:            None,
+      fit:             Some(BackdropFit::Contain),
+      snow:            None,
+      lying_snow:      None,
+   });
+
+   // 2. Second click (`WearTheme` while already on) takes the theme off while
+   //    keeping the user's wallpaper tweak in `theme_backdrops`.
+   let is_on = cfg.active_theme.as_deref() == Some("blue-hour.theme.css");
+   assert!(is_on);
+   let off = prepare_wear_theme(&paths, "blue-hour.theme.css", is_on)
+      .transpose()
+      .unwrap();
+   apply_wear_to_config(&paths, &mut cfg, off);
+   assert_eq!(cfg.active_theme, None);
+   assert_eq!(cfg.theme_backdrops["blue-hour.theme.css"], saved_tweak);
+
+   // 3. `WearTheme` on a color-only theme keeps any global wallpaper intact.
+   cfg.backdrop.enabled = true;
+   cfg.backdrop.image = Some("backgrounds/global.png".to_owned());
+   let color_only = prepare_wear_theme(&paths, "midnight.theme.css", false)
+      .transpose()
+      .unwrap();
+   apply_wear_to_config(&paths, &mut cfg, color_only);
+   assert_eq!(cfg.active_theme.as_deref(), Some("midnight.theme.css"));
+   assert!(cfg.backdrop.enabled);
+   assert_eq!(
+      cfg.backdrop.image.as_deref(),
+      Some("backgrounds/global.png")
+   );
+
+   // Another picture comes up, also when the last one was switched off.
+   cfg.change_backdrop(BackdropChange::Shown(false));
+   apply_chosen_wallpaper(&mut cfg, "backgrounds/cat.png".to_owned());
+   let mut seen = cfg.backdrop.clone();
+   cfg.theme_backdrops["midnight.theme.css"].apply(&mut seen);
+   assert!(seen.enabled);
+   assert_eq!(seen.image.as_deref(), Some("backgrounds/cat.png"));
+
+   // 4. `WearPicture` generates a theme from a picture in `backgrounds/`, puts
+   //    it on, clears global backdrop, and keeps prior `theme_backdrops`.
+   let png = phencord_backdrop::card::draw_free_nail([30, 140, 220]).unwrap();
+   fs::write(paths.backgrounds_dir.join("wave.png"), &png).unwrap();
+   let pic_theme = prepare_wear_picture(&paths, "wave.png")
+      .transpose()
+      .unwrap();
+   apply_wear_to_config(&paths, &mut cfg, pic_theme);
+   assert_eq!(cfg.active_theme.as_deref(), Some("wave.theme.css"));
+   assert!(!cfg.backdrop.enabled);
+   assert_eq!(cfg.backdrop.image, None);
+   assert_eq!(cfg.theme_backdrops["blue-hour.theme.css"], saved_tweak);
+
+   // 5. `AddPicture` copies an external picture, generates its theme, and puts
+   //    it on; invalid file returns an error without modifying `cfg`.
+   let ext_dir = dir.join("external");
+   fs::create_dir_all(&ext_dir).unwrap();
+   let ext_pic = ext_dir.join("forest.png");
+   fs::write(&ext_pic, &png).unwrap();
+   cfg.backdrop.enabled = true;
+   cfg.backdrop.image = Some("backgrounds/global.png".to_owned());
+   let added = prepare_add_picture(&paths, &ext_pic).transpose().unwrap();
+   apply_wear_to_config(&paths, &mut cfg, added);
+   assert_eq!(cfg.active_theme.as_deref(), Some("forest.theme.css"));
+   assert!(paths.backgrounds_dir.join("forest.png").is_file());
+   assert!(!cfg.backdrop.enabled);
+   assert_eq!(cfg.backdrop.image, None);
+
+   let bad_pic = ext_dir.join("bad.png");
+   fs::write(&bad_pic, b"not png").unwrap();
+   assert!(prepare_add_picture(&paths, &bad_pic).unwrap().is_err());
+
+   let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pseudo_element_image_applies_object_fit_sizes_radii_opacity_and_stays_non_interactive() {
+   use std::cell::{
+      Cell,
+      RefCell,
+   };
+
+   use phencord_sigscan::ImgObjectFitSigs;
+   use phencord_themes::{
+      CornerRadii,
+      EdgeLengths,
+      ElementStyle,
+      LengthVal,
+      ObjectFitVal,
+   };
+
+   use super::{
+      file_img::{
+         FILE_IMG_TEST_LOCK,
+         reset_unknown_shape_for_tests,
+      },
+      raw_div::{
+         RawAnyElement,
+         RawButton,
+         RawSwitch,
+      },
+      style::{
+         OVERFLOW_HIDDEN,
+         encode_length,
+         gpui_frac,
+      },
+   };
+
+   let _guard = FILE_IMG_TEST_LOCK
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+   const PATH: &str = "/home/somebody/.phencord/backgrounds/new-year/panel.webp";
+   const FIT_OFF: usize = 0x86;
+   const STYLE: StyleOffsets = StyleOffsets {
+      bytes:           0x100,
+      font_weight:     0x00,
+      font_size:       0x08,
+      line_height:     0x10,
+      text_color:      0x18,
+      flex_grow:       0x30,
+      flex_shrink:     0x38,
+      opacity:         0x40,
+      border_widths:   0x48,
+      corner_radii:    0x68,
+      background:      0x88,
+      padding:         0x88,
+      gap:             0x88,
+      size:            0xD0,
+      min_size:        0xE0,
+      max_size:        0xE0,
+      margin:          0x88,
+      inset:           0x88,
+      border_color:    0x88,
+      overflow:        0xF0,
+      position:        0xF4,
+      flex_wrap:       0xF5,
+      align_items:     0xF6,
+      justify_content: 0xF7,
+      mouse_cursor:    0xF8,
+      display:         Some(0xF9),
+      flex_direction:  None,
+      align_self:      None,
+   };
+
+   thread_local! {
+      static HANDLE: RefCell<([u64; 17], Vec<u64>)> = const { RefCell::new(([0; 17], Vec::new())) };
+      static LAST_IMG_STYLE: RefCell<[u8; 0x100]> = const { RefCell::new([0; 0x100]) };
+      static LAST_DIV_STYLE: RefCell<[u8; 0x100]> = const { RefCell::new([0; 0x100]) };
+      static DIV_NEW_COUNT: Cell<usize> = const { Cell::new(0) };
+      static INTER_CALLS: Cell<usize> = const { Cell::new(0) };
+   }
+
+   unsafe extern "C" fn m_div_new(out: *mut RawDiv, _: *const c_void) -> *mut RawDiv {
+      DIV_NEW_COUNT.set(DIV_NEW_COUNT.get() + 1);
+      // SAFETY: `out` is valid.
+      unsafe { std::ptr::write_bytes(out, 0, 1) };
+      out
+   }
+   unsafe extern "C" fn m_div_mut(out: *mut RawDiv, src: *mut RawDiv) -> *mut RawDiv {
+      // SAFETY: valid pointers.
+      unsafe { std::ptr::copy_nonoverlapping(src, out, 1) };
+      out
+   }
+   unsafe extern "C" fn m_div_style(div: *mut RawDiv) -> *mut u8 {
+      // SAFETY: `RawDiv` is 0x400 bytes, larger than `STYLE.bytes` (0x100).
+      unsafe { (*div).as_mut_ptr() }
+   }
+   unsafe extern "C" fn m_div_id(
+      out: *mut RawDiv,
+      src: *mut RawDiv,
+      _: *const u8,
+      _: usize,
+   ) -> *mut RawDiv {
+      // SAFETY: valid pointers.
+      unsafe { std::ptr::copy_nonoverlapping(src, out, 1) };
+      out
+   }
+   unsafe extern "C" fn m_div_inter(_: *mut RawDiv) -> *mut u8 {
+      INTER_CALLS.set(INTER_CALLS.get() + 1);
+      std::ptr::null_mut()
+   }
+   unsafe extern "C" fn m_div_child(
+      out: *mut RawDiv,
+      p: *mut RawDiv,
+      _: *mut RawDiv,
+   ) -> *mut RawDiv {
+      // SAFETY: valid pointers.
+      unsafe { std::ptr::copy_nonoverlapping(p, out, 1) };
+      out
+   }
+   unsafe extern "C" fn m_div_any(out: *mut RawAnyElement, _: *mut RawDiv) -> *mut RawAnyElement {
+      out
+   }
+   unsafe extern "C" fn m_text(
+      out: *mut RawDiv,
+      _: *const SharedString,
+      _: *const SharedString,
+   ) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn m_switch_new(
+      out: *mut RawSwitch,
+      _: *const u8,
+      _: usize,
+      _: u8,
+   ) -> *mut RawSwitch {
+      out
+   }
+   unsafe extern "C" fn m_switch_div(out: *mut RawDiv, _: *mut RawSwitch) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn m_btn_new(
+      out: *mut RawButton,
+      _: *const u8,
+      _: usize,
+      _: *const SharedString,
+   ) -> *mut RawButton {
+      out
+   }
+   unsafe extern "C" fn m_action_row(
+      out: *mut RawDiv,
+      _: *const SharedString,
+      _: *const SharedString,
+      _: *mut RawButton,
+   ) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn m_from_url(ptr: *const u8, len: usize) -> *mut c_void {
+      // SAFETY: caller passes valid slice.
+      let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+      HANDLE.with_borrow_mut(|(words, string)| {
+         string.clear();
+         string.resize(2 + len.div_ceil(8), 0);
+         string[0] = 1;
+         string[1] = 1;
+         for (word, chunk) in string[2..].iter_mut().zip(bytes.chunks(8)) {
+            let mut whole = [0u8; 8];
+            whole[..chunk.len()].copy_from_slice(chunk);
+            *word = u64::from_le_bytes(whole);
+         }
+         *words = [0; 17];
+         words[..6].copy_from_slice(&[1, 1, 5, 0x19, string.as_ptr() as u64, len as u64]);
+         // Sentinel 0x5A at `FIT_OFF` so we distinguish untouched vs written.
+         let raw = words.as_mut_ptr().cast::<u8>();
+         // SAFETY: `FIT_OFF` (0x86) < 17 * 8 (0x88).
+         unsafe { *raw.add(FIT_OFF) = 0x5A };
+         words.as_mut_ptr().cast()
+      })
+   }
+   unsafe extern "C" fn m_into_elem(
+      out: *mut RawImg,
+      _: *mut c_void,
+      _: *const u8,
+      _: usize,
+   ) -> *mut RawImg {
+      // SAFETY: `out` is valid.
+      unsafe { std::ptr::write_bytes(out, 0, 1) };
+      out
+   }
+   unsafe extern "C" fn m_child_img(
+      out: *mut RawDiv,
+      parent: *mut RawDiv,
+      img: *mut RawImg,
+   ) -> *mut RawDiv {
+      // SAFETY: valid pointers; snapshot both style buffers.
+      unsafe {
+         LAST_DIV_STYLE.with_borrow_mut(|dst| {
+            dst.copy_from_slice(std::slice::from_raw_parts((*parent).as_ptr(), 0x100));
+         });
+         LAST_IMG_STYLE.with_borrow_mut(|dst| {
+            dst.copy_from_slice(std::slice::from_raw_parts((*img).as_ptr(), 0x100));
+         });
+         std::ptr::copy_nonoverlapping(parent, out, 1);
+      }
+      out
+   }
+
+   const fn syms_with(fit: Option<ImgObjectFitSigs>) -> GpuiSymbols {
+      GpuiSymbols {
+         caller_loc:                std::ptr::null(),
+         div_new:                   m_div_new,
+         div_flex:                  m_div_mut,
+         div_flex_col:              m_div_mut,
+         div_style_mut:             Some(m_div_style),
+         div_id:                    Some(m_div_id),
+         div_interactivity:         Some(m_div_inter),
+         div_child_div:             m_div_child,
+         div_child_button:          None,
+         div_child_str:             None,
+         img_from_url:              Some(m_from_url),
+         img_into_element:          Some(m_into_elem),
+         div_child_img:             Some(m_child_img),
+         img_file_kind:             Some(1),
+         img_object_fit:            fit,
+         select_new:                None,
+         select_options:            None,
+         select_options_takes_vec:  false,
+         select_options_vec_off:    None,
+         discord_alloc:             None,
+         div_child_select:          None,
+         select_selected_off:       None,
+         select_placeholder_off:    None,
+         select_on_change_off:      None,
+         div_into_any:              m_div_any,
+         stateful_into_any:         None,
+         div_push_any:              None,
+         interactivity_occlude_off: Some(0x10),
+         mouse_down_vec_off:        Some(0x20),
+         mouse_up_vec_off:          None,
+         raw_vec_grow:              None,
+         hitbox_is_hovered:         None,
+         text_block:                m_text,
+         switch_new:                m_switch_new,
+         switch_into_div:           m_switch_div,
+         switch_label_off:          0,
+         switch_desc_off:           0,
+         switch_on_change_off:      0,
+         button_new:                m_btn_new,
+         button_on_click_off:       0,
+         button_variant_off:        None,
+         button_scale_off:          None,
+         button_icon_off:           None,
+         button_icon_only_off:      None,
+         button_icon_size_off:      None,
+         button_tooltip_off: None,
+         button_tip_text_off: None,
+         button_label_off:          None,
+         button_min_width_off:      None,
+         button_bg_off:             None,
+         button_border_off:         None,
+         button_fg_off:             None,
+         button_hover_fg_off:       None,
+         button_height_off:         None,
+         button_pad_x_off:          None,
+         icons:                     None,
+         action_row:                m_action_row,
+         style:                     Some(STYLE),
+         style_font_family_off:     None,
+      }
+   }
+
+   static WITH_FIT: GpuiSymbols = syms_with(Some(ImgObjectFitSigs {
+      handle_off: FIT_OFF,
+      fill:       3,
+      contain:    0,
+      cover:      1,
+   }));
+   static WITHOUT_FIT: GpuiSymbols = syms_with(None);
+
+   let read_handle_fit = || {
+      HANDLE.with_borrow(|(words, _)| {
+         // SAFETY: `FIT_OFF < 17 * 8`.
+         unsafe { *words.as_ptr().cast::<u8>().add(FIT_OFF) }
+      })
+   };
+   let read_u64 =
+      |buf: &[u8; 0x100], off: usize| u64::from_ne_bytes(buf[off..off + 8].try_into().unwrap());
+
+   // 1. Default object-fit writes `fill` (3), explicit sizes/radii/opacity
+   //    apply, and interactivity is never touched (click/scroll pass through).
+   reset_unknown_shape_for_tests();
+   INTER_CALLS.set(0);
+   let st_explicit = ElementStyle {
+      content_image: Some("backgrounds/new-year/panel.webp".to_owned()),
+      content_image_path: Some(PATH.to_owned()),
+      width: Some(LengthVal::Fraction(1.0)),
+      height: Some(LengthVal::Rem(26.0 / 16.0)),
+      corner_radii: CornerRadii {
+         top_left:     Some(LengthVal::DevicePx(8.0)),
+         top_right:    Some(LengthVal::DevicePx(8.0)),
+         bottom_right: None,
+         bottom_left:  None,
+      },
+      opacity: Some(0.75),
+      ..ElementStyle::default()
+   };
+   assert!(
+      Builder::new(&WITH_FIT)
+         .build_pseudo_div(&st_explicit, true)
+         .is_some()
+   );
+   assert_eq!(read_handle_fit(), 3, "default object-fit must write fill");
+   assert_eq!(
+      INTER_CALLS.get(),
+      0,
+      "pseudo image must not attach occlude or mouse listeners"
+   );
+   LAST_DIV_STYLE.with_borrow(|buf| {
+      assert_eq!(read_u64(buf, STYLE.size), gpui_frac(1.0));
+      assert_eq!(
+         read_u64(buf, STYLE.size + 8),
+         encode_length(LengthVal::Rem(26.0 / 16.0))
+      );
+      let op_tag = u32::from_ne_bytes(buf[STYLE.opacity..STYLE.opacity + 4].try_into().unwrap());
+      let op_val = f32::from_ne_bytes(
+         buf[STYLE.opacity + 4..STYLE.opacity + 8]
+            .try_into()
+            .unwrap(),
+      );
+      assert_eq!(op_tag, 1);
+      assert!((op_val - 0.75).abs() < 1.0e-5);
+   });
+   LAST_IMG_STYLE.with_borrow(|buf| {
+      assert_eq!(read_u64(buf, STYLE.size), gpui_frac(1.0));
+      assert_eq!(read_u64(buf, STYLE.size + 8), gpui_frac(1.0));
+      assert_eq!(
+         read_u64(buf, STYLE.corner_radii),
+         encode_length(LengthVal::DevicePx(8.0))
+      );
+      assert_eq!(
+         read_u64(buf, STYLE.corner_radii + 8),
+         encode_length(LengthVal::DevicePx(8.0))
+      );
+      assert_eq!(buf[STYLE.overflow], OVERFLOW_HIDDEN);
+      assert_eq!(buf[STYLE.overflow + 1], OVERFLOW_HIDDEN);
+   });
+
+   // 2. Explicit `contain` and `cover` write proven discriminants.
+   for (fit_val, expected_byte) in [(ObjectFitVal::Contain, 0u8), (ObjectFitVal::Cover, 1u8)] {
+      let mut st = st_explicit.clone();
+      st.object_fit = Some(fit_val);
+      assert!(
+         Builder::new(&WITH_FIT)
+            .build_pseudo_div(&st, false)
+            .is_some()
+      );
+      assert_eq!(read_handle_fit(), expected_byte, "{fit_val:?}");
+   }
+
+   // 3. Without proven `img_object_fit`, handle byte stays untouched (`0x5A`).
+   let mut st_cov = st_explicit.clone();
+   st_cov.object_fit = Some(ObjectFitVal::Cover);
+   assert!(
+      Builder::new(&WITHOUT_FIT)
+         .build_pseudo_div(&st_cov, true)
+         .is_some()
+   );
+   assert_eq!(
+      read_handle_fit(),
+      0x5A,
+      "unproved object_fit must silently leave handle untouched"
+   );
+
+   // 4. Without explicit width/height (and no opposing insets), outer div fills
+   //    100% x 100%; with `inset: 0`, outer div keeps auto size so inset works.
+   let st_nosize = ElementStyle {
+      content_image: Some("backgrounds/new-year/panel.webp".to_owned()),
+      content_image_path: Some(PATH.to_owned()),
+      ..ElementStyle::default()
+   };
+   assert!(
+      Builder::new(&WITH_FIT)
+         .build_pseudo_div(&st_nosize, true)
+         .is_some()
+   );
+   LAST_DIV_STYLE.with_borrow(|buf| {
+      assert_eq!(read_u64(buf, STYLE.size), gpui_frac(1.0));
+      assert_eq!(read_u64(buf, STYLE.size + 8), gpui_frac(1.0));
+   });
+
+   let st_inset = ElementStyle {
+      content_image: Some("backgrounds/new-year/panel.webp".to_owned()),
+      content_image_path: Some(PATH.to_owned()),
+      inset: EdgeLengths {
+         top:    Some(LengthVal::DevicePx(0.0)),
+         right:  Some(LengthVal::DevicePx(0.0)),
+         bottom: Some(LengthVal::DevicePx(0.0)),
+         left:   Some(LengthVal::DevicePx(0.0)),
+      },
+      ..ElementStyle::default()
+   };
+   assert!(
+      Builder::new(&WITH_FIT)
+         .build_pseudo_div(&st_inset, true)
+         .is_some()
+   );
+   LAST_DIV_STYLE.with_borrow(|buf| {
+      assert_eq!(read_u64(buf, STYLE.size), 0);
+      assert_eq!(read_u64(buf, STYLE.size + 8), 0);
+   });
+
+   // 5. `display: none` builds nothing (zero `RawDiv` allocations).
+   DIV_NEW_COUNT.set(0);
+   let mut st_hidden = st_explicit;
+   st_hidden.display_none = true;
+   assert!(
+      Builder::new(&WITH_FIT)
+         .build_pseudo_div(&st_hidden, true)
+         .is_none()
+   );
+   assert_eq!(DIV_NEW_COUNT.get(), 0);
+   reset_unknown_shape_for_tests();
 }

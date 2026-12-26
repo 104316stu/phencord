@@ -248,9 +248,13 @@ pub(super) fn is_patched(exe: &Path) -> bool {
    let dylib_ok = exe
       .parent()
       .is_some_and(|d| d.join("libphencord.dylib").is_file());
-   if !dylib_ok {
-      return false;
-   }
+   dylib_ok && loads_phencord(exe)
+}
+
+/// Whether the program asks macOS for the library of Phencord. Without the
+/// library such a program does not start.
+#[cfg(target_os = "macos")]
+pub(super) fn loads_phencord(exe: &Path) -> bool {
    // Only read the first 64 KiB (covers the Mach-O header and all load
    // commands).
    if let Ok(mut f) = fs::File::open(exe) {

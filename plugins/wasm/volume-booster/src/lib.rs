@@ -25,7 +25,7 @@ pub struct VolumeBoosterSettings {
    #[setting(
       key = "multiplier",
       label = "Multiplier",
-      description = "Volume Multiplier",
+      description = "How much louder people and streams can get. At 2x the loudest volume goes from 200% to 400%.",
       default = 2.0,
       min = 1.0,
       max = 5.0,
@@ -39,7 +39,7 @@ pub struct VolumeBoosterSettings {
 #[phencord_sdk::plugin(
     id = "volumeBooster",
     name = "VolumeBooster",
-    description = "Allows you to set the user and stream volume above the default maximum",
+    description = "Makes people and streams much louder once their volume slider passes 100%",
     authors = ["aerosstube"],
     tags = ["Voice", "Utility"],
     needs = [VoiceVolume, DynamicTheme],
@@ -204,7 +204,10 @@ mod tests {
       assert_eq!(manifest.settings.len(), 1);
       assert_eq!(manifest.settings[0].key, "multiplier");
       assert_eq!(manifest.settings[0].label, "Multiplier");
-      assert_eq!(manifest.settings[0].description, "Volume Multiplier");
+      assert_eq!(
+         manifest.settings[0].description,
+         "How much louder people and streams can get. At 2x the loudest volume goes from 200% to 400%."
+      );
       assert_eq!(
          manifest.settings[0].kind,
          SettingKind::Number(NumberRange {

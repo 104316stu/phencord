@@ -753,3 +753,107 @@ fn wasm_picker_detour_catches_panic_and_fails_open() {
    crate::wasm_v2_io::state::revoke_plugin("panic-p");
    crate::wasm_v2_io::state::set_callbacks(crate::wasm_v2_io::IoCallbacks::default());
 }
+
+static LAST_PICKED: Mutex<[usize; 7]> = Mutex::new([0; 7]);
+
+unsafe extern "C" fn fake_sticker_picked(
+   pane: *mut c_void,
+   sticker: *const u8,
+   flag: usize,
+   stage: usize,
+   a4: usize,
+   a5: usize,
+   cx: *mut c_void,
+) {
+   *LAST_PICKED.lock().unwrap() = [
+      pane as usize,
+      sticker as usize,
+      flag,
+      stage,
+      a4,
+      a5,
+      cx as usize,
+   ];
+}
+
+#[test]
+fn a_picked_sticker_waits_above_the_message_box_only_while_the_plugin_is_on() {
+   use super::super::sticker_picked_hook::{
+      DETOUR_FOR_TESTS,
+      set_original_for_tests,
+   };
+
+   let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _det = DETOUR_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _act = ACTIONS_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _guard = DetourResetGuard;
+   install_picker_callbacks();
+   set_original_for_tests(fake_sticker_picked as *const () as usize);
+
+   let pick = |id: u64, stage: usize| {
+      let mut sticker = [0u64; 5];
+      sticker[3] = id;
+      let at = sticker.as_ptr() as usize;
+      // SAFETY: The detour only reads the id of this sticker, the other
+      // arguments are handed on as they are.
+      unsafe { DETOUR_FOR_TESTS(1 as _, at as _, 2, stage, 3, 4, 5 as _) };
+      let seen = *LAST_PICKED.lock().unwrap();
+      assert_eq!([seen[0], seen[2], seen[4], seen[5], seen[6]], [
+         1, 2, 3, 4, 5
+      ]);
+      assert_eq!(seen[1], at);
+      seen[3]
+   };
+   let id = 749_054_660_769_218_631;
+   assert_eq!(pick(id, 0), 0, "the plugin is off");
+   enable_plugin("stickerPaste", &PhencordConfig::default());
+   assert_eq!(pick(id, 0), 1);
+   assert_eq!(pick(id, 1), 1);
+   assert_eq!(pick(7, 0), 0, "not an id");
+   disable_plugin("stickerPaste");
+   assert_eq!(pick(id, 0), 0);
+   set_original_for_tests(0);
+}
+
+#[test]
+fn a_picked_sticker_is_hooked_when_the_plugin_goes_on_and_not_before() {
+   use phencord_hook::memory::TrampolinePage;
+
+   use super::super::{
+      install::tests::RELOCATABLE_BUSY_STUB,
+      sticker_picked_hook::set_original_for_tests,
+   };
+
+   let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _det = DETOUR_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _act = ACTIONS_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _guard = DetourResetGuard;
+   set_original_for_tests(0);
+   let function = TrampolinePage::from_code(&RELOCATABLE_BUSY_STUB).expect("alloc page");
+   let sigs = ComposerHookSigs {
+      sticker_picked_rva: Some(function.as_ptr() as u64),
+      ..ComposerHookSigs::default()
+   };
+   let sync = || {
+      let mut outcome = SyncOutcome::default();
+      // SAFETY: the only address is the one of a live function that nobody
+      // calls.
+      unsafe { sync_composer_hooks(0, &sigs, HookCaps::NONE, &mut outcome) }
+   };
+   assert_eq!(sync(), HookCaps::NONE);
+   enable_plugin("stickerPaste", &PhencordConfig::default());
+   assert_eq!(sync(), HookCaps::PICKER_SEND);
+   set_original_for_tests(0);
+}

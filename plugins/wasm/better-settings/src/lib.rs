@@ -22,18 +22,18 @@ pub struct BetterSettingsConfig {
    #[setting(
       key = "disableFade",
       label = "Disable Fade",
-      description = "Disable floating overlay and modal crossfade animations",
+      description = "Skip the fade when menus and pop-ups open and close",
       default = true
    )]
    pub disable_fade: bool,
 }
 
-/// Disables floating overlay and modal fade animations when opening settings
-/// and popouts.
+/// Disables the fade of floating menus and popouts. The User Settings screen
+/// and dialogs move by other code of Discord, which this policy does not reach.
 #[phencord_sdk::plugin_v2(
     id = "betterSettings",
     name = "BetterSettings",
-    description = "Disables floating overlay and modal fade animations when opening settings and popouts",
+    description = "Opens menus and pop-ups instantly, without the fade",
     authors = ["aerosstube"],
     tags = ["Appearance", "Customisation"],
     needs_v2 = [ClientUiPolicy],

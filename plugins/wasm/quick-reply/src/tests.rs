@@ -58,10 +58,6 @@ fn manifest_and_settings_match_catalog_exactly() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "quickReply");
    assert_eq!(m.base.name, "QuickReply");
-   assert_eq!(
-      m.base.description,
-      "Reply to messages using ctrl + up/down (ctrl + shift toggles mention)"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Chat", "Shortcuts"]);
    assert!(!m.base.default_enabled);

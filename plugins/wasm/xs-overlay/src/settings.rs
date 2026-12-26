@@ -62,7 +62,7 @@ impl Settings for XsOverlaySettings {
             SettingDef {
                 key: "webSocketPort".to_owned(),
                 label: "Web Socket Port".to_owned(),
-                description: "Websocket port".to_owned(),
+                description: "Port where XSOverlay listens for WebSockets, 42070 unless you changed it there. Prefer UDP does not use it.".to_owned(),
                 kind: SettingKind::Number(NumberRange {
                     default_val: f64::from(DEFAULT_WS_PORT),
                     min: 1_024.0,
@@ -75,35 +75,35 @@ impl Settings for XsOverlaySettings {
             SettingDef {
                 key: "preferUDP".to_owned(),
                 label: "Prefer UDP".to_owned(),
-                description: "Enable if you use an older build of XSOverlay unable to connect through websockets. This setting is ignored on web.".to_owned(),
+                description: "Send messages over UDP, for an old XSOverlay that cannot use WebSockets".to_owned(),
                 kind: SettingKind::Bool(false),
                 requires_restart: false,
             },
             SettingDef {
                 key: "botNotifications".to_owned(),
                 label: "Bot Notifications".to_owned(),
-                description: "Allow bot notifications".to_owned(),
+                description: "Send messages from bots to XSOverlay too".to_owned(),
                 kind: SettingKind::Bool(false),
                 requires_restart: false,
             },
             SettingDef {
                 key: "serverNotifications".to_owned(),
                 label: "Server Notifications".to_owned(),
-                description: "Allow server notifications".to_owned(),
+                description: "Send messages from servers to XSOverlay".to_owned(),
                 kind: SettingKind::Bool(true),
                 requires_restart: false,
             },
             SettingDef {
                 key: "dmNotifications".to_owned(),
                 label: "DM Notifications".to_owned(),
-                description: "Allow Direct Message notifications".to_owned(),
+                description: "Send your direct messages to XSOverlay".to_owned(),
                 kind: SettingKind::Bool(true),
                 requires_restart: false,
             },
             SettingDef {
                 key: "groupDmNotifications".to_owned(),
                 label: "Group DM Notifications".to_owned(),
-                description: "Allow Group DM notifications".to_owned(),
+                description: "Send messages from group chats to XSOverlay".to_owned(),
                 kind: SettingKind::Bool(true),
                 requires_restart: false,
             },
@@ -111,7 +111,7 @@ impl Settings for XsOverlaySettings {
             SettingDef {
                 key: "pingColor".to_owned(),
                 label: "Ping Color".to_owned(),
-                description: "User mention color".to_owned(),
+                description: "Color for mentions of people, roles and everyone, such as #7289da".to_owned(),
                 kind: SettingKind::String(StringSpec {
                     default_val: "#7289da".to_owned(),
                     placeholder: "#7289da".to_owned(),
@@ -121,7 +121,7 @@ impl Settings for XsOverlaySettings {
             SettingDef {
                 key: "channelPingColor".to_owned(),
                 label: "Channel Ping Color".to_owned(),
-                description: "Channel mention color".to_owned(),
+                description: "Color for mentions of channels, such as #8a2be2".to_owned(),
                 kind: SettingKind::String(StringSpec {
                     default_val: "#8a2be2".to_owned(),
                     placeholder: "#8a2be2".to_owned(),
@@ -131,7 +131,7 @@ impl Settings for XsOverlaySettings {
             SettingDef {
                 key: "soundPath".to_owned(),
                 label: "Sound Path".to_owned(),
-                description: "Notification sound (default/warning/error)".to_owned(),
+                description: "Sound that plays with a message. Write default, warning or error.".to_owned(),
                 kind: SettingKind::String(StringSpec {
                     default_val: "default".to_owned(),
                     placeholder: "default".to_owned(),
@@ -141,7 +141,7 @@ impl Settings for XsOverlaySettings {
             SettingDef {
                 key: "timeout".to_owned(),
                 label: "Timeout".to_owned(),
-                description: "Notification duration (secs)".to_owned(),
+                description: "Seconds a message stays on screen".to_owned(),
                 kind: SettingKind::Number(NumberRange {
                     default_val: 3.0,
                     min: 0.5,
@@ -154,14 +154,14 @@ impl Settings for XsOverlaySettings {
             SettingDef {
                 key: "lengthBasedTimeout".to_owned(),
                 label: "Length Based Timeout".to_owned(),
-                description: "Extend duration with message length".to_owned(),
+                description: "Keep long messages on screen longer, by up to 10 seconds".to_owned(),
                 kind: SettingKind::Bool(true),
                 requires_restart: false,
             },
             SettingDef {
                 key: "opacity".to_owned(),
                 label: "Opacity".to_owned(),
-                description: "Notif opacity".to_owned(),
+                description: "How solid a message looks, from 0 for invisible to 1 for fully solid".to_owned(),
                 kind: SettingKind::Number(NumberRange {
                     default_val: 1.0,
                     min: 0.0,
@@ -174,7 +174,7 @@ impl Settings for XsOverlaySettings {
             SettingDef {
                 key: "volume".to_owned(),
                 label: "Volume".to_owned(),
-                description: "Volume".to_owned(),
+                description: "How loud the sound of a message is, from 0 for silent to 1 for the loudest".to_owned(),
                 kind: SettingKind::Number(NumberRange {
                     default_val: 0.2,
                     min: 0.0,

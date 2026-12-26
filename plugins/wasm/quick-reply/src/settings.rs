@@ -39,7 +39,7 @@ impl Settings for QuickReplySettings {
          SettingDef {
             key:              "shouldMention".to_owned(),
             label:            "Should Mention".to_owned(),
-            description:      "Ping reply by default".to_owned(),
+            description:      "Choose if your reply pings the person. Add Shift to Ctrl+Up or Ctrl+Down for the opposite.".to_owned(),
             kind:             SettingKind::Select(SelectSpec {
                default_val: SHOULD_MENTION_ON.to_owned(),
                options:     vec![
@@ -58,7 +58,7 @@ impl Settings for QuickReplySettings {
          SettingDef {
             key:              "ignoreBlockedAndIgnored".to_owned(),
             label:            "Ignore Blocked And Ignored".to_owned(),
-            description:      "Ignore messages by blocked/ignored users when navigating".to_owned(),
+            description:      "Skip messages from people you blocked or ignored".to_owned(),
             kind:             SettingKind::Bool(true),
             requires_restart: false,
          },

@@ -14,7 +14,6 @@ use super::{
       style::{
          CURSOR_POINTER,
          FLEX_WRAP,
-         FOCUS_RING_BLUE,
          gpui_frac,
          gpui_px,
       },
@@ -143,7 +142,7 @@ fn tab(b: &Builder, label: &str, chosen: bool, disabled: bool) -> Option<RawDiv>
       s.flex_shrink(0.0);
       s.padding(0.0, 0.0, 10.0, 0.0);
       s.border_widths(0.0, 0.0, 2.0, 0.0);
-      s.border_color(if chosen { FOCUS_RING_BLUE } else { [0.0; 4] });
+      s.border_color(if chosen { b.pal.accent } else { [0.0; 4] });
       if !disabled {
          s.cursor(CURSOR_POINTER);
       }

@@ -6,40 +6,35 @@
 mod cache;
 pub mod snowflake;
 
-use std::collections::VecDeque;
-
 use cache::{
    FormatCache,
    MessagePayload,
    ReplyTimestampCache,
-   parse_rest_messages,
 };
 use phencord_sdk::{
    Cx,
    CxV2,
    GatewayEvent,
    NoSettings,
+   ParentTarget,
    Plugin,
    PluginError,
    PluginManifest,
    PluginManifestV2,
    PluginV2,
-   RestInterceptClass,
-   RestInterceptEvent,
    UiAncestorInfo,
-   UiBadge,
    UiColor,
    UiElement,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
-   UiSurfaceKind,
    UiTarget,
    UiTextSpec,
    Verdict,
 };
 pub use snowflake::{
+   Clock,
    DISCORD_EPOCH_MS,
    civil_from_days,
    decode_snowflake_ms,
@@ -48,100 +43,43 @@ pub use snowflake::{
    parse_snowflake_u64,
 };
 
-const MAX_BADGES: usize = 128;
-const DYNAMIC_CSS: &str = "\
-.phencord-reply-timestamp {\n\
-    opacity: 0.7;\n\
-    font-size: 0.75rem;\n\
-    margin-left: 6px;\n\
-    font-variant-numeric: tabular-nums;\n\
-}\n";
-
-/// Targets Discord Phoenix reply-bar preview containers (`2.0.101686`).
+/// The line above a reply that quotes the original, by the bent line at its
+/// start.
 pub fn reply_targets() -> Vec<UiTarget> {
-   vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix("reply-bar-".to_owned())),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation("reply-bar".to_owned())),
-   ]
+   vec![UiTarget::ParentOf(ParentTarget {
+      child: UiLeafTarget::IdOrAutomation("reply-glyph".to_owned()),
+      depth: 1,
+   })]
 }
 
-fn parse_prefixed_snowflake(s: &str, prefix: &str) -> Option<u64> {
-   let head = s.strip_prefix(prefix)?.split(['-', '.']).next()?;
-   parse_snowflake_u64(head)
-}
-
-fn extract_id_from_name(name: Option<&str>, prefixes: &[&str]) -> Option<u64> {
-   let raw = name?;
-   prefixes
-      .iter()
-      .find_map(|prefix| parse_prefixed_snowflake(raw, prefix))
-}
-
-fn extract_reply_lookup(node: &UiNodeSnapshot) -> Option<ReplyLookup> {
-   if let Some(id) = extract_id_from_name(node.id_name.as_deref(), &["reply-bar-"])
-      .or_else(|| extract_id_from_name(node.automation_id.as_deref(), &["reply-bar-"]))
-   {
-      return Some(ReplyLookup::ReplyingMsg(id));
-   }
-   for anc in &node.ancestors {
-      if let Some(lookup) = lookup_from_ancestor(anc) {
-         return Some(lookup);
-      }
-   }
+/// The row of the message `node` belongs to. Its number is the id of the
+/// message, its label ends with the time.
+fn row_around(node: &UiNodeSnapshot) -> Option<&UiAncestorInfo> {
    node
-      .id_number
-      .filter(|&n| decode_snowflake_u64_ms(n).is_some())
-      .map(ReplyLookup::ReplyingMsg)
-}
-
-fn lookup_from_ancestor(anc: &UiAncestorInfo) -> Option<ReplyLookup> {
-   const REPLY_MSG_PREFIXES: &[&str] =
-      &["reply-bar-", "message-row-", "message-header-", "chat-row-"];
-   const DIRECT_REF_PREFIXES: &[&str] = &["reply-edited-", "reply-avatar-"];
-   for cand in [anc.id_name.as_deref(), anc.automation_id.as_deref()]
-      .into_iter()
-      .flatten()
-   {
-      if let Some(id) = extract_id_from_name(Some(cand), DIRECT_REF_PREFIXES) {
-         return Some(ReplyLookup::DirectRef(id));
-      }
-      if let Some(id) = extract_id_from_name(Some(cand), REPLY_MSG_PREFIXES) {
-         return Some(ReplyLookup::ReplyingMsg(id));
-      }
-   }
-   if anc.id_name.as_deref() == Some("msg") {
-      if let Some(id) = anc.id_number.filter(|&n| n != 0) {
-         return Some(ReplyLookup::ReplyingMsg(id));
-      }
-   }
-   None
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReplyLookup {
-   ReplyingMsg(u64),
-   DirectRef(u64),
+      .ancestors
+      .iter()
+      .find(|a| a.id_name.as_deref() == Some("msg"))
 }
 
 #[phencord_sdk::plugin_v2(
     id = "replyTimestamp",
     name = "ReplyTimestamp",
-    description = "Shows a timestamp on replied-message previews",
+    description = "Shows above a reply when the original message was written",
     authors = ["aerosstube"],
     tags = ["Chat", "Appearance"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, Time, DynamicTheme, UiSurface],
-    needs_v2 = [UiTapLayout, DiscordRestIntercept, LocalTimezone],
-    gateway_events = ["MESSAGE_CREATE", "MESSAGE_UPDATE", "MESSAGE_DELETE"],
-    hooks = [GatewayEvent, UiLayout, AsyncCallbacks],
+    needs = [Gateway, IncomingMessage, Time],
+    needs_v2 = [UiTapLayout, LocalTimezone],
+    gateway_events = ["MESSAGE_DELETE"],
+    hooks = [GatewayEvent, IncomingMessage, UiLayout],
 )]
 #[derive(Debug, Default)]
 pub struct ReplyTimestamp {
    enabled:      bool,
+   clock:        Clock,
    cache:        ReplyTimestampCache,
    format_cache: FormatCache,
-   badge_ids:    VecDeque<String>,
 }
 
 impl ReplyTimestamp {
@@ -155,9 +93,6 @@ impl ReplyTimestamp {
 
    pub fn apply_enable(&mut self, cx: &mut CxV2<'_, NoSettings>) -> Result<(), PluginError> {
       self.enabled = true;
-      cx.ui().set_css(DYNAMIC_CSS)?;
-      cx.rest()
-         .subscribe_rest_responses(&[RestInterceptClass::ChannelMessages])?;
       cx.ui_tap().set_ui_targets(&reply_targets())?;
       Ok(())
    }
@@ -166,17 +101,13 @@ impl ReplyTimestamp {
       self.enabled = false;
       self.cache.clear();
       self.format_cache.clear();
-      while let Some(badge_id) = self.badge_ids.pop_front() {
-         let _ = cx.ui().remove_badge(&badge_id);
-      }
-      let _ = cx.rest().subscribe_rest_responses(&[]);
       let _ = cx.ui_tap().set_ui_targets(&[]);
-      let _ = cx.ui().clear_css();
    }
 
    fn format_for_cx(&mut self, cx: &mut CxV2<'_, NoSettings>, target_ms: u64) -> (String, String) {
+      let clock = self.clock;
       let Ok(now_ms) = cx.time().unix_ms() else {
-         return format_reply_timestamp(target_ms, target_ms, |unix_secs| {
+         return format_reply_timestamp(target_ms, target_ms, clock, |unix_secs| {
             cx.system().local_utc_offset_at(unix_secs).ok().flatten()
          });
       };
@@ -188,7 +119,7 @@ impl ReplyTimestamp {
       }
       let cached_now = self.format_cache.cached_now_offset(now_minute);
       let mut fetched_now: Option<Option<i32>> = None;
-      let (short, tooltip) = format_reply_timestamp(target_ms, now_ms, |unix_secs| {
+      let (short, tooltip) = format_reply_timestamp(target_ms, now_ms, clock, |unix_secs| {
          if unix_secs == now_secs {
             if let Some(off) = cached_now {
                return off;
@@ -206,36 +137,6 @@ impl ReplyTimestamp {
          .format_cache
          .insert(target_secs, now_minute, short.clone(), tooltip.clone());
       (short, tooltip)
-   }
-
-   fn push_badge(&mut self, cx: &mut CxV2<'_, NoSettings>, msg_id: u64, ref_ts_ms: u64) {
-      let badge_id = format!("rt-{msg_id}");
-      if !self.badge_ids.iter().any(|existing| existing == &badge_id) {
-         while self.badge_ids.len() >= MAX_BADGES {
-            let Some(old) = self.badge_ids.pop_front() else {
-               break;
-            };
-            let _ = cx.ui().remove_badge(&old);
-         }
-         self.badge_ids.push_back(badge_id.clone());
-      }
-      let (short, tooltip) = self.format_for_cx(cx, ref_ts_ms);
-      let _ = cx.ui().upsert_badge(&UiBadge {
-         id:        badge_id,
-         target_id: msg_id.to_string(),
-         surface:   UiSurfaceKind::MessageHeader,
-         text:      short,
-         tooltip:   Some(tooltip),
-         color_hex: None,
-      });
-   }
-
-   fn remove_badge_for(&mut self, cx: &mut CxV2<'_, NoSettings>, msg_id: u64) {
-      let badge_id = format!("rt-{msg_id}");
-      if let Some(pos) = self.badge_ids.iter().position(|id| id == &badge_id) {
-         self.badge_ids.remove(pos);
-         let _ = cx.ui().remove_badge(&badge_id);
-      }
    }
 }
 
@@ -264,45 +165,25 @@ impl PluginV2 for ReplyTimestamp {
       self.apply_disable(cx);
    }
 
-   fn on_gateway_event_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
-      if !self.enabled {
+   fn on_gateway_event_v2(&mut self, _cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
+      if !self.enabled || event.name != "MESSAGE_DELETE" {
          return;
       }
-      match event.name.as_str() {
-         "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
-            let Ok(msg) = serde_json::from_str::<MessagePayload>(&event.payload_json) else {
-               return;
-            };
-            if let Some((msg_id, _ref_id, ref_ts_ms)) = self.cache.ingest_message(&msg) {
-               self.push_badge(cx, msg_id, ref_ts_ms);
-            }
-         },
-         "MESSAGE_DELETE" => {
-            let Ok(msg) = serde_json::from_str::<MessagePayload>(&event.payload_json) else {
-               return;
-            };
-            if let Some(msg_id) = msg.id.as_deref().and_then(parse_snowflake_u64) {
-               self.cache.remove_message(msg_id);
-               self.remove_badge_for(cx, msg_id);
-            }
-         },
-         _ => {},
+      let deleted = serde_json::from_str::<MessagePayload>(&event.payload_json).ok();
+      if let Some(id) = deleted.and_then(|msg| parse_snowflake_u64(msg.id.as_deref()?)) {
+         self.cache.remove_message(id);
       }
    }
 
-   fn on_rest_intercept(
+   fn on_incoming_message_v2(
       &mut self,
       _cx: &mut CxV2<'_, Self::Settings>,
-      ev: &RestInterceptEvent,
+      payload_json: &str,
    ) -> Verdict {
-      if !self.enabled
-         || ev.class != RestInterceptClass::ChannelMessages
-         || !(200..300).contains(&ev.status_code)
-      {
-         return Verdict::Pass;
-      }
-      for msg in parse_rest_messages(&ev.body_json) {
-         let _ = self.cache.ingest_message(&msg);
+      if self.enabled {
+         if let Ok(msg) = serde_json::from_str::<MessagePayload>(payload_json) {
+            self.cache.ingest_message(&msg);
+         }
       }
       Verdict::Pass
    }
@@ -311,18 +192,21 @@ impl PluginV2 for ReplyTimestamp {
       if !self.enabled {
          return Vec::new();
       }
-      let Some(lookup) = extract_reply_lookup(node) else {
+      let Some(row) = row_around(node) else {
          return Vec::new();
       };
-      let target_ms = match lookup {
-         ReplyLookup::ReplyingMsg(msg_id) => {
-            self.cache.resolve_reply_timestamp(msg_id).map(|(_, ts)| ts)
-         },
-         ReplyLookup::DirectRef(ref_id) => self.cache.resolve_direct_timestamp(ref_id),
-      };
-      let Some(target_ms) = target_ms else {
+      let Some((_, target_ms)) = row
+         .id_number
+         .and_then(|id| self.cache.resolve_reply_timestamp(id))
+      else {
          return Vec::new();
       };
+      if let Some(clock) = row.label.as_deref().and_then(Clock::at_end_of) {
+         if self.clock != clock {
+            self.clock = clock;
+            self.format_cache.clear();
+         }
+      }
       let (short, tooltip) = self.format_for_cx(cx, target_ms);
       vec![UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(
          UiTextSpec {

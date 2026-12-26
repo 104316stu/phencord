@@ -9,11 +9,18 @@ use serde::{
    Serialize,
 };
 
-pub use crate::settings::{
-   DEFAULT_UDP_PORT,
-   DEFAULT_WS_PORT,
-   MIN_LOOPBACK_PORT,
-   XsOverlaySettings,
+use crate::names::{
+   Token,
+   token_at,
+};
+pub use crate::{
+   names::ShownNames,
+   settings::{
+      DEFAULT_UDP_PORT,
+      DEFAULT_WS_PORT,
+      MIN_LOOPBACK_PORT,
+      XsOverlaySettings,
+   },
 };
 
 pub const MAX_XSOVERLAY_PAYLOAD_BYTES: usize = 4_096;
@@ -34,6 +41,8 @@ pub struct XsOverlayInput {
    pub kind:        XsOverlayEventKind,
    pub title:       String,
    pub content:     String,
+   /// What Discord shows for the mentions in the content.
+   pub names:       ShownNames,
    pub is_bot:      bool,
    pub icon_base64: Option<String>,
 }
@@ -126,63 +135,39 @@ fn escape_tmp_markup(raw: &str) -> String {
    out
 }
 
-fn format_xsoverlay_mentions(content: &str, ping_hex: &str, channel_hex: &str) -> String {
-   let escaped = escape_tmp_markup(content);
-   let mut out = String::with_capacity(escaped.len() + 32);
-   let bytes = escaped.as_bytes();
-   let mut i = 0usize;
-
-   while i < bytes.len() {
-      if escaped[i..].starts_with("&lt;") {
-         let after_lt = i + 4;
-         if after_lt < bytes.len() && (bytes[after_lt] == b'@' || bytes[after_lt] == b'#') {
-            let is_channel = bytes[after_lt] == b'#';
-            let mut j = after_lt + 1;
-            if !is_channel && j < bytes.len() && (bytes[j] == b'!' || bytes[j] == b'&') {
-               j += 1;
-            }
-            let digits_start = j;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-               j += 1;
-            }
-            if j > digits_start && escaped[j..].starts_with("&gt;") {
-               let end = j + 4;
-               let token = &escaped[i..end];
-               let color = if is_channel { channel_hex } else { ping_hex };
-               out.push_str("<color=");
-               out.push_str(color);
-               out.push('>');
-               out.push_str(token);
-               out.push_str("</color>");
-               i = end;
-               continue;
-            }
-         }
+fn format_xsoverlay_mentions(
+   content: &str,
+   names: &ShownNames,
+   ping_hex: &str,
+   channel_hex: &str,
+) -> String {
+   let mut out = String::with_capacity(content.len() + 32);
+   let mut rest = content;
+   while let Some(at) = rest.find(['<', '@']) {
+      out.push_str(&escape_tmp_markup(&rest[..at]));
+      rest = &rest[at..];
+      let everybody = ["@everyone", "@here"];
+      let (len, words, color) =
+         if let Some(all) = everybody.into_iter().find(|all| rest.starts_with(all)) {
+            (all.len(), all.to_owned(), Some(ping_hex))
+         } else if let Some((len, token)) = token_at(rest) {
+            let color = match token {
+               Token::User(_) | Token::Role(_) => Some(ping_hex),
+               Token::Channel(_) => Some(channel_hex),
+               Token::Emoji(_) => None,
+            };
+            (len, token.words(names), color)
+         } else {
+            (1, rest[..1].to_owned(), None)
+         };
+      let words = escape_tmp_markup(&words);
+      match color {
+         Some(color) => out.push_str(&format!("<color={color}>{words}</color>")),
+         None => out.push_str(&words),
       }
-
-      if escaped[i..].starts_with("@everyone") {
-         out.push_str("<color=");
-         out.push_str(ping_hex);
-         out.push_str(">@everyone</color>");
-         i += "@everyone".len();
-         continue;
-      }
-      if escaped[i..].starts_with("@here") {
-         out.push_str("<color=");
-         out.push_str(ping_hex);
-         out.push_str(">@here</color>");
-         i += "@here".len();
-         continue;
-      }
-
-      if let Some(ch) = escaped[i..].chars().next() {
-         out.push(ch);
-         i += ch.len_utf8();
-      } else {
-         break;
-      }
+      rest = &rest[len..];
    }
-
+   out.push_str(&escape_tmp_markup(rest));
    out
 }
 
@@ -224,7 +209,9 @@ pub fn build_xsoverlay_notification(
       MAX_XSOVERLAY_TITLE_CHARS,
    ));
    let mut raw_content = truncate_chars(&input.content, MAX_XSOVERLAY_CONTENT_CHARS);
-   let formatted_content = format_xsoverlay_mentions(&raw_content, &ping_hex, &chan_hex);
+   let formatted =
+      |content: &str| format_xsoverlay_mentions(content, &input.names, &ping_hex, &chan_hex);
+   let formatted_content = formatted(&raw_content);
 
    let base_timeout = clamp_finite(settings.timeout, 3.0, 0.5, 60.0);
    let char_count = raw_content.chars().count();
@@ -285,7 +272,7 @@ pub fn build_xsoverlay_notification(
          break;
       }
       raw_content = truncate_chars(&raw_content, next_chars);
-      payload.content = format_xsoverlay_mentions(&raw_content, &ping_hex, &chan_hex);
+      payload.content = formatted(&raw_content);
    }
 
    let endpoint = if settings.prefer_udp {

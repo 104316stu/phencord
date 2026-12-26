@@ -3,12 +3,15 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
+use std::collections::VecDeque;
+
 use phencord_sdk::{
    Cx,
    CxV2,
    DispatchPhase,
    MouseButton,
    NoSettings,
+   ParentTarget,
    Plugin,
    PluginError,
    PluginManifest,
@@ -28,137 +31,70 @@ use phencord_sdk::{
 /// `phencord_host::plugin_bus::wave3_policy`.
 pub const POLICY_REVEAL_ALL_SPOILERS: u32 = 1 << 4;
 
-pub const ANCHOR_TILE_SPOILER_COVER: &str = "tile-spoiler-cover";
-pub const ANCHOR_SPOILER_COVER: &str = "spoiler-cover";
-pub const ANCHOR_CONTAINER_SPOILER_PREFIX: &str = "container-spoiler-";
-pub const ANCHOR_TEXT_PREVIEW_SPOILER_PREFIX: &str = "text-preview-spoiler-";
-pub const ANCHOR_FILE_SPOILER_PREFIX: &str = "file-spoiler-";
-pub const ANCHOR_AUDIO_SPOILER_PREFIX: &str = "audio-spoiler-";
-pub const ANCHOR_SPOILER_PREFIX: &str = "spoiler-";
 pub const ACTION_REVEAL_SPOILERS: &str = "reveal-all-spoilers";
 pub const REVEAL_PANEL_ID: &str = "revealAllSpoilers:reveal";
+pub const MAX_COVERED_MESSAGES: usize = 512;
+pub const MAX_REVEALED_CHANNELS: usize = 256;
 
-const SPOILER_PREFIX_TARGET_IDX: u16 = 6;
-const MESSAGE_ID_PREFIXES: &[&str] = &[
-   ANCHOR_CONTAINER_SPOILER_PREFIX,
-   "message-row-",
-   "message-header-",
-   "message-author-",
-   "message-content-",
-   "chat-row-",
-];
+const WORDS: &str = "{}/group/{}";
+const WORD: &str = "{}/part/{}/{}";
+const TARGET_COVER: u16 = 2;
 
-/// Registers all verified Discord Phoenix `2.0.101686` spoiler UI anchors.
+/// Covered words, and covered pictures and files around their "Spoiler" sign.
 pub fn spoiler_targets() -> Vec<UiTarget> {
    vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         ANCHOR_TILE_SPOILER_COVER.to_owned(),
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         ANCHOR_SPOILER_COVER.to_owned(),
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         ANCHOR_CONTAINER_SPOILER_PREFIX.to_owned(),
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         ANCHOR_TEXT_PREVIEW_SPOILER_PREFIX.to_owned(),
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         ANCHOR_FILE_SPOILER_PREFIX.to_owned(),
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         ANCHOR_AUDIO_SPOILER_PREFIX.to_owned(),
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         ANCHOR_SPOILER_PREFIX.to_owned(),
-      )),
+      UiTarget::Leaf(UiLeafTarget::Id(WORDS.to_owned())),
+      UiTarget::Leaf(UiLeafTarget::Id(WORD.to_owned())),
+      UiTarget::ParentOf(ParentTarget {
+         child: UiLeafTarget::Id("mh-upper".to_owned()),
+         depth: 2,
+      }),
    ]
 }
 
-fn is_spoiler_anchor(name: &str) -> bool {
-   name.starts_with(ANCHOR_TILE_SPOILER_COVER)
-      || name.starts_with(ANCHOR_SPOILER_COVER)
-      || name.starts_with(ANCHOR_CONTAINER_SPOILER_PREFIX)
-      || name.starts_with(ANCHOR_TEXT_PREVIEW_SPOILER_PREFIX)
-      || name.starts_with(ANCHOR_FILE_SPOILER_PREFIX)
-      || name.starts_with(ANCHOR_AUDIO_SPOILER_PREFIX)
-      || name.starts_with(ANCHOR_SPOILER_PREFIX)
+/// Whether a click on `node` is a click on a spoiler. Several words lie in a
+/// box of their own inside the covered words, one listener is enough.
+fn is_spoiler(node: &UiNodeSnapshot) -> bool {
+   if node.matched_target_idx == TARGET_COVER {
+      return node.label.is_some();
+   }
+   !node
+      .ancestors
+      .iter()
+      .any(|a| matches!(a.id_name.as_deref(), Some(WORDS | WORD)))
 }
 
-fn is_spoiler_cover_node(node: &UiNodeSnapshot) -> bool {
-   node
-      .id_name
-      .as_deref()
-      .is_some_and(|n| n.starts_with(ANCHOR_SPOILER_COVER))
-      || node
-         .automation_id
-         .as_deref()
-         .is_some_and(|n| n.starts_with(ANCHOR_SPOILER_COVER))
-}
-
-fn is_spoiler_node(node: &UiNodeSnapshot) -> bool {
-   node.id_name.as_deref().is_some_and(is_spoiler_anchor)
-      || node.automation_id.as_deref().is_some_and(is_spoiler_anchor)
-}
-
-fn parse_nonzero_u64(raw: &str) -> Option<String> {
+fn parse_nonzero_u64(raw: &str) -> Option<u64> {
    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
       return None;
    }
-   let parsed = raw.parse::<u64>().ok()?;
-   (parsed != 0).then(|| parsed.to_string())
+   raw.parse::<u64>().ok().filter(|&n| n != 0)
 }
 
-fn parse_message_id_from_str(s: &str) -> Option<String> {
-   for prefix in MESSAGE_ID_PREFIXES {
-      if let Some(rest) = s.strip_prefix(prefix) {
-         let head = rest.split(['-', '.']).next()?;
-         if let Some(id) = parse_nonzero_u64(head) {
-            return Some(id);
-         }
-      }
+/// Channel and message around a spoiler. Discord writes both into the name of
+/// the row, `chat-messages-<channel>-<message>`, when a screen reader is
+/// active; otherwise the enclosing `msg#<id>` row carries the message id alone.
+pub fn message_of(node: &UiNodeSnapshot) -> Option<(Option<u64>, u64)> {
+   if let Some(pair) = node.ancestors.iter().find_map(|a| {
+      let (channel, message) = a
+         .automation_id
+         .as_deref()?
+         .strip_prefix("chat-messages-")?
+         .split_once('-')?;
+      Some((
+         Some(parse_nonzero_u64(channel)?),
+         parse_nonzero_u64(message)?,
+      ))
+   }) {
+      return Some(pair);
    }
-   None
-}
-
-fn legacy_id_number(name: Option<&str>, number: Option<u64>) -> Option<String> {
-   let n = number.filter(|&v| v != 0)?;
-   matches!(name, Some("msg" | "message-row")).then(|| n.to_string())
-}
-
-/// Extracts the enclosing non-zero Discord message ID from the spoiler node or
-/// its nearest message ancestor.
-pub fn extract_message_id(node: &UiNodeSnapshot) -> Option<String> {
-   node
-      .id_name
-      .as_deref()
-      .and_then(parse_message_id_from_str)
-      .or_else(|| {
-         node
-            .automation_id
-            .as_deref()
-            .and_then(parse_message_id_from_str)
-      })
-      .or_else(|| {
-         node
-            .nearest_id
-            .as_deref()
-            .and_then(parse_message_id_from_str)
-      })
-      .or_else(|| {
-         node.ancestors.iter().find_map(|a| {
-            a.id_name
-               .as_deref()
-               .and_then(parse_message_id_from_str)
-               .or_else(|| {
-                  a.automation_id
-                     .as_deref()
-                     .and_then(parse_message_id_from_str)
-               })
-               .or_else(|| legacy_id_number(a.id_name.as_deref(), a.id_number))
-         })
-      })
-      .or_else(|| legacy_id_number(node.id_name.as_deref(), node.id_number))
+   node.ancestors.iter().find_map(|a| {
+      if a.automation_id.is_some() || a.id_name.as_deref() != Some("msg") {
+         return None;
+      }
+      let message = a.id_number.filter(|&n| n != 0)?;
+      Some((None, message))
+   })
 }
 
 /// Scope triggered by a modified click on a spoiler cover.
@@ -183,15 +119,13 @@ pub fn classify_click_scope(ev: &UiMouseEvent) -> RevealScope {
    }
 }
 
-fn emit_reveal_payload(cx: &mut CxV2<'_, NoSettings>, json_payload: String) -> bool {
-   cx.ui()
-      .upsert_panel_item(&UiPanelItem {
-         id:        REVEAL_PANEL_ID.to_owned(),
-         title:     json_payload,
-         subtitle:  None,
-         action_id: None,
-      })
-      .is_ok()
+fn emit_reveal_payload(cx: &mut CxV2<'_, NoSettings>, json_payload: String) {
+   let _ = cx.ui().upsert_panel_item(&UiPanelItem {
+      id:        REVEAL_PANEL_ID.to_owned(),
+      title:     json_payload,
+      subtitle:  None,
+      action_id: None,
+   });
 }
 
 /// Arms Discord Phoenix's lazy user-spoiler detours (`spoiler_kind == 4`,
@@ -200,25 +134,67 @@ fn emit_reveal_payload(cx: &mut CxV2<'_, NoSettings>, json_payload: String) -> b
 #[phencord_sdk::plugin_v2(
     id = "revealAllSpoilers",
     name = "RevealAllSpoilers",
-    description = "Reveal all spoilers in a message by Ctrl-clicking a spoiler, or in the chat with Ctrl+Shift-click",
+    description = "Reveals every spoiler in a message when you Ctrl-click. Add Shift for the whole channel.",
     authors = ["aerosstube"],
     tags = ["Accessibility", "Chat", "Shortcuts", "Utility"],
     default_enabled = false,
     requires_restart = false,
     needs = [UiSurface],
-    needs_v2 = [ClientPolicy, UiTapLayout, UiTapMouse, Navigation],
-    hooks = [UiLayout, UiMouse, AsyncCallbacks],
+    needs_v2 = [ClientPolicy, UiTapLayout, UiTapMouse],
+    hooks = [UiLayout, UiMouse],
 )]
 #[derive(Debug, Default)]
 pub struct RevealAllSpoilersPlugin {
-   active:              bool,
-   pending_visible_req: Option<u64>,
+   active:   bool,
+   /// Channel and message of the spoilers drawn so far, the newest last.
+   covered:  VecDeque<(u64, u64)>,
+   /// Channels where every spoiler was asked for.
+   revealed: VecDeque<u64>,
 }
 
 impl RevealAllSpoilersPlugin {
    pub fn is_active(&self) -> bool {
       self.active
    }
+
+   fn note_covered(&mut self, channel: u64, message: u64) {
+      if self.covered.contains(&(channel, message)) {
+         return;
+      }
+      if self.covered.len() >= MAX_COVERED_MESSAGES {
+         self.covered.pop_front();
+      }
+      self.covered.push_back((channel, message));
+   }
+
+   /// Uncovers the channel. The host knows only messages that came while the
+   /// plugin was on, so the others follow one by one.
+   fn reveal_channel(&mut self, cx: &mut CxV2<'_, NoSettings>, channel: u64) {
+      if !self.revealed.contains(&channel) {
+         if self.revealed.len() >= MAX_REVEALED_CHANNELS {
+            self.revealed.pop_front();
+         }
+         self.revealed.push_back(channel);
+      }
+      emit_reveal_payload(cx, format!(r#"{{"channel_id":"{channel}"}}"#));
+      self.covered.retain(|&(at, message)| {
+         let here = at == channel;
+         if here {
+            reveal_message(cx, message);
+         }
+         !here
+      });
+   }
+}
+
+/// Uncovers the channel of a message whose row does not name it. Which other
+/// messages belong to that channel only the host can tell.
+fn reveal_channel_of_message(cx: &mut CxV2<'_, NoSettings>, message: u64) {
+   emit_reveal_payload(cx, format!(r#"{{"channel_of_msg":"{message}"}}"#));
+}
+
+fn reveal_message(cx: &mut CxV2<'_, NoSettings>, message: u64) {
+   emit_reveal_payload(cx, format!(r#"{{"msg_id":"{message}"}}"#));
 }
 
 impl Plugin for RevealAllSpoilersPlugin {
@@ -247,95 +223,67 @@ impl PluginV2 for RevealAllSpoilersPlugin {
          let _ = cx.policy().set_client_ui_policy(0, None, None);
          return Err(err.into());
       }
-      self.pending_visible_req = None;
       self.active = true;
       Ok(())
    }
 
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.active = false;
-      self.pending_visible_req = None;
+      self.covered.clear();
+      self.revealed.clear();
       let _ = cx.ui_tap().set_ui_targets(&[]);
       let _ = cx.ui().remove_panel_item(REVEAL_PANEL_ID);
       let _ = cx.policy().set_client_ui_policy(0, None, None);
    }
 
-   fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.active || !is_spoiler_node(node) {
+   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+      if !self.active || !is_spoiler(node) {
          return Vec::new();
       }
-      // `spoiler-cover` matches both the dedicated target (index 1) and the
-      // generic `spoiler-` prefix (index 6); attach only once per node.
-      if node.matched_target_idx == SPOILER_PREFIX_TARGET_IDX && is_spoiler_cover_node(node) {
+      let Some((channel, message)) = message_of(node) else {
          return Vec::new();
+      };
+      if let Some(channel) = channel {
+         if self.revealed.contains(&channel) {
+            reveal_message(cx, message);
+            return Vec::new();
+         }
+         self.note_covered(channel, message);
       }
       vec![UiOp::AttachMouseDown(UiMouseBinding {
          action_id:    ACTION_REVEAL_SPOILERS.to_owned(),
          button:       MouseButton::Left,
          phase:        DispatchPhase::Capture,
-         target_id:    extract_message_id(node),
-         payload_json: None,
+         target_id:    Some(message.to_string()),
+         payload_json: channel.map(|ch| ch.to_string()),
       })]
    }
 
+   /// The click goes on to Discord, which uncovers the clicked spoiler itself.
    fn on_ui_mouse_action(
       &mut self,
       cx: &mut CxV2<'_, Self::Settings>,
       ev: &UiMouseEvent,
    ) -> UiMouseVerdict {
-      if !self.active || ev.action_id != ACTION_REVEAL_SPOILERS || ev.button != MouseButton::Left {
-         return UiMouseVerdict::default();
+      if self.active && ev.action_id == ACTION_REVEAL_SPOILERS && ev.button == MouseButton::Left {
+         let number = |raw: &Option<String>| raw.as_deref().and_then(parse_nonzero_u64);
+         match classify_click_scope(ev) {
+            RevealScope::None => {},
+            RevealScope::Message => {
+               if let Some(message) = number(&ev.target_id) {
+                  reveal_message(cx, message);
+               }
+            },
+            RevealScope::Chat => {
+               if let Some(channel) = number(&ev.payload_json) {
+                  self.reveal_channel(cx, channel);
+               } else if let Some(message) = number(&ev.target_id) {
+                  reveal_channel_of_message(cx, message);
+               }
+            },
+         }
       }
-      match classify_click_scope(ev) {
-         RevealScope::None => UiMouseVerdict::default(),
-         RevealScope::Message => {
-            let Some(msg_id) = ev.target_id.as_deref().and_then(parse_nonzero_u64) else {
-               return UiMouseVerdict::default();
-            };
-            let ok = emit_reveal_payload(cx, format!(r#"{{"msg_id":"{msg_id}"}}"#));
-            UiMouseVerdict {
-               stop_propagation: ok,
-            }
-         },
-         RevealScope::Chat => {
-            let msg_revealed = ev
-               .target_id
-               .as_deref()
-               .and_then(parse_nonzero_u64)
-               .is_some_and(|msg_id| {
-                  emit_reveal_payload(cx, format!(r#"{{"msg_id":"{msg_id}"}}"#))
-               });
-            match cx.system().request_visible_channel() {
-               Ok(req_id) => {
-                  self.pending_visible_req = Some(req_id);
-                  UiMouseVerdict {
-                     stop_propagation: true,
-                  }
-               },
-               Err(_) => {
-                  UiMouseVerdict {
-                     stop_propagation: msg_revealed,
-                  }
-               },
-            }
-         },
-      }
-   }
-
-   fn on_visible_channel(
-      &mut self,
-      cx: &mut CxV2<'_, Self::Settings>,
-      req_id: u64,
-      channel_id: Option<&str>,
-   ) {
-      if !self.active || self.pending_visible_req != Some(req_id) {
-         return;
-      }
-      self.pending_visible_req = None;
-      let Some(cid) = channel_id.and_then(parse_nonzero_u64) else {
-         return;
-      };
-      let _ = emit_reveal_payload(cx, format!(r#"{{"channel_id":"{cid}"}}"#));
+      UiMouseVerdict::default()
    }
 }
 

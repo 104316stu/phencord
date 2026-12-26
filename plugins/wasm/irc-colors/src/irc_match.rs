@@ -52,6 +52,7 @@ pub fn channel_id_from_path(id_path: &[String]) -> Option<u64> {
       if let Some(id) = parse_prefixed_u64(seg, "chat-rows-")
          .or_else(|| parse_prefixed_u64(seg, "chat-rows#"))
          .or_else(|| parse_prefixed_u64(seg, "chat-rows:"))
+         .or_else(|| parse_prefixed_u64(seg, "chat-messages-"))
       {
          return Some(id);
       }

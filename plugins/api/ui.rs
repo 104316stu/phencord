@@ -184,6 +184,13 @@ pub enum Ui {
    /// `ui` with a bubble that says `text` while the mouse is over it. Clicks
    /// still go to what is around it.
    Tooltip { ui: Box<Ui>, text: String },
+   /// The picture of a person, which is round, or of a role, from an address
+   /// of Discord's own.
+   Picture {
+      url:   String,
+      size:  f32,
+      round: bool,
+   },
    /// Discord's icon button with a hover tooltip. `icon` is a Mana icon name
    /// such as `Language`, `Copy` or `Bell`; an unknown name shows `fallback`
    /// text instead.
@@ -192,7 +199,7 @@ pub enum Ui {
       fallback: &'static str,
       tooltip:  String,
       size:     f32,
-      /// Discord's muted icon colour when `None`.
+      /// The muted color of Discord's own icon buttons without one.
       color:    Option<UiColor>,
       action:   UiAction,
    },
@@ -237,9 +244,18 @@ impl Ui {
    pub fn color(mut self, value: UiColor) -> Self {
       match &mut self {
          Self::Text { color, .. } | Self::Icon { color, .. } | Self::IconButton { color, .. } => {
-            *color = Some(value)
+            *color = Some(value);
          },
          _ => {},
+      }
+      self
+   }
+
+   /// Sets the space around the children of a [`Ui::Row`] or [`Ui::Column`],
+   /// other kinds stay unchanged.
+   pub fn padding(mut self, px: f32) -> Self {
+      if let Self::Row { padding, .. } | Self::Column { padding, .. } = &mut self {
+         *padding = px;
       }
       self
    }
@@ -294,14 +310,5 @@ impl Ui {
          padding: 0.0,
          children,
       }
-   }
-
-   /// Sets the space in pixels around the children of a [`Ui::Row`] or
-   /// [`Ui::Column`], other kinds stay unchanged.
-   pub fn padding(mut self, px: f32) -> Self {
-      if let Self::Row { padding, .. } | Self::Column { padding, .. } = &mut self {
-         *padding = px;
-      }
-      self
    }
 }

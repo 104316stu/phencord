@@ -1,10 +1,9 @@
-//! Updater tab renderer: auto-update toggles, release channel selector, Discord
-//! Phoenix compatibility status card, build info, and update actions.
-
-use std::sync::PoisonError;
+//! The Updater page: what there is to update, how often Phencord looks for it,
+//! the release channel, and how this Discord and this build get along.
 
 use phencord_common::{
    PhencordConfig,
+   config::UpdateConfig,
    health::{
       self,
       HookState,
@@ -26,11 +25,9 @@ use phencord_updater::{
 use super::{
    actions::Action,
    builder::Builder,
+   builder_page::ROW_GAP,
    raw_div::RawDiv,
-   state::{
-      OPEN_SELECT,
-      OpenSelect,
-   },
+   state::OpenSelect,
    style::{
       BtnSize,
       BtnVariant,
@@ -108,37 +105,37 @@ fn render_phoenix_compat_section(b: &Builder, banner: &UpdateBannerState) -> Raw
          .to_owned()
    };
 
-   let installed_line = match (installed_ver.as_deref(), installed_ch.as_deref()) {
-      (Some(v), Some(ch)) => format!("Installed Discord: Phoenix {v} ({ch})"),
-      (Some(v), None) => format!("Installed Discord: Phoenix {v}"),
-      (None, Some(ch)) => format!("Installed Discord: Phoenix ({ch})"),
-      (None, None) => "Installed Discord: Phoenix".to_owned(),
+   let installed = match (installed_ver.as_deref(), installed_ch.as_deref()) {
+      (Some(v), Some(ch)) => format!("Phoenix {v} ({ch})"),
+      (Some(v), None) => format!("Phoenix {v}"),
+      (None, Some(ch)) => format!("Phoenix ({ch})"),
+      (None, None) => "Phoenix".to_owned(),
    };
-   let discord_line = match phx.latest_upstream_version.as_deref() {
-      Some(up) => format!("{installed_line}  ·  Latest on Discord: {up}"),
-      None => installed_line,
-   };
-
-   let tested_base = if SUPPORTED_PHOENIX_VERSION.is_empty() {
-      "Tested Discord build: unknown".to_owned()
+   let tested = if SUPPORTED_PHOENIX_VERSION.is_empty() {
+      "unknown"
    } else {
-      format!("Tested Discord build: {SUPPORTED_PHOENIX_VERSION}")
+      SUPPORTED_PHOENIX_VERSION
    };
-   let tested_line = match phx.release_supported_version.as_deref() {
-      Some(rv) => format!("{tested_base}  ·  Latest release supports: {rv}"),
-      None => tested_base,
-   };
-
-   let hooks_line = if live_degraded.is_empty() {
-      if total_hooks > 0 {
-         format!("Runtime hooks: all {active_hooks}/{total_hooks} active")
-      } else {
-         "Runtime hooks: initializing".to_owned()
-      }
+   let hooks = if !live_degraded.is_empty() {
+      let degraded = format_degraded_summary(&live_degraded);
+      format!("{active_hooks} of {total_hooks} active, degraded: {degraded}")
+   } else if total_hooks > 0 {
+      format!("all {total_hooks} active")
    } else {
-      let deg_summary = format_degraded_summary(&live_degraded);
-      format!("Runtime hooks: {active_hooks}/{total_hooks} active  ·  Degraded: {deg_summary}")
+      "initializing".to_owned()
    };
+   let facts = [
+      ("Installed Discord", Some(installed)),
+      ("Latest on Discord", phx.latest_upstream_version.clone()),
+      ("Tested Discord build", Some(tested.to_owned())),
+      (
+         "Latest release supports",
+         phx.release_supported_version.clone(),
+      ),
+      ("Runtime hooks", Some(hooks)),
+   ]
+   .into_iter()
+   .filter_map(|(label, value)| Some((label, value?)));
 
    let (card_bg, card_border) = if is_warn {
       (b.pal.warn_bg, b.pal.warn_border)
@@ -146,109 +143,128 @@ fn render_phoenix_compat_section(b: &Builder, banner: &UpdateBannerState) -> Raw
       (b.pal.card_bg, b.pal.card_border)
    };
 
-   let mut sec = b.v_stack(8.0);
-   sec = b.push_div(sec, b.section_heading("Discord Phoenix Compatibility"));
-   let mut card = b.card(12.0, 14.0, 6.0, card_bg, card_border);
-   card = b.push_div(
-      card,
-      b.text_line(status_heading, 14.0, Some(600.0), b.pal.text_strong),
-   );
-   card = b.push_div(card, b.body_text(&summary_text));
-   card = b.push_div(card, b.muted_text(&discord_line));
-   card = b.push_div(card, b.muted_text(&tested_line));
-   card = b.push_div(card, b.muted_text(&hooks_line));
-   sec = b.push_div(sec, card);
-   sec
+   let mut words = b.v_stack(2.0);
+   words = b.push_div(words, b.card_title(status_heading));
+   words = b.push_div(words, b.body_text(&summary_text));
+   let mut card = b.card(12.0, 14.0, 16.0, card_bg, card_border);
+   card = b.push_div(card, words);
+   card = b.push_div(card, b.facts(facts));
+   b.page_section("Discord Phoenix", "", card)
+}
+
+/// Hours between two checks a person can choose. A config file can hold any
+/// other number within `1..=168`.
+const CHECK_EVERY: [(u32, &str); 3] = [(1, "Every hour"), (6, "Every 6 hours"), (24, "Once a day")];
+
+pub(super) fn check_every_choices(raw_hours: u32) -> (u32, Vec<(u32, String)>) {
+   let hours = UpdateConfig::clamp_check_every_hours(raw_hours);
+   let mut choices: Vec<(u32, String)> = CHECK_EVERY
+      .iter()
+      .map(|&(hours, label)| (hours, label.to_owned()))
+      .collect();
+   if let Err(at) = choices.binary_search_by_key(&hours, |choice| choice.0) {
+      choices.insert(at, (hours, format!("Every {hours} hours")));
+   }
+   (hours, choices)
 }
 
 pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordConfig) -> RawDiv {
+   let banner = current_banner();
+   let channel = UpdateChannel::parse(&cfg.updates.channel);
+   root = b.push_div(root, updates(b, &banner, channel));
+   root = b.push_div(root, checks(b, cfg));
+   let channels = [UpdateChannel::Beta, UpdateChannel::Nightly];
+   let select = b.select_of(
+      "pc-upd-channel",
+      "Release Channel",
+      (7, OpenSelect::UpdateChannel),
+      channel.as_str(),
+      channels.into_iter().zip(0..).map(|(channel, i)| {
+         (
+            channel.as_str().to_owned(),
+            channel.label().to_owned(),
+            Action::SetUpdateChannel(i),
+         )
+      }),
+      Action::SelectUpdateChannel,
+   );
    root = b.push_div(
       root,
+      b.page_section(
+         "Release channel",
+         "Beta brings the numbered versions, Nightly is built every night from the newest code.",
+         select,
+      ),
+   );
+   root = b.push_div(root, render_phoenix_compat_section(b, &banner));
+   b.push_div(root, this_build(b, cfg))
+}
+
+fn checks(b: &Builder, cfg: &PhencordConfig) -> RawDiv {
+   let mut body = b.v_stack(ROW_GAP);
+   body = b.push_div(
+      body,
       b.switch_row(
          "pc-upd-auto",
-         "Automatically update",
-         "Automatically check for Phencord updates and Discord compatibility on startup",
+         "Look for updates by itself",
+         "When Discord starts and while it stays open",
          cfg.updates.auto_check,
          Action::ToggleAutoUpdate,
       ),
    );
-   root = b.push_div(
-      root,
+   if cfg.updates.auto_check {
+      let (hours, choices) = check_every_choices(cfg.updates.check_every_hours);
+      let select = b.select_of(
+         "pc-upd-every",
+         "How often",
+         (8, OpenSelect::CheckEvery),
+         &hours.to_string(),
+         choices
+            .into_iter()
+            .map(|(hours, label)| (hours.to_string(), label, Action::SetCheckEvery(hours))),
+         Action::SelectCheckEvery,
+      );
+      body = b.push_div(body, b.setting("How often", "", Some(select)));
+   }
+   body = b.push_div(
+      body,
       b.switch_row(
          "pc-upd-notify",
          "Get notified when an update is available",
-         "Show a notification when a Phencord update or new Discord build status is detected",
+         "A card in the corner tells about a new Phencord or a new Discord",
          cfg.updates.notify_on_update,
          Action::ToggleNotifyOnUpdate,
       ),
    );
+   b.page_section("Automatic checks", "", body)
+}
 
-   let channel = UpdateChannel::parse(&cfg.updates.channel);
-   let open_sel = *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner);
-   let mut ch_sec = b.v_stack(6.0);
-   ch_sec = b.push_div(ch_sec, b.section_heading("Release Channel"));
-   ch_sec = b.push_div(
-      ch_sec,
-      b.body_text(
-         "Choose Beta for versioned releases (v0.x.y) or Nightly for rolling builds from main.",
-      ),
-   );
-   let ch_opts = vec![
-      ("beta".to_owned(), "Beta".to_owned()),
-      ("nightly".to_owned(), "Nightly".to_owned()),
-   ];
-   let ch_sel = b
-      .native_select(
-         "pc-upd-channel",
-         "Release Channel",
-         channel.as_str(),
-         &ch_opts,
-         Action::SelectUpdateChannel,
-      )
-      .unwrap_or_else(|| {
-         b.select_dropdown(
-            "pc-upd-channel",
-            7,
-            open_sel == OpenSelect::UpdateChannel,
-            channel.label(),
-            vec![
-               (
-                  "Beta".to_owned(),
-                  channel == UpdateChannel::Beta,
-                  Action::SetUpdateChannel(0),
-               ),
-               (
-                  "Nightly".to_owned(),
-                  channel == UpdateChannel::Nightly,
-                  Action::SetUpdateChannel(1),
-               ),
-            ],
-         )
-      });
-   ch_sec = b.push_div(ch_sec, ch_sel);
-   root = b.push_div(root, ch_sec);
-
-   let banner = current_banner();
-   root = b.push_div(root, b.divider());
-   root = b.push_div(root, render_phoenix_compat_section(b, &banner));
-
+fn this_build(b: &Builder, cfg: &PhencordConfig) -> RawDiv {
    let build_tag = if BUILD_COMMIT.is_empty() {
       format!("v{CURRENT_VERSION} · {BUILD_CHANNEL}")
    } else {
       format!("v{CURRENT_VERSION} · {BUILD_CHANNEL} · {BUILD_COMMIT}")
    };
-   let mut repo_sec = b.v_stack(6.0);
-   repo_sec = b.push_div(repo_sec, b.section_heading("Repo"));
-   let mut repo_line = b.h_row_auto(0.0, false);
-   repo_line = b.push_div(repo_line, b.link_text(&cfg.updates.github_repo));
-   repo_line = b.push_div(repo_line, b.body_text(" ("));
-   repo_line = b.push_div(repo_line, b.link_text(&build_tag));
-   repo_line = b.push_div(repo_line, b.body_text(")"));
-   repo_sec = b.push_div(repo_sec, repo_line);
-   root = b.push_div(root, repo_sec);
+   let mut line = b.h_row_auto(8.0, false);
+   line = b.push_div(line, b.link_text(&cfg.updates.github_repo));
+   line = b.push_div(line, b.note(&build_tag));
+   b.page_section("This build", "", line)
+}
 
-   root = b.push_div(root, b.divider());
+/// What to say when no update is known. It promises no more than the last
+/// check has shown.
+fn nothing_new(banner: &UpdateBannerState) -> &'static str {
+   if banner.last_checked_unix.is_none() {
+      "Not checked yet"
+   } else if banner.last_error.is_some() {
+      "The last check for updates did not work"
+   } else {
+      "Up to date"
+   }
+}
 
+/// What there is to install, and the buttons for it.
+fn updates(b: &Builder, banner: &UpdateBannerState, channel: UpdateChannel) -> RawDiv {
    let in_flight = crate::self_update::is_update_in_flight();
    let live_status = crate::self_update::current_update_status();
    let channel_mismatch = !BUILD_CHANNEL.eq_ignore_ascii_case("local")
@@ -277,14 +293,15 @@ pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
                channel.label()
             )
          },
-         UpdateKind::UpToDate => "Up to Date!".to_owned(),
+         UpdateKind::UpToDate => nothing_new(banner).to_owned(),
          UpdateKind::NewRelease => {
             banner
                .message
+               .clone()
                .unwrap_or_else(|| "A newer Phencord release is available.".to_owned())
          },
          UpdateKind::PhoenixUpdated => {
-            banner.message.unwrap_or_else(|| {
+            banner.message.clone().unwrap_or_else(|| {
                "Some hooks did not apply on this Discord build. Waiting for a Phencord patch."
                   .to_owned()
             })
@@ -292,9 +309,6 @@ pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
       }
    };
 
-   let mut upd_sec = b.v_stack(10.0);
-   upd_sec = b.push_div(upd_sec, b.section_heading("Updates"));
-   upd_sec = b.push_div(upd_sec, b.body_text(&status_line));
    let mut btn_row = b.h_row(10.0, false, true);
    let discord_btn_label = match banner.phoenix.latest_upstream_version.as_deref() {
       Some(up) if !up.is_empty() => format!("Update Discord ({up})"),
@@ -365,8 +379,52 @@ pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
          Action::CheckUpdates,
       ),
    );
-   upd_sec = b.push_div(upd_sec, btn_row);
-   root = b.push_div(root, upd_sec);
+   b.page_section("Updates", &status_line, btn_row)
+}
 
-   root
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn a_check_that_failed_does_not_say_up_to_date() {
+      let mut banner = UpdateBannerState::default();
+      assert_eq!(nothing_new(&banner), "Not checked yet");
+      banner.last_checked_unix = Some(1);
+      assert_eq!(nothing_new(&banner), "Up to date");
+      banner.last_error = Some("no network".to_owned());
+      assert_eq!(
+         nothing_new(&banner),
+         "The last check for updates did not work"
+      );
+   }
+
+   #[test]
+   fn check_every_choices_clamps_out_of_range_and_inserts_custom_hours_sorted() {
+      let (h0, c0) = check_every_choices(0);
+      assert_eq!(h0, 1);
+      assert_eq!(c0.len(), 3);
+      assert_eq!(c0[0], (1, "Every hour".to_owned()));
+
+      for (preset, idx) in [(1, 0), (6, 1), (24, 2)] {
+         let (h, c) = check_every_choices(preset);
+         assert_eq!(h, preset);
+         assert_eq!(c.len(), 3);
+         assert_eq!(c[idx].0, preset);
+      }
+
+      let (h12, c12) = check_every_choices(12);
+      assert_eq!(h12, 12);
+      assert_eq!(c12.iter().map(|(h, _)| *h).collect::<Vec<_>>(), vec![
+         1, 6, 12, 24
+      ]);
+      assert_eq!(c12[2].1, "Every 12 hours");
+
+      let (h_big, c_big) = check_every_choices(9999);
+      assert_eq!(h_big, UpdateConfig::MAX_CHECK_EVERY_HOURS);
+      assert_eq!(c_big.iter().map(|(h, _)| *h).collect::<Vec<_>>(), vec![
+         1, 6, 24, 168
+      ]);
+      assert_eq!(c_big[3].1, "Every 168 hours");
+   }
 }

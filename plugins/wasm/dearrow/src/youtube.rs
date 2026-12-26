@@ -20,10 +20,9 @@ use crate::lenient::{
 };
 
 pub const DEARROW_BRANDING_BASE: &str = "https://sponsor.ajay.app/api/branding";
-pub const DEARROW_THUMB_BASE: &str = "https://dearrow-thumb.ajay.app/api/v2/getThumbnail";
+pub const DEARROW_THUMB_BASE: &str = "https://dearrow-thumb.ajay.app/api/v1/getThumbnail";
 pub const MAX_CACHE_ENTRIES: usize = 512;
 pub const MAX_TITLE_BYTES: usize = 256;
-pub const MAX_TOOLTIP_BYTES: usize = 256;
 const MAX_CANDIDATES: usize = 16;
 
 /// Validated Dearrow replacement data for one 11-char YouTube video ID.
@@ -69,11 +68,6 @@ pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
    s[..end].to_owned()
 }
 
-/// Sanitizes and clamps a tooltip strictly to `<= 256` UTF-8 bytes.
-pub fn clamp_tooltip(raw: &str) -> String {
-   truncate_utf8_bytes(sanitize_text(raw).trim(), MAX_TOOLTIP_BYTES)
-}
-
 /// Extracts a strictly validated 11-char YouTube video ID from a URL string.
 pub fn extract_youtube_video_id(raw_url: &str) -> Option<String> {
    let after_scheme = raw_url
@@ -115,6 +109,13 @@ pub fn extract_youtube_video_id(raw_url: &str) -> Option<String> {
    is_valid_video_id(candidate).then(|| candidate.to_owned())
 }
 
+/// The videos that a text links to.
+pub fn videos_in(text: &str) -> impl Iterator<Item = String> + '_ {
+   text
+      .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '|'))
+      .filter_map(extract_youtube_video_id)
+}
+
 /// Builds the allowlisted SponsorBlock/Dearrow branding fetch URL.
 pub fn branding_url(video_id: &str) -> Option<String> {
    is_valid_video_id(video_id).then(|| format!("{DEARROW_BRANDING_BASE}?videoID={video_id}"))
@@ -126,11 +127,7 @@ pub fn thumbnail_url(video_id: &str, timestamp: Option<f64>) -> Option<String> {
       return None;
    }
    match timestamp.filter(|t| t.is_finite() && *t >= 0.0 && *t <= 86_400.0 * 7.0) {
-      Some(t) => {
-         Some(format!(
-            "{DEARROW_THUMB_BASE}?videoID={video_id}&time={t:.2}"
-         ))
-      },
+      Some(t) => Some(format!("{DEARROW_THUMB_BASE}?videoID={video_id}&time={t}")),
       None => Some(format!("{DEARROW_THUMB_BASE}?videoID={video_id}")),
    }
 }

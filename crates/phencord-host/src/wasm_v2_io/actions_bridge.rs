@@ -57,6 +57,7 @@ use serde_json::{
 
 use super::{
    attachment_fetch,
+   backend,
    http_fetch,
    rest_store_bridge::encode_reaction_emoji_segment,
    state::{
@@ -66,7 +67,6 @@ use super::{
 };
 use crate::plugins::api::actions::Method;
 
-const MAX_REST_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DOWNLOAD_WORKERS: usize = 2;
 const MAX_DOWNLOAD_QUEUE: usize = 8;
 const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -224,21 +224,7 @@ fn dispatch_rest_action(
       if cancelled.load(Ordering::Acquire) || !state::finish_request(req_id, &pid) {
          return;
       }
-      let mapped = match res {
-         Ok(resp) if resp.body.len() > MAX_REST_RESPONSE_BYTES => Err(HostError::LimitExceeded),
-         Ok(resp) => {
-            String::from_utf8(resp.body)
-               .map(|body_json| {
-                  RestResponse {
-                     status_code: resp.status,
-                     body_json,
-                  }
-               })
-               .map_err(|_| HostError::Internal)
-         },
-         Err(_) => Err(HostError::Internal),
-      };
-      state::dispatch_rest_response(&pid, req_id, mapped);
+      state::dispatch_rest_response(&pid, req_id, backend::rest_answer(res));
    });
    if !queued {
       state::abort_request(req_id);

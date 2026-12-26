@@ -51,6 +51,15 @@ impl ServerInfoStore {
       }
    }
 
+   /// The chosen server and the ID of its owner, whose name is not known yet.
+   pub(crate) fn selected_without_owner_name(&self) -> Option<(String, String)> {
+      let gid = self.selected_guild_id.as_ref()?;
+      if self.extras.get(gid)?.owner_name.is_some() {
+         return None;
+      }
+      Some((gid.clone(), self.guilds.get(gid)?.owner_id.clone()?))
+   }
+
    pub(crate) fn picker_snapshot(
       &mut self,
    ) -> (

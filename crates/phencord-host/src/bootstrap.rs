@@ -8,7 +8,6 @@ use std::{
       PoisonError,
       atomic::{
          AtomicBool,
-         AtomicU32,
          Ordering,
       },
    },
@@ -19,7 +18,6 @@ use std::{
 };
 
 use phencord_common::{
-   BackdropConfig,
    PhencordConfig,
    PhencordPaths,
    health::{
@@ -52,60 +50,12 @@ use crate::{
    self_update,
    settings,
    theme_hook,
+   wallpaper,
    watcher,
 };
 
 static BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
-static EFFECTIVE_BG_ENABLED: AtomicBool = AtomicBool::new(false);
-static EFFECTIVE_BG_OPACITY_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000);
-static BACKDROP_SYNC_LOCK: Mutex<()> = Mutex::new(());
-static LAST_BACKDROP_STATE: Mutex<Option<(PhencordPaths, BackdropConfig, Option<BackdropConfig>)>> =
-   Mutex::new(None);
 static APPLY_USER_CONFIG_LOCK: Mutex<()> = Mutex::new(());
-
-/// Serializes backdrop drawn/config state into `ThemeEngine`, `theme_hook`, and
-/// health status so concurrent config reloads and async backdrop callbacks
-/// never publish stale transparency.
-fn sync_backdrop_theme_state(refresh_ui: bool) {
-   {
-      let _guard = BACKDROP_SYNC_LOCK
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner);
-      let enabled = EFFECTIVE_BG_ENABLED.load(Ordering::Acquire);
-      let opacity = f32::from_bits(EFFECTIVE_BG_OPACITY_BITS.load(Ordering::Acquire));
-      let drawn = phencord_backdrop::is_drawn();
-      let active_transparent = enabled && drawn;
-      ThemeEngine::global().set_backdrop_drawn(active_transparent);
-      theme_hook::notify_config_changed(active_transparent, opacity);
-      let (state, detail) = if enabled {
-         (HookState::Active, format!("enabled (drawn={drawn})"))
-      } else {
-         (HookState::Skipped, "disabled in config".to_owned())
-      };
-      health::set_subsystem("backdrop", state, detail);
-   }
-   if refresh_ui {
-      native_input::schedule_ui_refresh();
-   }
-}
-
-/// Re-notifies `theme_hook` using the last merged config + live backdrop drawn
-/// state so lightweight plugin setting edits do not clobber `--phencord-bg-*`
-/// transparency.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn notify_effective_backdrop_to_theme_hook() {
-   let _guard = BACKDROP_SYNC_LOCK
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-   let enabled = EFFECTIVE_BG_ENABLED.load(Ordering::Acquire);
-   let opacity = f32::from_bits(EFFECTIVE_BG_OPACITY_BITS.load(Ordering::Acquire));
-   let drawn = phencord_backdrop::is_drawn();
-   theme_hook::notify_config_changed(enabled && drawn, opacity);
-}
-
-fn on_backdrop_drawn_changed(_drawn: bool) {
-   sync_backdrop_theme_state(true);
-}
 
 /// Runs the plugin bootstrap sequence: publishes `report`, configures and
 /// installs or skips `FakeNitro` (updating health), and lazily activates all
@@ -218,6 +168,19 @@ pub(crate) fn apply_all_user_config(paths: &PhencordPaths) {
    apply_all_user_config_scoped(paths, watcher::ReloadScope::ALL);
 }
 
+/// Restores missing files (CSS, wallpaper, decorations) of an active built-in
+/// theme once at startup without overwriting files the user kept or edited.
+fn unpack_active_theme_at_start(paths: &PhencordPaths, cfg: &PhencordConfig, safe_mode: bool) {
+   if safe_mode || cfg.safe_mode {
+      return;
+   }
+   if let Some(theme) = cfg.active_theme.as_deref() {
+      if let Err(e) = crate::gallery::unpack(paths, theme) {
+         log::warn!("themes: failed to restore built-in theme {theme}: {e:#}");
+      }
+   }
+}
+
 /// Applies the theme, fonts and backdrop once Discord runs.
 ///
 /// `run_plugin_boot` applied everything about plugins before that. Doing it
@@ -258,6 +221,7 @@ pub(crate) fn apply_all_user_config_scoped(paths: &PhencordPaths, scope: watcher
    if scope.contains(watcher::ReloadScope::CONFIG) {
       fakenitro::apply_config(&cfg.fake_nitro);
       plugins::apply_native_config(&cfg);
+      self_update::on_update_config_changed(paths, &cfg.updates);
    }
 
    let cfg_arc = std::sync::Arc::new(cfg);
@@ -276,102 +240,8 @@ pub(crate) fn apply_all_user_config_scoped(paths: &PhencordPaths, scope: watcher
       }
       crate::ui_tap::sync_theme();
       let _fonts_changed = crate::theme_fonts::sync(paths);
-      apply_backdrop_for_active_mode(paths, &cfg_arc.backdrop, false, true);
+      wallpaper::apply_config(paths, &cfg_arc);
       crate::ui_tap::request_theme_repaint();
-   }
-}
-
-/// Re-evaluates `--phencord-bg-*` overrides for the active Dark/Light mode
-/// after Discord switches appearance mode, applying changes only when the
-/// merged backdrop config differs from the last applied one.
-pub(crate) fn reapply_backdrop_for_active_mode() {
-   let snapshot = {
-      let guard = LAST_BACKDROP_STATE
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner);
-      guard.as_ref().map(|(p, base, _)| (p.clone(), base.clone()))
-   };
-   if let Some((paths, base_bg)) = snapshot {
-      if crate::theme_fonts::sync(&paths) {
-         crate::ui_tap::request_theme_repaint();
-      }
-      apply_backdrop_for_active_mode(&paths, &base_bg, true, false);
-   }
-}
-
-fn apply_backdrop_for_active_mode(
-   paths: &PhencordPaths,
-   base_bg: &BackdropConfig,
-   refresh_ui: bool,
-   force_apply: bool,
-) {
-   // Merge active-mode `--phencord-bg-*` overrides with explicit `config.json`
-   // backdrop settings.
-   let mut effective_bg = base_bg.clone();
-   if let Some(bg) = ThemeEngine::global().active_backdrop() {
-      if effective_bg.image.is_none() {
-         if let Some(ref img) = bg.image {
-            let trimmed = img.trim();
-            if !trimmed.is_empty() && paths.resolve_contained(trimmed).is_some() {
-               effective_bg.image = Some(trimmed.to_owned());
-               effective_bg.enabled = true;
-            } else if !trimmed.is_empty() {
-               log::warn!(
-                  "backdrop: ignored theme --phencord-bg-image outside Phencord root: {trimmed}"
-               );
-            }
-         }
-      }
-      if let Some(blur) = bg.blur {
-         if effective_bg.blur == 0.0 {
-            effective_bg.blur = blur;
-         }
-      }
-      if let Some(dim) = bg.dim {
-         effective_bg.dim = dim;
-      }
-      if let Some(op) = bg.opacity {
-         effective_bg.surface_opacity = op;
-      }
-      if let Some(fit) = bg.fit {
-         effective_bg.fit = fit;
-      }
-   }
-
-   {
-      let mut state = LAST_BACKDROP_STATE
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner);
-      let unchanged = !force_apply
-         && state
-            .as_ref()
-            .and_then(|(_, _, last)| last.as_ref())
-            .is_some_and(|last| last == &effective_bg);
-      *state = Some((paths.clone(), base_bg.clone(), Some(effective_bg.clone())));
-      if unchanged {
-         return;
-      }
-   }
-
-   {
-      let _guard = BACKDROP_SYNC_LOCK
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner);
-      EFFECTIVE_BG_ENABLED.store(effective_bg.enabled, Ordering::Release);
-      EFFECTIVE_BG_OPACITY_BITS.store(effective_bg.surface_opacity.to_bits(), Ordering::Release);
-   }
-   match phencord_backdrop::apply(paths, &effective_bg) {
-      Ok(()) => sync_backdrop_theme_state(refresh_ui),
-      Err(e) => {
-         log::warn!("backdrop: apply failed: {e}");
-         let _guard = BACKDROP_SYNC_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-         EFFECTIVE_BG_ENABLED.store(false, Ordering::Release);
-         ThemeEngine::global().set_backdrop_drawn(false);
-         theme_hook::notify_config_changed(false, effective_bg.surface_opacity);
-         health::set_subsystem("backdrop", HookState::Failed, e.to_string());
-      },
    }
 }
 
@@ -422,7 +292,9 @@ pub(crate) fn bootstrap_entry() {
    }
 
    log::info!(
-      "phencord loader initialized (os={}, arch={}, safe_mode={safe_mode})",
+      "phencord loader initialized ({}, os={}, arch={}, safe_mode={safe_mode})",
+      // The installer finds this text in the library (`find_build_stamp`).
+      phencord_updater::BUILD_STAMP,
       env::consts::OS,
       env::consts::ARCH,
    );
@@ -570,6 +442,7 @@ pub(crate) fn bootstrap_entry() {
          crate::theme_fonts::init(base_live, &p2.fonts);
       }
    }
+   crate::window_backdrop::init(base_live, &report);
    if let Ok(ph_sigs) = &report.plugin_hooks {
       // SAFETY: `base_live` and `ph_sigs` were verified against the live
       // Discord Phoenix process image.
@@ -631,7 +504,8 @@ pub(crate) fn bootstrap_entry() {
          std::thread::sleep(Duration::from_millis(400));
 
          native_input::install();
-         phencord_backdrop::set_drawn_callback(on_backdrop_drawn_changed);
+         phencord_backdrop::set_drawn_callback(wallpaper::on_drawn_changed);
+         phencord_backdrop::toast::set_look_source(wallpaper::card_look);
 
          match &gw_sigs {
             Ok(gw) => {
@@ -648,6 +522,8 @@ pub(crate) fn bootstrap_entry() {
             Err(e) => health::set_subsystem("gateway", HookState::Failed, e.clone()),
          }
 
+         crate::holiday::at_start(&paths, &mut cfg);
+         unpack_active_theme_at_start(&paths, &cfg, safe_mode);
          apply_initial_user_config(&paths, &cfg);
          watcher::spawn_file_watcher(paths.clone());
          let _ = crate::startup_timings::record_startup_timing("bootstrap:ready");
@@ -663,10 +539,8 @@ pub(crate) fn bootstrap_entry() {
          );
 
          // Background update check -> drives Discord-style interactive update
-         // popup.
-         if upd_cfg.auto_check {
-            self_update::spawn_startup_update_check(paths, upd_cfg);
-         }
+         // popup and periodic 6-hour / wake checks.
+         self_update::start_background_updater(paths, upd_cfg);
       });
 }
 
@@ -812,5 +686,56 @@ mod tests {
          ..PhencordConfig::default()
       };
       assert!(!should_block_crash_reports_at_boot(&safe_cfg));
+   }
+
+   #[test]
+   fn unpack_active_theme_at_start_restores_missing_assets_unless_safe_mode() {
+      let root = env::temp_dir().join(format!("phencord-boot-unpack-theme-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&root);
+      let paths = PhencordPaths::from_root(root.clone());
+      paths.ensure_dirs().unwrap();
+
+      crate::gallery::unpack(&paths, phencord_themes::built_in::NEW_YEAR).unwrap();
+      let css_path = paths.themes_dir.join("new-year.theme.css");
+      let wallpaper_path = paths.backgrounds_dir.join("new-year.webp");
+      let decoration_path = paths.backgrounds_dir.join("new-year").join("hat.webp");
+      assert!(css_path.is_file());
+      assert!(wallpaper_path.is_file());
+      assert!(decoration_path.is_file());
+
+      // Keep a user edit in the theme file and delete the wallpaper +
+      // decoration.
+      let custom_css = format!(
+         "{}\n/* user edit */\n",
+         fs::read_to_string(&css_path).unwrap()
+      );
+      fs::write(&css_path, &custom_css).unwrap();
+      fs::remove_file(&wallpaper_path).unwrap();
+      fs::remove_file(&decoration_path).unwrap();
+
+      let cfg = PhencordConfig {
+         active_theme: Some(phencord_themes::built_in::NEW_YEAR.to_owned()),
+         ..PhencordConfig::default()
+      };
+
+      // Safe mode (either via flag or config) must not write files back.
+      unpack_active_theme_at_start(&paths, &cfg, true);
+      assert!(!wallpaper_path.exists());
+      assert!(!decoration_path.exists());
+
+      let mut safe_cfg = cfg.clone();
+      safe_cfg.safe_mode = true;
+      unpack_active_theme_at_start(&paths, &safe_cfg, false);
+      assert!(!wallpaper_path.exists());
+      assert!(!decoration_path.exists());
+
+      // Normal startup restores missing wallpaper and decorations while leaving
+      // existing user-edited CSS untouched.
+      unpack_active_theme_at_start(&paths, &cfg, false);
+      assert!(wallpaper_path.is_file());
+      assert!(decoration_path.is_file());
+      assert_eq!(fs::read_to_string(&css_path).unwrap(), custom_css);
+
+      let _ = fs::remove_dir_all(&root);
    }
 }

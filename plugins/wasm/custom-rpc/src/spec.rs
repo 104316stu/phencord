@@ -102,21 +102,26 @@ impl Settings for CustomRpcSettings {
          SettingDef {
             key:              "enablePresence".to_owned(),
             label:            "Enable Presence".to_owned(),
-            description:      "Whether to show the presence".to_owned(),
+            description:      "Show the activity you set up below on your profile".to_owned(),
             kind:             SettingKind::Bool(true),
             requires_restart: false,
          },
-         string_def("config", "Config", "", "Optional JSON Rich Presence config"),
+         string_def(
+            "config",
+            "Config",
+            "The same settings as JSON text, used for fields you leave empty",
+            "Optional JSON Rich Presence config",
+         ),
          string_def(
             "appID",
             "Application ID",
-            "ID of an application you created in the Discord Developer Portal (numeric)",
+            "ID of your application from the Discord Developer Portal. Nothing is shown without it.",
             "123456789012345678",
          ),
          string_def(
             "appName",
             "Application Name",
-            "Name shown as the Rich Presence activity title (empty: the application's own name)",
+            "The name of the activity. Empty uses the application's own name.",
             "Application's own name",
          ),
          string_def(
@@ -125,11 +130,17 @@ impl Settings for CustomRpcSettings {
             "First line below the activity name",
             "Details text",
          ),
-         string_def("state", "State", "Second line below details", "State text"),
+         string_def(
+            "state",
+            "State",
+            "Second line below the activity name",
+            "State text",
+         ),
          SettingDef {
             key:              "type".to_owned(),
             label:            "Activity Type".to_owned(),
-            description:      "Activity type displayed on your profile".to_owned(),
+            description:
+               "What your status says you are doing, for example playing or listening".to_owned(),
             kind:             SettingKind::Select(SelectSpec {
                default_val: "0".to_owned(),
                options:     vec![
@@ -144,7 +155,9 @@ impl Settings for CustomRpcSettings {
          SettingDef {
             key:              "timestampMode".to_owned(),
             label:            "Timestamp Mode".to_owned(),
-            description:      "How elapsed/remaining timestamps are attached".to_owned(),
+            description:
+               "What the timer counts from. The option with your local time starts at zero whenever you change a setting here."
+                  .to_owned(),
             kind:             SettingKind::Select(SelectSpec {
                default_val: "0".to_owned(),
                options:     vec![
@@ -159,8 +172,9 @@ impl Settings for CustomRpcSettings {
          SettingDef {
             key:              "startTime".to_owned(),
             label:            "Custom Start Time".to_owned(),
-            description:      "Unix timestamp in seconds (when Timestamp Mode is Custom)"
-               .to_owned(),
+            description:
+               "Start of the timer as Unix time in seconds. Used when Timestamp Mode is Custom."
+                  .to_owned(),
             kind:             SettingKind::Number(NumberRange {
                default_val: 0.0,
                min:         0.0,
@@ -173,8 +187,9 @@ impl Settings for CustomRpcSettings {
          SettingDef {
             key:              "endTime".to_owned(),
             label:            "Custom End Time".to_owned(),
-            description:      "Unix timestamp in seconds (when Timestamp Mode is Custom)"
-               .to_owned(),
+            description:
+               "End of the timer as Unix time in seconds. Used when Timestamp Mode is Custom."
+                  .to_owned(),
             kind:             SettingKind::Number(NumberRange {
                default_val: 0.0,
                min:         0.0,
@@ -187,7 +202,7 @@ impl Settings for CustomRpcSettings {
          string_def(
             "imageBig",
             "Large Image",
-            "Large image asset key or external HTTPS URL",
+            "Large picture, by its name in your application or as a link that starts with https",
             "https://... or asset_key",
          ),
          string_def(
@@ -199,7 +214,7 @@ impl Settings for CustomRpcSettings {
          string_def(
             "imageSmall",
             "Small Image",
-            "Small image asset key or external HTTPS URL",
+            "Small picture, by its name in your application or as a link that starts with https",
             "https://... or asset_key",
          ),
          string_def(
@@ -211,25 +226,25 @@ impl Settings for CustomRpcSettings {
          string_def(
             "buttonOneText",
             "Button 1 Text",
-            "Label for the first Rich Presence button (max 32 chars)",
+            "Text on the first button, up to 32 characters",
             "Visit Website",
          ),
          string_def(
             "buttonOneURL",
             "Button 1 URL",
-            "Target URL for the first button",
+            "Link that the first button opens, starting with https",
             "https://example.com",
          ),
          string_def(
             "buttonTwoText",
             "Button 2 Text",
-            "Label for the second Rich Presence button (max 32 chars)",
+            "Text on the second button, up to 32 characters",
             "Source Code",
          ),
          string_def(
             "buttonTwoURL",
             "Button 2 URL",
-            "Target URL for the second button",
+            "Link that the second button opens, starting with https",
             "https://example.com",
          ),
       ]

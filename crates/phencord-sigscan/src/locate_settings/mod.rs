@@ -15,6 +15,7 @@
 //! - Native `ManaIcon` enum IDs (`Settings`, `PuzzlePiece`, `PaintbrushThin`,
 //!   `Download`, `Refresh`)
 
+mod host_drop;
 mod icons;
 mod navigation;
 mod sidebar;
@@ -165,6 +166,10 @@ pub struct SettingsSigs {
    pub select_rva:                      Option<u64>,
    /// `gpui::App::notify(app, gen, idx)` RVA (tail-called by `cx.notify()`).
    pub app_notify_rva:                  Option<u64>,
+   /// `core::ptr::drop_in_place::<HostState>` RVA for resetting open state when
+   /// User Settings closes by any path (`X`, Escape, scrim, or programmatic).
+   #[serde(default)]
+   pub host_state_drop_rva:             Option<u64>,
    /// Full-window nav-overlay layer stack render function (`"nav-overlay"` +
    /// `"overlay-dialog"`). Returns `Vec<AnyElement>` rendered directly above
    /// the entire Discord window (including Settings).
@@ -344,6 +349,10 @@ pub fn locate_settings_from_refs(
       Some(poff) => navigation::locate_page_setters(img, poff),
       None => (None, None, None, None),
    };
+   let host_state_drop_rva = match (sb.sidebar_va, page_offset) {
+      (Some(sva), Some(poff)) => host_drop::locate_host_state_drop(img, sva, poff),
+      _ => None,
+   };
    let (
       overlay_render_rva,
       overlay_vec_push_rva,
@@ -461,6 +470,7 @@ pub fn locate_settings_from_refs(
       setter_rva,
       select_rva,
       app_notify_rva,
+      host_state_drop_rva,
       overlay_render_rva,
       overlay_vec_push_rva,
       overlay_grow_one_rva,

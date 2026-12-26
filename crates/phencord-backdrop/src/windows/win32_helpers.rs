@@ -255,6 +255,53 @@ pub(crate) unsafe fn create_dib_from_bgra(bgra: &[u8], w: u32, h: u32) -> *mut c
    hbm
 }
 
+/// Reads back a top-down 32-bit BGRA DIB section via `GetObjectW` after
+/// flushing GDI.
+///
+/// # Safety
+/// `hbm` must be a live 32-bpp DIB section not currently selected in any DC.
+#[cfg(test)]
+pub(crate) unsafe fn read_dib_bgra(
+   hbm: *mut c_void,
+   width: usize,
+   height: usize,
+) -> Option<Vec<u8>> {
+   use super::win32::{
+      Bitmap,
+      GdiFlush,
+      GetObjectW,
+   };
+
+   if hbm.is_null() {
+      return None;
+   }
+   let mut info = Bitmap::default();
+   // SAFETY: `hbm` is a live bitmap handle; Windows writes at most
+   // `size_of::<Bitmap>()` bytes.
+   let known = unsafe {
+      GetObjectW(
+         hbm,
+         std::mem::size_of::<Bitmap>() as i32,
+         (&raw mut info).cast(),
+      )
+   };
+   if known == 0
+      || info.bits.is_null()
+      || info.bits_per_pixel != 32
+      || info.width as usize != width
+      || info.height as usize != height
+   {
+      return None;
+   }
+   let len = width.checked_mul(height)?.checked_mul(4)?;
+   // SAFETY: `GdiFlush` finishes pending GDI writes before reading the DIB
+   // buffer of `width * height * 4` bytes.
+   unsafe {
+      GdiFlush();
+      Some(std::slice::from_raw_parts(info.bits.cast::<u8>(), len).to_vec())
+   }
+}
+
 struct FindCtx {
    pid:       u32,
    exclude:   *mut c_void,

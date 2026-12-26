@@ -519,7 +519,7 @@ fn resolved_counts_and_default_fail_closed() {
    assert_eq!(RestActionSigs::default().resolved_count(), 0);
    assert_eq!(StoreActionSigs::default().resolved_count(), 0);
    assert_eq!(OpsActionSigs::default().resolved_count(), 0);
-   assert_eq!(ActionSigs::TOTAL_FIELDS, 83);
+   assert_eq!(ActionSigs::TOTAL_FIELDS, 84);
    assert_eq!(
       ActionSigs::default().all_fields().len(),
       ActionSigs::TOTAL_FIELDS

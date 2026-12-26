@@ -42,6 +42,7 @@ use super::{
       detour_select_channel,
       detour_voice_tick,
    },
+   mosaic_targets_hook::sync_mosaic_targets_hook,
    presence::{
       detour_gateway_dispatch,
       detour_presence_update_serialize,
@@ -460,7 +461,11 @@ pub(super) unsafe fn attach_plugin_hooks(
             };
          }
       }
-      if ORIG_MOSAIC_LAYOUT.load(Ordering::Acquire) != 0 {
+      // SAFETY: `mosaic_targets_rva` is a validated `sret` entry matching its
+      // detour.
+      let targets_done =
+         unsafe { sync_mosaic_targets_hook(base_live, ph.wave3.mosaic_targets_rva, &mut outcome) };
+      if ORIG_MOSAIC_LAYOUT.load(Ordering::Acquire) != 0 && targets_done {
          newly_attached = newly_attached.union(HookCaps::NO_MOSAIC);
          log::info!("plugin_bus: lazily attached NO_MOSAIC hook (compute_mosaic_layout)");
       }

@@ -268,7 +268,9 @@ fn unix_fallback_swap_script_swaps_dir_cleans_backup_and_runs_relaunch() {
    .unwrap();
 
    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-   while !marker.exists() && std::time::Instant::now() < deadline {
+   // The shell makes the file first and writes into it a moment later.
+   let relaunched = || fs::read_to_string(&marker).is_ok_and(|text| !text.is_empty());
+   while !relaunched() && std::time::Instant::now() < deadline {
       std::thread::sleep(Duration::from_millis(50));
    }
 

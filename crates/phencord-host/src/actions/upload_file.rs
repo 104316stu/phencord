@@ -1,5 +1,6 @@
 //! Safe wrapper around Discord Phoenix's zero-sized `nav::UploadFile` global
-//! GPUI action dispatched through `Window::dispatch_action_on_node`.
+//! GPUI action dispatched through `Window::dispatch_action_on_node`. On Windows
+//! the shortcut of that action is pressed instead, which needs no addresses.
 //!
 //! Never calls `upload_file_action_rva` (`0x3de23dc`, a one-shot `FnMut` that
 //! panics on reuse) and never invokes `nav_upload_file_handler_rva` directly
@@ -149,6 +150,7 @@ unsafe extern "C" fn upload_partial_eq(
    u8::from(out[0] == lo && out[1] == hi)
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn warn_missing_once(msg: &str) {
    if !WARNED_MISSING.swap(true, Ordering::AcqRel) {
       log::warn!("{msg}");
@@ -232,6 +234,14 @@ pub(crate) fn trigger_upload_file() -> bool {
    if let Some(res) = test_hook::try_trigger() {
       return res;
    }
+   #[cfg(target_os = "windows")]
+   return crate::native_input::press_upload_shortcut();
+   #[cfg(not(target_os = "windows"))]
+   dispatch_upload_file()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn dispatch_upload_file() -> bool {
    let Some(core) = app::addrs_if_ready() else {
       return false;
    };

@@ -1,5 +1,6 @@
-//! Discord Dark / Ash visual design tokens shared across macOS AppKit and
-//! Windows Win32 toasts.
+//! Colors and sizes of the card, the same for macOS and Windows.
+
+use super::PromptTone;
 
 /// RGBA color in 0..=255 channels with alpha in 0.0..=1.0.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,8 +16,12 @@ impl Color {
       Self { r, g, b, a: 1.0 }
    }
 
-   pub(super) const fn rgba(r: u8, g: u8, b: u8, a: f64) -> Self {
-      Self { r, g, b, a }
+   pub(super) const fn of([r, g, b]: [u8; 3]) -> Self {
+      Self::rgb(r, g, b)
+   }
+
+   pub(super) const fn alpha(self, a: f64) -> Self {
+      Self { a, ..self }
    }
 
    #[cfg(target_os = "macos")]
@@ -34,81 +39,108 @@ impl Color {
       f64::from(self.b) / 255.0
    }
 
-   /// Packs RGB into Win32 `COLORREF` (`0x00BBGGRR`), pre-blending alpha over
-   /// `CARD_BG`.
+   /// Packs RGB into Win32 `COLORREF` (`0x00BBGGRR`), as it looks over `card`.
+   /// GDI knows no alpha.
    #[cfg(any(target_os = "windows", test))]
-   pub(super) fn colorref_over_card(self) -> u32 {
+   pub(super) fn colorref_over(self, card: Self) -> u32 {
       let a = self.a.clamp(0.0, 1.0);
       let blend = |fg: u8, bg: u8| -> u32 {
          ((f64::from(fg) * a + f64::from(bg) * (1.0 - a)).round() as u32).min(255)
       };
-      let r = blend(self.r, CARD_BG.r);
-      let g = blend(self.g, CARD_BG.g);
-      let b = blend(self.b, CARD_BG.b);
+      let r = blend(self.r, card.r);
+      let g = blend(self.g, card.g);
+      let b = blend(self.b, card.b);
       (b << 16) | (g << 8) | r
    }
 }
 
-// Card surfaces & borders (Discord Dark / Ash)
-pub(super) const CARD_BG: Color = Color::rgba(0x24, 0x24, 0x29, 0.985);
-pub(super) const CARD_BORDER: Color = Color::rgb(0x39, 0x3A, 0x41);
-pub(super) const PILL_OLD_BG: Color = Color::rgb(0x1A, 0x1A, 0x1E);
-pub(super) const PILL_OLD_BORDER: Color = Color::rgb(0x39, 0x3A, 0x41);
-pub(super) const PILL_NEW_BG: Color = Color::rgba(0x58, 0x65, 0xF2, 0.20);
-pub(super) const PILL_NEW_BORDER: Color = Color::rgb(0x58, 0x65, 0xF2);
-pub(super) const PILL_WARN_BG: Color = Color::rgba(0xF0, 0xB2, 0x32, 0.16);
-pub(super) const PILL_WARN_BORDER: Color = Color::rgba(0xF0, 0xB2, 0x32, 0.55);
-pub(super) const PILL_WARN_FG: Color = Color::rgb(0xFD, 0xE6, 0xA8);
-pub(super) const PILL_SUCCESS_BG: Color = Color::rgba(0x23, 0xA5, 0x5A, 0.18);
-pub(super) const PILL_SUCCESS_BORDER: Color = Color::rgba(0x23, 0xA5, 0x5A, 0.55);
-pub(super) const PILL_SUCCESS_FG: Color = Color::rgb(0xB8, 0xF3, 0xCF);
+/// A small box or circle with something in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Chip {
+   pub(super) fill:   Color,
+   pub(super) border: Color,
+   pub(super) text:   Color,
+}
 
-// Circular icon medallions
-pub(super) const MEDALLION_BLURPLE_BG: Color = Color::rgba(0x58, 0x65, 0xF2, 0.18);
-pub(super) const MEDALLION_BLURPLE_RING: Color = Color::rgba(0x58, 0x65, 0xF2, 0.36);
-pub(super) const MEDALLION_BLURPLE_FG: Color = Color::rgb(0x79, 0x83, 0xF5);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Button {
+   pub(super) fill:  Color,
+   pub(super) hover: Color,
+   pub(super) busy:  Color,
+   pub(super) text:  Color,
+   /// Text on `busy`.
+   pub(super) faint: Color,
+}
 
-pub(super) const MEDALLION_WARN_BG: Color = Color::rgba(0xF0, 0xB2, 0x32, 0.16);
-pub(super) const MEDALLION_WARN_RING: Color = Color::rgba(0xF0, 0xB2, 0x32, 0.40);
-pub(super) const MEDALLION_WARN_FG: Color = Color::rgb(0xF0, 0xB2, 0x32);
+/// All colors of the card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Palette {
+   pub(super) card:           Color,
+   pub(super) border:         Color,
+   pub(super) title:          Color,
+   pub(super) body:           Color,
+   /// Instead of `body` and `muted` when there is a picture behind them.
+   pub(super) on_picture:     [Color; 2],
+   pub(super) muted:          Color,
+   pub(super) error:          Color,
+   pub(super) success:        Color,
+   /// The version that is there now, or what a badge is about.
+   pub(super) pill:           Chip,
+   pub(super) pill_new:       Chip,
+   pub(super) pill_warning:   Chip,
+   pub(super) pill_success:   Chip,
+   /// The circle with the icon.
+   pub(super) medal:          Chip,
+   pub(super) medal_warning:  Chip,
+   pub(super) medal_success:  Chip,
+   pub(super) medal_error:    Chip,
+   pub(super) track:          Color,
+   pub(super) track_fill:     Color,
+   pub(super) track_shimmer:  Color,
+   pub(super) track_done:     Color,
+   pub(super) primary:        Button,
+   pub(super) done:           Button,
+   pub(super) secondary:      Button,
+   pub(super) close:          Color,
+   pub(super) close_hover:    Color,
+   pub(super) close_hover_bg: Color,
+}
 
-pub(super) const MEDALLION_GREEN_BG: Color = Color::rgba(0x23, 0xA5, 0x5A, 0.18);
-pub(super) const MEDALLION_GREEN_RING: Color = Color::rgba(0x23, 0xA5, 0x5A, 0.38);
-pub(super) const MEDALLION_GREEN_FG: Color = Color::rgb(0x2D, 0xC7, 0x70);
+impl Palette {
+   pub(super) fn medal_for(&self, tone: PromptTone, is_error: bool, is_info: bool) -> Chip {
+      match tone {
+         _ if is_error => self.medal_error,
+         _ if is_info => self.medal,
+         PromptTone::Update | PromptTone::Holiday => self.medal,
+         PromptTone::Warning => self.medal_warning,
+         PromptTone::Success => self.medal_success,
+      }
+   }
 
-pub(super) const MEDALLION_RED_BG: Color = Color::rgba(0xF2, 0x3F, 0x42, 0.18);
-pub(super) const MEDALLION_RED_RING: Color = Color::rgba(0xF2, 0x3F, 0x42, 0.38);
-pub(super) const MEDALLION_RED_FG: Color = Color::rgb(0xFF, 0x73, 0x76);
+   pub(super) fn pill_for(&self, tone: PromptTone) -> Chip {
+      match tone {
+         PromptTone::Update | PromptTone::Holiday => self.pill_new,
+         PromptTone::Warning => self.pill_warning,
+         PromptTone::Success => self.pill_success,
+      }
+   }
+}
 
-// Typography (all pairings verified WCAG AA >= 4.5:1 on CARD_BG)
-pub(super) const TEXT_PRIMARY: Color = Color::rgb(0xF2, 0xF3, 0xF5);
-pub(super) const TEXT_SECONDARY: Color = Color::rgb(0xDB, 0xDE, 0xE1);
-pub(super) const TEXT_BODY: Color = Color::rgb(0xB5, 0xBA, 0xC1);
-pub(super) const TEXT_MUTED: Color = Color::rgb(0x94, 0x9B, 0xA4);
-pub(super) const TEXT_WHITE: Color = Color::rgb(0xFF, 0xFF, 0xFF);
-pub(super) const TEXT_BUSY: Color = Color::rgb(0xD4, 0xD8, 0xFC);
-pub(super) const TEXT_ERROR: Color = Color::rgb(0xFF, 0x73, 0x76);
-pub(super) const TEXT_SUCCESS: Color = Color::rgb(0x2D, 0xC7, 0x70);
-
-// Progress bar
-pub(super) const TRACK_BG: Color = Color::rgb(0x1A, 0x1A, 0x1E);
-pub(super) const TRACK_FILL_BLURPLE: Color = Color::rgb(0x58, 0x65, 0xF2);
-pub(super) const TRACK_FILL_SHIMMER: Color = Color::rgb(0x88, 0x92, 0xFF);
-pub(super) const TRACK_FILL_GREEN: Color = Color::rgb(0x23, 0xA5, 0x5A);
-
-// Buttons & close icon
-pub(super) const BTN_PRIMARY_BG: Color = Color::rgb(0x58, 0x65, 0xF2);
-pub(super) const BTN_PRIMARY_HOVER: Color = Color::rgb(0x47, 0x52, 0xC4);
-pub(super) const BTN_PRIMARY_BUSY: Color = Color::rgb(0x3C, 0x45, 0xA5);
-pub(super) const BTN_PRIMARY_DONE: Color = Color::rgb(0x1E, 0x7E, 0x45);
-pub(super) const BTN_SUCCESS_HOVER: Color = Color::rgb(0x19, 0x69, 0x39);
-
-pub(super) const BTN_SECONDARY_BG: Color = Color::rgb(0x38, 0x3A, 0x40);
-pub(super) const BTN_SECONDARY_HOVER: Color = Color::rgb(0x4E, 0x50, 0x58);
-
-pub(super) const CLOSE_FG: Color = Color::rgb(0x94, 0x9B, 0xA4);
-pub(super) const CLOSE_HOVER_FG: Color = Color::rgb(0xF2, 0xF3, 0xF5);
-pub(super) const CLOSE_HOVER_BG: Color = Color::rgb(0x32, 0x33, 0x3A);
+/// Lines of a snowflake around its middle, `y` goes down.
+pub(super) fn snowflake() -> impl Iterator<Item = [[f64; 2]; 3]> {
+   const ARM: f64 = 8.0;
+   // From the end of a twig to the arm and out again.
+   const TWIG: [f64; 2] = [2.5, 6.6];
+   const FORK: f64 = 4.1;
+   (0..6).flat_map(|arm| {
+      let (sin, cos) = (f64::from(arm) * std::f64::consts::FRAC_PI_3).sin_cos();
+      let turned = move |[side, out]: [f64; 2]| [side * cos + out * sin, side * sin - out * cos];
+      [
+         [[0.0, 0.0], [0.0, ARM / 2.0], [0.0, ARM]].map(turned),
+         [[-TWIG[0], TWIG[1]], [0.0, FORK], TWIG].map(turned),
+      ]
+   })
+}
 
 pub(super) const CARD_RADIUS: f64 = 12.0;
 pub(super) const BUTTON_RADIUS: f64 = 8.0;
@@ -121,14 +153,12 @@ mod tests {
    use super::*;
 
    #[test]
-   fn colorref_packing_matches_discord_dark_ash_tokens() {
-      assert_eq!(CARD_BG.colorref_over_card(), 0x0029_2424);
-      assert_eq!(CARD_BORDER.colorref_over_card(), 0x0041_3A39);
-      assert_eq!(BTN_PRIMARY_BG.colorref_over_card(), 0x00F2_6558);
-      assert_eq!(BTN_PRIMARY_DONE.colorref_over_card(), 0x0045_7E1E);
-      assert_eq!(BTN_SECONDARY_BG.colorref_over_card(), 0x0040_3A38);
-      assert_eq!(TEXT_PRIMARY.colorref_over_card(), 0x00F5_F3F2);
-      assert_eq!(TEXT_ERROR.colorref_over_card(), 0x0076_73FF);
-      assert_eq!(TRACK_FILL_GREEN.colorref_over_card(), 0x005A_A523);
+   fn a_colorref_is_packed_backwards_and_blended_over_the_card() {
+      let card = Color::rgb(0x24, 0x24, 0x29);
+      assert_eq!(card.colorref_over(card), 0x0029_2424);
+      let blurple = Color::rgb(0x58, 0x65, 0xF2);
+      assert_eq!(blurple.colorref_over(card), 0x00F2_6558);
+      assert_eq!(blurple.alpha(0.0).colorref_over(card), 0x0029_2424);
+      assert_eq!(blurple.alpha(0.5).colorref_over(card), 0x008E_453E);
    }
 }

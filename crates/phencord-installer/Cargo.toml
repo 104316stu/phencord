@@ -10,18 +10,20 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-base64.workspace = true
+futures.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+image.workspace = true
 phencord-common.workspace = true
+phencord-processes.workspace = true
 phencord-sigscan = { workspace = true, features = ["all-targets"] }
 phencord-updater = { workspace = true, features = ["phoenix-download"] }
-serde.workspace = true
-serde_json.workspace = true
+resvg.workspace = true
 sha2.workspace = true
-tao.workspace = true
-wry.workspace = true
+tiny-skia.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-muda = { version = "0.22", default-features = false }
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 
 [build-dependencies]
 sha2.workspace = true

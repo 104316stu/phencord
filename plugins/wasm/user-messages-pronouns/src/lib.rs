@@ -18,7 +18,6 @@ use parse::{
    MAX_PRONOUN_BYTES,
    MAX_PRONOUN_CACHE,
    build_pronoundb_url,
-   clamp_tooltip,
    format_pronouns,
    is_snowflake,
    parse_incoming_meta,
@@ -45,28 +44,23 @@ use phencord_sdk::{
    RestResponse,
    RestRoute,
    Settings,
-   UiColor,
-   UiElement,
-   UiLeafElement,
    UiLeafTarget,
-   UiNodeSnapshot,
-   UiOp,
    UiTarget,
-   UiTextSpec,
+   UiTextOp,
+   UiTextSnapshot,
    Verdict,
 };
 
 const MAX_IN_FLIGHT_HTTP: usize = 2;
 const RATE_LIMIT_BACKOFF_MS: u64 = 15_000;
-const USERNAME_BADGES_PREFIX: &str = "username-badges-";
+const MESSAGE_TIME_PREFIX: &str = "message-time-";
 
-/// Exact 2 catalog settings from `plugins/catalog/entries_c.rs`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings)]
 pub struct UserMessagesPronounsSettings {
    #[setting(
         key = "pronounsFormat",
         label = "Pronouns Format",
-        description = "The format for pronouns to appear in chat",
+        description = "How pronouns look next to the time of a message, he/him or He/Him",
         default = "LOWERCASE",
         options = [
             ("Lowercase", "LOWERCASE"),
@@ -78,7 +72,7 @@ pub struct UserMessagesPronounsSettings {
    #[setting(
       key = "showSelf",
       label = "Show Self",
-      description = "Enable or disable showing pronouns for yourself",
+      description = "Show your own pronouns next to your messages too",
       default = true,
       requires_restart = false
    )]
@@ -97,32 +91,28 @@ struct PronounEntry {
    source: PronounSource,
 }
 
-/// Verified `username-badges-*` UI target (single flat selector).
-pub fn pronouns_ui_targets() -> Vec<UiTarget> {
-   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-      USERNAME_BADGES_PREFIX.to_owned(),
-   ))]
+/// The texts of a message.
+pub fn pronouns_text_scopes() -> Vec<UiTarget> {
+   vec![UiTarget::Leaf(UiLeafTarget::Id("msg".to_owned()))]
 }
 
-/// Extracts a message snowflake from `username-badges-<msg_id>` (NEVER a
-/// `user_id`!).
-pub fn parse_message_id_from_badge_anchor(raw: &str) -> Option<String> {
-   let rest = raw.strip_prefix(USERNAME_BADGES_PREFIX)?;
-   let head = rest.split(['-', '.']).next()?;
-   is_snowflake(head).then(|| head.to_owned())
+/// The message whose time a text is, by the last name in its path.
+pub fn message_of_time(id_path: &[String]) -> Option<&str> {
+   let id = id_path.last()?.strip_prefix(MESSAGE_TIME_PREFIX)?;
+   is_snowflake(id).then_some(id)
 }
 
 #[phencord_sdk::plugin_v2(
     id = "userMessagesPronouns",
     name = "UserMessagesPronouns",
-    description = "Adds pronouns to chat user messages",
+    description = "Shows people's pronouns next to the time of their messages",
     authors = ["aerosstube"],
     tags = ["Chat", "Appearance"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, IncomingMessage, DynamicTheme, Time],
-    needs_v2 = [HttpFetch, DiscordRestIntercept, DiscordRestRead, UiTapLayout],
-    hooks = [IncomingMessage, UiLayout, AsyncCallbacks, HttpResponse],
+    needs = [Gateway, IncomingMessage, Time],
+    needs_v2 = [HttpFetch, DiscordRestIntercept, DiscordRestRead, UiTapText],
+    hooks = [IncomingMessage, UiText, AsyncCallbacks, HttpResponse],
 )]
 #[derive(Debug)]
 pub struct UserMessagesPronouns {
@@ -271,10 +261,7 @@ impl PluginV2 for UserMessagesPronouns {
       self.backoff_until_ms = None;
       cx.rest()
          .subscribe_rest_responses(&[RestInterceptClass::UserProfile])?;
-      cx.ui_tap().set_ui_targets(&pronouns_ui_targets())?;
-      let _ = cx
-         .ui()
-         .set_css(".vc-pronouns-chip { font-size: 11px; opacity: 0.75; }");
+      cx.ui_tap().set_ui_text_scopes(&pronouns_text_scopes())?;
       Ok(())
    }
 
@@ -295,8 +282,7 @@ impl PluginV2 for UserMessagesPronouns {
       self.queue.clear();
       self.backoff_until_ms = None;
       let _ = cx.rest().subscribe_rest_responses(&[]);
-      let _ = cx.ui_tap().set_ui_targets(&[]);
-      let _ = cx.ui().clear_css();
+      let _ = cx.ui_tap().set_ui_text_scopes(&[]);
    }
 
    fn on_incoming_message_v2(
@@ -380,21 +366,21 @@ impl PluginV2 for UserMessagesPronouns {
       self.flush_pronoundb_queue(cx);
    }
 
-   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+   fn on_ui_text(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      snap: &UiTextSnapshot,
+   ) -> Vec<UiTextOp> {
       if !self.enabled {
          return Vec::new();
       }
-      let anchor = node.id_name.as_deref().or(node.automation_id.as_deref());
-      // Strictly map `username-badges-<msg_id>` via `msg_authors`; NEVER treat
-      // suffix as `user_id`!
-      let Some(msg_id) = anchor.and_then(parse_message_id_from_badge_anchor) else {
+      let Some(user_id) = message_of_time(&snap.id_path)
+         .and_then(|msg_id| self.msg_authors.get(msg_id))
+         .cloned()
+      else {
          return Vec::new();
       };
-      let Some(user_id) = self.msg_authors.get(&msg_id).cloned() else {
-         return Vec::new();
-      };
-      let show_self = cx.settings().show_self;
-      if !show_self && cx.gateway().is_own_account(&user_id).unwrap_or(false) {
+      if !cx.settings().show_self && cx.gateway().is_own_account(&user_id).unwrap_or(false) {
          return Vec::new();
       }
       let Some(entry) = self.pronouns.get(&user_id) else {
@@ -409,20 +395,7 @@ impl PluginV2 for UserMessagesPronouns {
       if formatted.is_empty() {
          return Vec::new();
       }
-      let source_label = match entry.source {
-         PronounSource::Discord => "Discord profile",
-         PronounSource::PronounDb => "PronounDB",
-      };
-      let tip = clamp_tooltip(&format!("Pronouns ({source_label}): {formatted}"));
-      vec![UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(
-         UiTextSpec {
-            text:         formatted,
-            color:        Some(UiColor::SemanticToken("muted".to_owned())),
-            font_size_px: Some(11.0),
-            bold:         false,
-            tooltip:      Some(tip),
-         },
-      )))]
+      vec![UiTextOp::SetText(format!("{} • {formatted}", snap.text))]
    }
 
    fn on_http_response(&mut self, cx: &mut CxV2<'_, Self::Settings>, ev: &HttpResponseEvent) {
@@ -432,35 +405,35 @@ impl PluginV2 for UserMessagesPronouns {
       if !self.enabled {
          return;
       }
-      if ev.status == 429 || matches!(ev.error, Some(HostError::LimitExceeded)) {
+      // The time of each message asks again while nothing is known, so it has
+      // to wait after every kind of failure.
+      if ev.error.is_some() || !(200..300).contains(&ev.status) {
          let now_ms = cx.time().now_ms().unwrap_or(0);
          self.backoff_until_ms = Some(now_ms.saturating_add(RATE_LIMIT_BACKOFF_MS));
          return;
       }
       let mut updated = false;
-      if ev.error.is_none() && (200..300).contains(&ev.status) {
-         let parsed = parse_pronoundb_v2(&ev.body);
-         let mut seen = BTreeMap::new();
-         for (uid, pr) in parsed {
-            seen.insert(uid, pr);
+      let parsed = parse_pronoundb_v2(&ev.body);
+      let mut seen = BTreeMap::new();
+      for (uid, pr) in parsed {
+         seen.insert(uid, pr);
+      }
+      for uid in batch {
+         let keep_discord = self
+            .pronouns
+            .get(&uid)
+            .is_some_and(|e| e.source == PronounSource::Discord && e.text.is_some());
+         if keep_discord {
+            continue;
          }
-         for uid in batch {
-            let keep_discord = self
-               .pronouns
-               .get(&uid)
-               .is_some_and(|e| e.source == PronounSource::Discord && e.text.is_some());
-            if keep_discord {
-               continue;
-            }
-            let text = seen.remove(&uid).flatten();
-            if text.is_some() {
-               updated = true;
-            }
-            self.pronouns.insert(uid, PronounEntry {
-               text,
-               source: PronounSource::PronounDb,
-            });
+         let text = seen.remove(&uid).flatten();
+         if text.is_some() {
+            updated = true;
          }
+         self.pronouns.insert(uid, PronounEntry {
+            text,
+            source: PronounSource::PronounDb,
+         });
       }
       if updated {
          let _ = cx.ui().request_refresh();

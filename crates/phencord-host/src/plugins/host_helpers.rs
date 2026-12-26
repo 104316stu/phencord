@@ -138,14 +138,14 @@ pub mod permissions_rpc_dev {
       pub is_playing:  bool,
    }
 
-   #[derive(Clone, Debug, PartialEq, Eq)]
+   #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
    #[allow(dead_code)]
    pub struct ServerInfoSummary {
       pub id:                 String,
       pub name:               String,
       pub owner_id:           Option<String>,
       pub created_at_ms:      Option<u64>,
-      pub verification_level: &'static str,
+      pub verification_level: String,
       pub boost_tier:         u64,
       pub boost_count:        u64,
       pub member_count:       u64,
@@ -157,14 +157,15 @@ pub mod permissions_rpc_dev {
       pub features:           Vec<String>,
    }
 
-   #[derive(Clone, Debug, PartialEq, Eq)]
+   #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
    pub struct ServerInfoExtra {
       pub owner_name:       Option<String>,
       pub joined_at_ms:     Option<u64>,
       pub preferred_locale: Option<String>,
    }
 
-   #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+   #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+   #[serde(rename_all = "camelCase")]
    pub struct GameActivityState {
       pub show_current_game:     bool,
       pub show_spotify_activity: bool,
@@ -201,16 +202,23 @@ pub mod permissions_rpc_dev {
    #[cfg(not(test))]
    pub fn set_spotify_track_state(_state: Option<SpotifyTrackState>) {}
 
+   const GAME_ACTIVITY: &str = "gameActivityToggle";
+
+   /// What the plugin says about its two switches.
    pub fn game_activity_state() -> GameActivityState {
-      GameActivityState::default()
+      crate::wasm_bridge::get_panel_snapshot(GAME_ACTIVITY, GAME_ACTIVITY)
+         .and_then(|raw| serde_json::from_str(&raw).ok())
+         .unwrap_or_default()
    }
 
    pub fn toggle_game_activity() -> GameActivityState {
-      GameActivityState::default()
+      crate::wasm_bridge::press_plugin_button(GAME_ACTIVITY, "toggle_game", None);
+      game_activity_state()
    }
 
    pub fn toggle_spotify_activity() -> GameActivityState {
-      GameActivityState::default()
+      crate::wasm_bridge::press_plugin_button(GAME_ACTIVITY, "toggle_spotify", None);
+      game_activity_state()
    }
 
    pub fn active_custom_idle_policy() -> Option<IdlePolicy> {
@@ -227,19 +235,39 @@ pub mod permissions_rpc_dev {
       false
    }
 
+   const SERVER_INFO: &str = "serverInfo";
+
+   /// The servers the plugin knows, the chosen one, and what else it found out.
    pub fn server_info_picker_snapshot() -> (
       Vec<ServerInfoSummary>,
       Option<String>,
       BTreeMap<String, ServerInfoExtra>,
    ) {
-      (Vec::new(), None, BTreeMap::new())
+      #[derive(Default, serde::Deserialize)]
+      struct Snapshot {
+         guilds:            Vec<ServerInfoSummary>,
+         selected_guild_id: Option<String>,
+         extras:            BTreeMap<String, ServerInfoExtra>,
+      }
+      let Snapshot {
+         mut guilds,
+         selected_guild_id,
+         extras,
+      } = crate::wasm_bridge::get_panel_snapshot(SERVER_INFO, "server-info")
+         .and_then(|raw| serde_json::from_str(&raw).ok())
+         .unwrap_or_default();
+      // The plugin puts the chosen one first, the buttons must not jump.
+      guilds.sort_by_cached_key(|g| (g.name.to_lowercase(), g.id.clone()));
+      (guilds, selected_guild_id, extras)
    }
 
-   pub fn refresh_server_info_if_stale() {}
+   pub fn refresh_server_info_from_store() {
+      crate::wasm_bridge::press_plugin_button(SERVER_INFO, "refresh", None);
+   }
 
-   pub fn refresh_server_info_from_store() {}
-
-   pub fn select_server_info_guild(_guild_id: &str) {}
+   pub fn select_server_info_guild(guild_id: &str) {
+      crate::wasm_bridge::press_plugin_button(SERVER_INFO, "select_server", Some(guild_id));
+   }
 }
 
 pub mod ui_rendering_a {

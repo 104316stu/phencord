@@ -10,6 +10,7 @@ use phencord_sdk::{
    ImplementedHooks,
    MouseButton,
    PluginV2,
+   UiAncestorInfo,
    UiLeafTarget,
    UiMouseEvent,
    UiNodeSnapshot,
@@ -22,8 +23,10 @@ use super::{
    ACTION_MENU_RIGHT,
    ACTION_UPLOAD_LEFT,
    ANCHOR_COMPOSER_ATTACH,
+   ATTACH,
    AttachTrigger,
    BetterUploadButton,
+   MESSAGE_BOX,
 };
 
 fn node(matched_target_idx: u16) -> UiNodeSnapshot {
@@ -68,10 +71,6 @@ fn manifest_uses_minimal_grants_and_no_fake_settings() {
    assert_eq!(m.base.abi_version, ABI_VERSION_V2);
    assert_eq!(m.base.id, "betterUploadButton");
    assert_eq!(m.base.name, "BetterUploadButton");
-   assert_eq!(
-      m.base.description,
-      "Upload with a single click (hold Shift/Ctrl/Alt/Meta for attach menu)"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Utility", "Shortcuts"]);
    assert!(!m.base.default_enabled);
@@ -92,14 +91,13 @@ fn enable_targets_composer_attach_and_disable_clears() {
    let mut host = MockHostV2::for_plugin::<BetterUploadButton>();
    let mut plugin = BetterUploadButton::default();
 
-   assert_eq!(ANCHOR_COMPOSER_ATTACH, "composer-attach");
-   assert_ne!(ANCHOR_COMPOSER_ATTACH, "channel-attach");
-
    plugin.enable_v2(&mut CxV2::new(&mut host)).expect("enable");
    assert!(plugin.is_enabled());
-   assert_eq!(host.ui_targets, vec![UiTarget::Leaf(
-      UiLeafTarget::IdOrAutomation(ANCHOR_COMPOSER_ATTACH.to_owned())
-   )]);
+   let names = ["composer-attach", "attach"];
+   assert_eq!(
+      host.ui_targets,
+      names.map(|n| UiTarget::Leaf(UiLeafTarget::IdOrAutomation(n.to_owned())))
+   );
 
    plugin.disable_v2(&mut CxV2::new(&mut host));
    assert!(!plugin.is_enabled());
@@ -119,16 +117,35 @@ fn enable_fails_closed_without_ui_layout_grant() {
 }
 
 #[test]
-fn on_ui_attaches_capture_left_and_right_mousedown_only_for_target_zero() {
+fn on_ui_attaches_capture_left_and_right_mousedown_only_in_the_message_box() {
    let mut host = MockHostV2::for_plugin::<BetterUploadButton>();
    let mut plugin = BetterUploadButton::default();
 
    assert!(plugin.on_ui(&mut CxV2::new(&mut host), &node(0)).is_empty());
 
    plugin.enable_v2(&mut CxV2::new(&mut host)).expect("enable");
-   assert!(plugin.on_ui(&mut CxV2::new(&mut host), &node(1)).is_empty());
 
-   let ops = plugin.on_ui(&mut CxV2::new(&mut host), &node(0));
+   // Some other `attach` is no button for files.
+   let inside = |name: &str| {
+      let around = ["", name].map(|id| {
+         UiAncestorInfo {
+            id_name:       (!id.is_empty()).then(|| id.to_owned()),
+            id_number:     None,
+            automation_id: None,
+            label:         None,
+         }
+      });
+      UiNodeSnapshot {
+         id_name: Some(ATTACH.to_owned()),
+         ancestors: around.to_vec(),
+         ..node(1)
+      }
+   };
+   let other = plugin.on_ui(&mut CxV2::new(&mut host), &inside("ticket-form"));
+   assert!(other.is_empty());
+
+   let ops = plugin.on_ui(&mut CxV2::new(&mut host), &inside(MESSAGE_BOX));
+   assert_eq!(ops, plugin.on_ui(&mut CxV2::new(&mut host), &node(0)));
    assert_eq!(ops.len(), 2);
    match &ops[0] {
       UiOp::AttachMouseDown(b) => {

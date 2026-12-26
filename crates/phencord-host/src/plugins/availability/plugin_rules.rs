@@ -20,7 +20,6 @@ pub(super) fn uses_discord_actions(id: &str) -> bool {
          | "autoDndWhilePlaying.discordDesktop"
          | "characterCounter"
          | "gifPaste"
-         | "stickerPaste"
          | "quickMention"
          | "unsuppressEmbeds"
          | "whoReacted"
@@ -56,7 +55,7 @@ pub(super) fn apply_plugin_scan_rules(
 ) {
    match id {
         "clientTheme" if !s.mana_theme => push_unique(scan_missing, "the ManaTheme hook"),
-        "customIdle" if !s.idle_task_poll => push_unique(scan_missing, "the idle task poll hook"),
+        "customIdle" if !s.idle_task_poll => push_unique(scan_missing, "the idle timer hook"),
         "messageLogger" | "messageLatency" if !s.gateway_dispatch => {
             push_unique(scan_missing, "the Gateway dispatch hook");
         }
@@ -178,6 +177,37 @@ pub(super) fn apply_plugin_scan_rules(
         "characterCounter" if !s.actions_composer_text => {
             push_unique(scan_missing, "the Discord composer text action hooks");
         }
+        "dontRoundMyTimestamps" if !s.relative_time => {
+            push_unique(scan_missing, "the relative time hooks");
+        }
+        "noMosaic" if !s.mosaic_layout => {
+            push_unique(scan_missing, "the mosaic layout hooks");
+        }
+        "noMosaic" if !s.mosaic_targets => partial_notes.push(
+            "Pictures of one message are shown one below the other, but may still be cropped at the edges."
+                .to_owned(),
+        ),
+        "fixImagesQuality" => match (s.incoming_message, s.lossy_preview) {
+            (true, true) => {}
+            (true, false) => partial_notes.push(
+                "Pictures over 2000 x 1200 pixels still load compressed.".to_owned(),
+            ),
+            (false, true) => partial_notes.push(
+                "Original files are not loaded here, only previews without compression.".to_owned(),
+            ),
+            (false, false) => {
+                push_unique(scan_missing, "the incoming message and picture preview hooks");
+            }
+        },
+        "pictureInPicture" if !s.media_pip => {
+            push_unique(scan_missing, "the floating media player hooks");
+        }
+        "colorSighted" if !s.avatar_dot => {
+            push_unique(scan_missing, "the avatar status dot hook");
+        }
+        "betterGifPicker" if !s.gif_picker_new => {
+            push_unique(scan_missing, "the GIF picker hook");
+        }
         "gifPaste" => {
             if !s.gif_picker_send {
                 push_unique(scan_missing, "the GIF picker send hook");
@@ -186,13 +216,13 @@ pub(super) fn apply_plugin_scan_rules(
                 push_unique(scan_missing, "the Discord composer insert action hooks");
             }
         }
-        "stickerPaste" => {
-            if !s.sticker_picker_send {
-                push_unique(scan_missing, "the sticker picker send hook");
-            }
-            if !s.actions_composer_insert {
-                push_unique(scan_missing, "the Discord composer insert action hooks");
-            }
+        "stickerPaste"
+            if !s.sticker_picked
+                && !(actions_platform_supported(platform)
+                    && s.sticker_picker_send
+                    && s.actions_composer_insert) =>
+        {
+            push_unique(scan_missing, "the sticker picker hook");
         }
         "quickMention" if !s.actions_composer_mention => {
             push_unique(scan_missing, "the Discord composer mention action hooks");
@@ -207,7 +237,7 @@ pub(super) fn apply_plugin_scan_rules(
             let store = actions_platform_supported(platform) && s.actions_store;
             for (note, applies) in [
                 (
-                    "Discord's list of people in voice channels cannot be read here, so \"Only voice and stage channels with users connected\" also shows the empty ones.",
+                    "Discord's list of people in voice channels cannot be read here, so \"Voice and stage channels with people in them\" also shows the empty ones.",
                     !store,
                 ),
                 (

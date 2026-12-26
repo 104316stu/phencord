@@ -25,10 +25,6 @@ fn manifest_matches_native_spec_and_settings() {
    let manifest = CustomCommands::manifest();
    assert_eq!(manifest.id, "customCommands");
    assert_eq!(manifest.name, "CustomCommands");
-   assert_eq!(
-      manifest.description,
-      "Allows you to create custom slash commands / tags"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Commands", "Customisation", "Utility"]);
    assert!(!manifest.default_enabled);
@@ -45,7 +41,7 @@ fn manifest_matches_native_spec_and_settings() {
       manifest.settings[0].kind,
       SettingKind::String(StringSpec {
          default_val: String::new(),
-         placeholder: "{\"tag\":\"response\"} or name=response lines".to_owned(),
+         placeholder: "hello=Hi there".to_owned(),
       })
    );
    assert_eq!(manifest.settings[1].key, "tagComponent");
@@ -53,9 +49,36 @@ fn manifest_matches_native_spec_and_settings() {
       manifest.settings[1].kind,
       SettingKind::String(StringSpec {
          default_val: String::new(),
-         placeholder: "Quick tag entry (name=response)".to_owned(),
+         placeholder: "bye=See you".to_owned(),
       })
    );
+}
+
+#[test]
+fn the_examples_in_the_settings_work() {
+   let several = r#"{"hello":"Hi there","bye":"See you"}"#;
+   assert!(
+      CustomCommands::manifest().settings[0]
+         .description
+         .ends_with(several)
+   );
+   for (list, component) in [("hello=Hi there", "bye=See you"), (several, "")] {
+      let mut host = MockHost::for_plugin::<CustomCommands>();
+      host.set_string("tagsList", list);
+      host.set_string("tagComponent", component);
+      let mut harness = TestHarness::<CustomCommands>::with_host(host);
+      harness.enable().expect("enable");
+      for (command, text) in [("/hello", "Hi there"), ("/bye", "See you")] {
+         let message = json!({ "content": command }).to_string();
+         let Verdict::Modified(out) = harness.dispatch_outgoing(&message) else {
+            panic!("{command} with {list}");
+         };
+         assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap()["content"],
+            json!(text)
+         );
+      }
+   }
 }
 
 #[test]

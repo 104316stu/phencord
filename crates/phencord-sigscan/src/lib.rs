@@ -8,6 +8,7 @@ pub mod elf;
 #[forbid(unsafe_code)] pub mod func_decode;
 pub mod image;
 #[forbid(unsafe_code)] pub mod imports;
+#[forbid(unsafe_code)] pub(crate) mod index;
 #[forbid(unsafe_code)] pub mod locate;
 #[forbid(unsafe_code)] pub mod locate_actions;
 #[forbid(unsafe_code)] pub mod locate_fakenitro;
@@ -47,6 +48,7 @@ pub use locate_actions::{
 pub use locate_fakenitro::FakeNitroSigs;
 pub use locate_gpui::{
    GpuiSigs,
+   ImgObjectFitSigs,
    ResolvedStyleOffsets,
    StyleOffsets,
    ThemeFontSigs,
@@ -54,6 +56,7 @@ pub use locate_gpui::{
    ThemeP2Sigs,
    ThemePaintSigs,
    UiTapSigs,
+   WindowBackgroundSigs,
 };
 pub use locate_menus::MenuSigs;
 pub use locate_pages::PageSigs;

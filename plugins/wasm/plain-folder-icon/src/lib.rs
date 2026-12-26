@@ -99,7 +99,7 @@ fn find_folder_ancestor(ancestors: &[UiAncestorInfo]) -> Option<Option<u64>> {
 #[phencord_sdk::plugin_v2(
     id = "plainFolderIcon",
     name = "PlainFolderIcon",
-    description = "Dont show the small guild icons in folders",
+    description = "Shows closed server folders as one folder symbol in the folder's color",
     authors = ["aerosstube"],
     tags = ["Appearance", "Customisation"],
     default_enabled = false,

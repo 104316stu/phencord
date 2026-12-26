@@ -78,6 +78,7 @@ pub fn invalidate_ui_caches() {
    *CACHED_LOCAL_THEMES
       .write()
       .unwrap_or_else(PoisonError::into_inner) = None;
+   crate::gallery::forget();
 }
 
 pub(super) fn update_cached_config(cfg: &PhencordConfig) {
@@ -235,7 +236,7 @@ pub fn flush_pending_config_save() {
       if let Some(cfg) = latest_cfg {
          crate::plugins::apply_native_config(&cfg);
          crate::wasm_bridge::enqueue_sync_config(cfg_gen, Arc::clone(&cfg));
-         crate::bootstrap::notify_effective_backdrop_to_theme_hook();
+         crate::wallpaper::tell_theme_hook();
       }
    }
 }
@@ -363,6 +364,11 @@ pub(super) fn coerce_plugin_setting_value(
    }
 }
 
+/// Saves a change of the settings and makes everything follow it.
+pub(crate) fn change_config(mutate: impl FnOnce(&mut PhencordConfig)) {
+   mutate_config_and_reload(mutate);
+}
+
 pub(super) fn mutate_config_and_reload(mutate: impl FnOnce(&mut PhencordConfig)) {
    let Ok(paths) = PhencordPaths::resolve() else {
       return;
@@ -458,7 +464,7 @@ pub fn on_native_input_changed(field: InputField, value: &str, submitted: bool) 
                   } else {
                      crate::plugins::apply_native_config(&cfg);
                      crate::wasm_bridge::enqueue_sync_config(cfg_gen, Arc::new(cfg));
-                     crate::bootstrap::notify_effective_backdrop_to_theme_hook();
+                     crate::wallpaper::tell_theme_hook();
                   }
                }
             }

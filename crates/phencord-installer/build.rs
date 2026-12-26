@@ -20,6 +20,10 @@ const MAX_EMBED_WASM_MANIFEST_BYTES: usize = 1024 * 1024;
 fn main() {
    println!("cargo::rustc-check-cfg=cfg(phencord_embedded_payload)");
    println!("cargo::rustc-check-cfg=cfg(phencord_embedded_wasm_plugins)");
+   // `phencord-site-bird` takes the picture as well, without what it wears in
+   // the holidays.
+   println!("cargo::rustc-check-cfg=cfg(phencord_festive)");
+   println!("cargo::rustc-cfg=phencord_festive");
    println!("cargo:rerun-if-env-changed=PHENCORD_EMBED_LOADER_PATH");
    println!("cargo:rerun-if-env-changed=PHENCORD_EMBED_LAUNCHER_PATH");
    println!("cargo:rerun-if-env-changed=PHENCORD_EMBED_WASM_BUNDLE_PATH");

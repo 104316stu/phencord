@@ -458,7 +458,7 @@ fn ui_button_plugins_dispatch_ui_action_for_without_ui_mouse_grant() {
             id_name:       Some("message-row-123456789012345678".to_owned()),
             id_number:     None,
             automation_id: None,
-            label:         None,
+            label:         Some("Message Actions".to_owned()),
          }],
       },
       &mut used,

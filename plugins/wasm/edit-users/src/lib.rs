@@ -90,13 +90,13 @@ struct OutgoingMsgPayload {
 #[phencord_sdk::plugin_v2(
     id = "editUsers",
     name = "EditUsers",
-    description = "Customize how users appear in your Discord client.",
+    description = "Gives people a nickname, tag and name color that only you see. Choose Edit User in a person's menu or type /edituser.",
     authors = ["aerosstube"],
     tags = ["Appearance", "Customisation"],
     default_enabled = false,
     requires_restart = false,
     needs = [Gateway, OutgoingMessage, LocalStore, DynamicTheme, Notifications],
-    needs_v2 = [UiTapLayout, UiTapText, ContextMenus],
+    needs_v2 = [UiTapLayout, UiTapText, ContextMenus, ComposerWrite],
     gateway_events = [
         "READY",
         "GUILD_CREATE",
@@ -272,8 +272,8 @@ impl EditUsers {
             color,
          } => {
             let msg = match color {
-               Some(rgb) => format!("Updated user {user_id} -> {name} (#{rgb:06x})."),
-               None => format!("Updated user {user_id} -> {name}."),
+               Some(rgb) => format!("Shown as {name} (#{rgb:06x}) from now on."),
+               None => format!("Shown as {name} from now on."),
             };
             let patch = UserOverride {
                name: Some(name),
@@ -287,7 +287,7 @@ impl EditUsers {
             tag,
             color,
          } => {
-            let msg = format!("Tagged user {user_id} with [{tag}].");
+            let msg = format!("Tagged with [{tag}].");
             let patch = UserOverride {
                name: None,
                tag: Some(tag),
@@ -301,7 +301,7 @@ impl EditUsers {
                self.notify(
                   cx,
                   channel_id,
-                  &format!("No override saved for user {user_id}."),
+                  "Nothing is changed for this person.",
                   ToastKind::Info,
                );
                return;
@@ -317,38 +317,28 @@ impl EditUsers {
             self.notify(
                cx,
                channel_id,
-               &format!("Cleared override for user {user_id}."),
+               "Shown the way Discord does again.",
                ToastKind::Success,
             );
          },
          EditUserCommand::List => {
             if self.overrides.is_empty() {
-               self.notify(
-                  cx,
-                  channel_id,
-                  "No user overrides configured.",
-                  ToastKind::Info,
-               );
+               self.notify(cx, channel_id, "Nobody is changed yet.", ToastKind::Info);
                return;
             }
-            let mut out = format!(
-               "User overrides ({}/{}):",
-               self.overrides.len(),
-               MAX_OVERRIDES
-            );
-            for (id, ov) in &self.overrides {
-               let label = ov
-                  .format_label()
-                  .unwrap_or_else(|| "(color only)".to_owned());
-               let line = match ov.color_hex() {
-                  Some(hex) => format!("\n- {id}: {label} ({hex})"),
-                  None => format!("\n- {id}: {label}"),
+            let mut out = format!("{} changed: ", self.overrides.len());
+            for (at, ov) in self.overrides.values().enumerate() {
+               let label = ov.format_label().unwrap_or_else(|| "color".to_owned());
+               let one = match ov.color_hex() {
+                  Some(hex) => format!("{label} ({hex})"),
+                  None => label,
                };
-               if out.len() + line.len() > MAX_NOTICE_BYTES {
-                  out.push_str("\n... (truncated)");
+               if out.len() + one.len() + 8 > MAX_NOTICE_BYTES {
+                  out.push_str(" ...");
                   break;
                }
-               out.push_str(&line);
+               out.push_str(if at == 0 { "" } else { ", " });
+               out.push_str(&one);
             }
             self.notify(cx, channel_id, &out, ToastKind::Info);
          },
@@ -453,7 +443,7 @@ impl PluginV2 for EditUsers {
       let mut items = vec![DynamicMenuItem {
          item_id:  MENU_EDIT_ID.to_owned(),
          label:    "Edit User".to_owned(),
-         sublabel: Some("Use /edituser set <id> <name> [color]".to_owned()),
+         sublabel: Some("Starts the command in the message box".to_owned()),
          danger:   false,
          disabled: false,
       }];
@@ -483,7 +473,12 @@ impl PluginV2 for EditUsers {
       };
       match item_id {
          MENU_EDIT_ID => {
-            let msg = format!("Run: /edituser set {uid} <name> [#RRGGBB]");
+            let command = format!("/edituser set {uid} ");
+            let msg = if cx.composer().composer_insert(&command, true).is_ok() {
+               "Type the new name and press Enter. Only you see it.".to_owned()
+            } else {
+               format!("Run {command}<name> [#RRGGBB]")
+            };
             self.notify(cx, target.channel_id.as_deref(), &msg, ToastKind::Info);
          },
          MENU_RESET_ID => {

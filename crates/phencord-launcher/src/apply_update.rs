@@ -4,7 +4,9 @@
 //! Waits for the exiting Discord Phoenix PID, atomically swaps the verified
 //! loader library (and optional launcher binary) with automatic rollback on
 //! failure, ad-hoc signs ONLY the dylib on macOS (never re-signing any `.app`
-//! bundle), and relaunches Discord cleanly.
+//! bundle), and relaunches Discord cleanly. Meanwhile it looks for what this
+//! version needs in Discord's program, so that Discord does not wait for that
+//! when it starts.
 
 #[path = "apply_update_wasm.rs"] pub(crate) mod wasm;
 
@@ -22,10 +24,14 @@ use std::{
       Command,
       Stdio,
    },
-   sync::atomic::{
-      AtomicU64,
-      Ordering,
+   sync::{
+      atomic::{
+         AtomicU64,
+         Ordering,
+      },
+      mpsc,
    },
+   thread,
    time::{
       Duration,
       Instant,
@@ -48,8 +54,12 @@ use wasm::{
    resolve_contained_stage_dir,
 };
 
+use crate::platform;
+
 const PID_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 const SWAP_RETRY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long Discord stays closed for a search that is not over yet.
+const SEARCH_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
@@ -555,12 +565,43 @@ fn run_apply_update_with_paths(parsed: &ApplyUpdateArgs, paths: &PhencordPaths) 
    Ok(())
 }
 
+/// Runs `search` while `update` is at work and returns when both are done.
+/// After `wait` it returns without the search, which Discord then does itself
+/// when it starts.
+fn update_beside_search(
+   search: impl FnOnce() + Send + 'static,
+   wait: Duration,
+   update: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+   let (at_work, done) = mpsc::channel::<()>();
+   // The other end is gone when the search ends or when it cannot begin.
+   let _ = thread::Builder::new()
+      .name("phencord-search".to_owned())
+      .spawn(move || {
+         search();
+         drop(at_work);
+      });
+   update()?;
+   let _ = done.recv_timeout(wait);
+   Ok(())
+}
+
 pub(crate) fn cmd_apply_update(args: &[String]) -> Result<()> {
    let Some(parsed) = parse_apply_args(args)? else {
       return Ok(());
    };
    let paths = PhencordPaths::resolve()?;
-   run_apply_update_with_paths(&parsed, &paths)?;
+   let search = {
+      let (paths, discord) = (paths.clone(), parsed.relaunch.clone());
+      move || {
+         if let Ok(exe) = platform::resolve_executable(&discord) {
+            phencord_sigscan::prewarm_executable(&paths, &exe);
+         }
+      }
+   };
+   update_beside_search(search, SEARCH_WAIT_TIMEOUT, || {
+      run_apply_update_with_paths(&parsed, &paths)
+   })?;
    relaunch_target(&parsed.relaunch)
 }
 

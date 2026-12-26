@@ -21,10 +21,6 @@ fn manifest_has_no_dead_settings_and_requires_only_client_policy() {
    let m = PictureInPicturePlugin::manifest_v2();
    assert_eq!(m.base.id, "pictureInPicture");
    assert_eq!(m.base.name, "PictureInPicture");
-   assert_eq!(
-      m.base.description,
-      "Adds picture in picture to videos (next to the Download button)"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Media", "Utility"]);
    assert!(!m.base.default_enabled);

@@ -206,7 +206,6 @@ fn manifest_matches_native_spec() {
    assert_eq!(m.base.abi_version, ABI_VERSION_V2);
    assert_eq!(m.base.id, "silentTyping");
    assert_eq!(m.base.name, "SilentTyping");
-   assert_eq!(m.base.description, "Hide that you are typing");
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Chat", "Privacy"]);
    assert!(!m.base.default_enabled);

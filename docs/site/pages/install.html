@@ -1,0 +1,68 @@
+title: Install Phencord on Discord Phoenix for Windows, macOS, Linux
+description: Download Phencord for Discord Phoenix. What the warnings of Windows and macOS mean, how to install from a terminal, and how to update or remove it.
+sources: README.md docs/site/pages/install.html
+
+<section class="part first">
+<h1>Install Phencord</h1>
+<p class="lead">{{one-file}} It downloads Discord Phoenix straight from Discord, adds Phencord to it and leaves your regular Discord alone. Client mods are against Discord's Terms of Service. <a href="#before-you-install">Read this first</a></p>
+<ul class="files" id="files">
+{{file Download for Windows | PhencordInstaller-windows-x86_64.exe | For standard 64-bit PCs.}}
+{{file Download for macOS | PhencordInstaller-macos-universal.dmg | One file for both Apple Silicon and Intel Macs.}}
+{{file Download for Linux | PhencordInstaller-linux-x86_64 | For standard 64-bit PCs with a graphics driver that supports Vulkan.}}
+</ul>
+<p class="soft">{{release}}</p>
+<p class="soft">There are files for <a href="{{github}}/releases/latest">Windows and Linux on ARM</a> too, but Phencord has no settings pages there yet, and Discord's own build for Linux on ARM has expired. <a href="/#what-works-where">What works where</a></p>
+</section>
+
+<section class="part">
+<div class="sheet text pair">
+<h2 id="before-you-install">Before you install</h2>
+<div>
+{{folded Before you install}}
+</div>
+</div>
+</section>
+
+<section class="part side flip">
+{{window installer-still | The installer at the end. A phoenix made of cord in all its colors on a board, and the button Start Discord}}
+<div>
+<h2>Two clicks and you sign in</h2>
+<p>Click <b>Download and install</b> and wait for 240 to 370 MB of Discord Phoenix. Then click <b>Start Discord</b>.</p>
+<p>The new pages are in <b>User Settings</b>, under <b>Phencord Settings</b>.</p>
+<p class="soft">Phencord does not work yet with a Phoenix you turned on inside your regular Discord.</p>
+</div>
+</section>
+
+<section class="part">
+<div class="sheet text pair">
+<h2 id="the-warnings">The warnings</h2>
+<div>
+{{folded The warnings | terminal command above | terminal command below}}
+</div>
+</div>
+</section>
+
+<section class="part side">
+<div>
+<h2 id="from-a-terminal">From a terminal</h2>
+<p class="soft">The command downloads the release, verifies its checksum and opens the installer. On a Mac this avoids the warning.</p>
+</div>
+<div class="steps">
+<h3>Windows, in PowerShell</h3>
+<pre><code>irm https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/install.ps1 | iex</code></pre>
+<h3>macOS and Linux</h3>
+<pre><code>curl -fsSL https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/install.sh | sh</code></pre>
+</div>
+</section>
+
+<section class="part side">
+<h2>Update, repair or remove</h2>
+<div class="steps">
+<h3>Update</h3>
+<p>Phencord looks for a new release when Discord starts and every hour while it stays open. You can change how often or turn it off in <b>Phencord Settings > Updater</b>, and Windows and macOS also show a notice. One click installs it and restarts Discord. A newer Discord that it supports is installed with it.</p>
+<h3>Repair</h3>
+<p>Open the installer again. It checks whether all files are there and whether it recognizes this build of Discord. Then it tells you what is wrong and offers to repair it.</p>
+<h3>Remove</h3>
+<p>In the installer, choose <b>More</b>, then <b>Uninstall</b>. <a href="/manual/#remove-everything">How to remove everything else</a></p>
+</div>
+</section>

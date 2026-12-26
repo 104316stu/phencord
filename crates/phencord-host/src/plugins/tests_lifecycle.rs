@@ -17,10 +17,6 @@ use super::{
       PluginSpec,
    },
    lifecycle::restart_applies,
-   support::{
-      BUILT_INTO_DISCORD_IDS,
-      UNSUPPORTED_ON_PHOENIX_IDS,
-   },
    *,
 };
 
@@ -91,7 +87,7 @@ fn strict_lazy_loading_activates_zero_registry_plugins_and_disabled_plugins_neve
    for spec in all_native_specs() {
       assert!(
          !is_active(spec.id),
-         "catalog/non-Native plugin '{}' must NOT be active under default config",
+         "native plugin '{}' must NOT be active under default config",
          spec.id
       );
    }
@@ -111,7 +107,7 @@ fn strict_lazy_loading_activates_zero_registry_plugins_and_disabled_plugins_neve
    }
 
    // Disabled `clientTheme` must not inject any SemanticColors tokens.
-   let palette = ThemeEngine::global().effective_palette(None);
+   let palette = ThemeEngine::global().effective_palette();
    assert!(
       palette.is_empty(),
       "disabled theming plugins must not register ThemeEngine semantic tokens, got {:?}",
@@ -186,31 +182,12 @@ fn hot_reload_with_only_fakenitro_leaves_messages_untouched_when_disabled() {
 }
 
 #[test]
-fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
+fn fakenitro_switched_away_from_its_boot_state_asks_for_a_restart() {
    let _env = TestEnvGuard::acquire();
 
    let mut cfg = base_config_matching_boot_fakenitro();
    init_at_boot(&cfg);
    assert!(!needs_restart(&cfg));
-
-   {
-      let restart_id = "consoleJanitor";
-      let spec = find_spec(restart_id).expect("spec must exist");
-      assert!(
-         spec.requires_restart,
-         "'{restart_id}' must declare requires_restart == true"
-      );
-      cfg.plugins.insert(restart_id.to_owned(), true);
-      apply_config(&cfg);
-      assert!(
-         !needs_restart(&cfg),
-         "non-Native '{restart_id}' must not ask for restart"
-      );
-      assert!(!is_active(restart_id));
-      cfg.plugins.insert(restart_id.to_owned(), false);
-      apply_config(&cfg);
-      assert!(!needs_restart(&cfg));
-   }
 
    // FakeNitro toggle away from boot state triggers restart banner.
    cfg.fake_nitro.enabled = !fakenitro::was_hooked_at_boot();
@@ -221,6 +198,8 @@ fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
 
 #[test]
 fn restart_is_asked_only_for_plugins_that_can_work() {
+   let _env = TestEnvGuard::acquire();
+   set_platform_for_tests(Some(TargetPlatform::LINUX_X64));
    let works = PluginSpec {
       id: "restartProbe",
       requires_restart: true,
@@ -230,12 +209,8 @@ fn restart_is_asked_only_for_plugins_that_can_work() {
    };
    assert!(restart_applies(&works));
 
-   let unsupported = PluginSpec {
-      id: UNSUPPORTED_ON_PHOENIX_IDS[0],
-      ..works
-   };
-   let built_in = PluginSpec {
-      id: BUILT_INTO_DISCORD_IDS[0],
+   let unavailable = PluginSpec {
+      id: "readAllNotificationsButton",
       ..works
    };
    let live = PluginSpec {
@@ -250,21 +225,20 @@ fn restart_is_asked_only_for_plugins_that_can_work() {
       hidden: true,
       ..works
    };
-   for spec in [unsupported, built_in, live, required, hidden] {
+   for spec in [unavailable, live, required, hidden] {
       assert!(!restart_applies(&spec), "{}", spec.id);
    }
-   assert!(!PluginSupport::NotYetWorking.is_working());
 }
 
 #[test]
 fn api_dependencies_follow_effective_active_set_for_requires_restart_plugins() {
    let _env = TestEnvGuard::acquire();
 
-   // Dependency expansion skips non-Native catalog entries and unknown IDs.
+   // Dependency expansion skips unknown IDs.
    let seeds: std::collections::HashSet<&'static str> = ["root"].into_iter().collect();
    let expanded = super::registry::expand_dependencies_with(seeds, |id| {
       match id {
-         "root" => &["themeAttributes", "pinDms", "_api/userSettings"],
+         "root" => &["unknownPlugin", "_api/userSettings"],
          _ => &[],
       }
    });

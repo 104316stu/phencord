@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 log.workspace = true
+phencord-backdrop.workspace = true
 phencord-common.workspace = true
 phencord-sigscan.workspace = true
 serde.workspace = true

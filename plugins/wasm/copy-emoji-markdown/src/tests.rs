@@ -9,8 +9,6 @@ use phencord_sdk::{
    ImplementedHooks,
    MenuKind,
    MenuTarget,
-   RestInterceptClass,
-   RestInterceptEvent,
    SettingKind,
    SettingValue,
    ToastKind,
@@ -67,15 +65,16 @@ fn gw_event(name: &str, payload: &str) -> GatewayEvent {
    }
 }
 
+/// What Discord hands over for every message it reads, new, loaded or edited.
+fn hear(h: &mut TestHarnessV2<CopyEmojiMarkdown>, message: &str) {
+   assert_eq!(h.dispatch_incoming(message), Verdict::Pass);
+}
+
 #[test]
 fn manifest_matches_catalog() {
    let m = CopyEmojiMarkdown::manifest_v2();
    assert_eq!(m.base.id, "copyEmojiMarkdown");
    assert_eq!(m.base.name, "CopyEmojiMarkdown");
-   assert_eq!(
-      m.base.description,
-      "Allows you to copy emojis as formatted string (<:blobcatcozy:1026533070955872337>)"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Emotes", "Utility"]);
    assert!(!m.base.default_enabled);
@@ -86,19 +85,22 @@ fn manifest_matches_catalog() {
    assert_eq!(s.label, "Copy Unicode");
    assert_eq!(
       s.description,
-      "Copy the raw unicode character instead of :name: for default emojis (👽)"
+      "Copy standard emoji from reactions as they are. When this is off, some common ones become a name like :alien: instead."
    );
    assert_eq!(s.kind, SettingKind::Bool(true));
    assert!(!s.requires_restart);
-   assert_eq!(m.base.needs, vec![Grant::Gateway, Grant::Notifications]);
+   assert_eq!(m.base.needs, vec![
+      Grant::Gateway,
+      Grant::IncomingMessage,
+      Grant::Notifications
+   ]);
    assert_eq!(m.needs_v2, vec![
       GrantV2::ContextMenus,
-      GrantV2::ClipboardWrite,
-      GrantV2::DiscordRestIntercept,
+      GrantV2::ClipboardWrite
    ]);
    assert!(m.hooks.contains(ImplementedHooks::GATEWAY_EVENT));
    assert!(m.hooks.contains(ImplementedHooks::MENU_CONTRIBUTOR));
-   assert!(m.hooks.contains(ImplementedHooks::ASYNC_CALLBACKS));
+   assert!(m.hooks.contains(ImplementedHooks::INCOMING_MESSAGE));
 }
 
 #[test]
@@ -133,15 +135,12 @@ fn parses_custom_emojis_and_validates_inputs() {
 }
 
 #[test]
-fn gateway_rest_menu_copy_unicode_toggle_and_reactions() {
+fn menu_copy_unicode_toggle_and_reactions() {
    let mut h = TestHarnessV2::<CopyEmojiMarkdown>::new();
    h.enable().unwrap();
    assert_eq!(h.host().menu_contributors, vec![
       MenuKind::Message,
       MenuKind::ExpressionPicker
-   ]);
-   assert_eq!(h.host().rest_intercept_subs, vec![
-      RestInterceptClass::ChannelMessages
    ]);
 
    h.dispatch_gateway(&gw_event(
@@ -165,8 +164,8 @@ fn gateway_rest_menu_copy_unicode_toggle_and_reactions() {
    );
 
    let mid = "300000000000000003";
-   h.dispatch_gateway(&gw_event(
-      "MESSAGE_CREATE",
+   hear(
+      &mut h,
       r#"{
             "id": "300000000000000003",
             "content": "hello <:wave_cat:1026533070955872339>",
@@ -175,7 +174,7 @@ fn gateway_rest_menu_copy_unicode_toggle_and_reactions() {
                 {"emoji": {"id": "1026533070955872337", "name": null, "animated": null}}
             ]
         }"#,
-   ));
+   );
 
    let items = h.dispatch_build_menu_items(&msg_target(mid));
    assert_eq!(items.len(), 4);
@@ -216,41 +215,25 @@ fn gateway_rest_menu_copy_unicode_toggle_and_reactions() {
    ));
    assert_eq!(h.plugin().cached_emojis(mid).unwrap().len(), 3);
 
-   // REST intercept populates emojis and malformed input is ignored.
-   let rest_mid = "400000000000000004";
-   assert_eq!(
-      h.dispatch_rest_intercept(&RestInterceptEvent {
-         class:       RestInterceptClass::ChannelMessages,
-         status_code: 200,
-         channel_id:  Some("200000000000000002".to_owned()),
-         guild_id:    None,
-         body_json:   r#"[{"id":"400000000000000004","content":"<:test:1026533070955872340>"}]"#
-            .to_owned(),
-      }),
-      Verdict::Pass
+   let deleted = "400000000000000004";
+   hear(
+      &mut h,
+      r#"{"id":"400000000000000004","content":"<:test:1026533070955872340>"}"#,
    );
-   assert_eq!(h.plugin().cached_emojis(rest_mid).unwrap().len(), 1);
+   assert_eq!(h.plugin().cached_emojis(deleted).unwrap().len(), 1);
    h.dispatch_gateway(&gw_event(
       "MESSAGE_DELETE",
       r#"{"id":"400000000000000004"}"#,
    ));
-   assert!(h.plugin().cached_emojis(rest_mid).is_none());
+   assert!(h.plugin().cached_emojis(deleted).is_none());
 
    h.dispatch_gateway(&gw_event("READY", "{broken"));
-   h.dispatch_gateway(&gw_event("MESSAGE_CREATE", "null"));
-   h.dispatch_rest_intercept(&RestInterceptEvent {
-      class:       RestInterceptClass::ChannelMessages,
-      status_code: 200,
-      channel_id:  None,
-      guild_id:    None,
-      body_json:   "{invalid".to_owned(),
-   });
-
+   hear(&mut h, "null");
+   hear(&mut h, "{invalid");
    h.disable();
    assert_eq!(h.plugin().message_cache_len(), 0);
    assert_eq!(h.plugin().guild_emoji_cache_len(), 0);
    assert!(h.host().menu_contributors.is_empty());
-   assert!(h.host().rest_intercept_subs.is_empty());
 }
 
 #[test]
@@ -261,7 +244,7 @@ fn caches_evict_at_capacity_and_cap_per_message() {
    for i in 0..=(MAX_CACHED_MESSAGES + 5) {
       let id = format!("{:018}", 500_000_000_000_000_000u64 + i as u64);
       let payload = format!(r#"{{"id":"{id}","content":"<:e_{i}:1026533070955872337>"}}"#);
-      h.dispatch_gateway(&gw_event("MESSAGE_CREATE", &payload));
+      hear(&mut h, &payload);
    }
    assert_eq!(h.plugin().message_cache_len(), MAX_CACHED_MESSAGES);
 
@@ -290,7 +273,7 @@ fn caches_evict_at_capacity_and_cap_per_message() {
 }
 
 #[test]
-fn reaction_remove_and_partial_update_keep_content_and_reactions_distinct() {
+fn reaction_remove_and_edits_keep_content_and_reactions_distinct() {
    let mut h = TestHarnessV2::<CopyEmojiMarkdown>::new();
    h.enable().unwrap();
 
@@ -304,8 +287,8 @@ fn reaction_remove_and_partial_update_keep_content_and_reactions_distinct() {
    assert_eq!(empty_msg.reactions.as_ref().map(Vec::len), Some(0));
 
    let mid = "900000000000000009";
-   h.dispatch_gateway(&gw_event(
-      "MESSAGE_CREATE",
+   hear(
+      &mut h,
       r#"{
             "id": "900000000000000009",
             "content": "hello <:shared:1026533070955872341>",
@@ -314,7 +297,7 @@ fn reaction_remove_and_partial_update_keep_content_and_reactions_distinct() {
                 {"emoji": {"id": null, "name": "🔥"}}
             ]
         }"#,
-   ));
+   );
    assert_eq!(h.plugin().cached_emojis(mid).unwrap().len(), 2);
 
    // Removing the shared reaction must keep the identical emoji that lives in
@@ -335,10 +318,10 @@ fn reaction_remove_and_partial_update_keep_content_and_reactions_distinct() {
    ]);
 
    // Editing content with `reactions` omitted preserves cached reactions.
-   h.dispatch_gateway(&gw_event(
-      "MESSAGE_UPDATE",
+   hear(
+      &mut h,
       r#"{"id":"900000000000000009","content":"edited <:newone:1026533070955872342>"}"#,
-   ));
+   );
    assert_eq!(h.plugin().cached_emojis(mid).unwrap(), &[
       CachedEmoji::Custom {
          id:       "1026533070955872342".to_owned(),
@@ -350,11 +333,11 @@ fn reaction_remove_and_partial_update_keep_content_and_reactions_distinct() {
       },
    ]);
 
-   // `reactions: null` on MESSAGE_UPDATE also preserves cached reactions.
-   h.dispatch_gateway(&gw_event(
-      "MESSAGE_UPDATE",
+   // `reactions: null` also preserves cached reactions.
+   hear(
+      &mut h,
       r#"{"id":"900000000000000009","content":"plain text","reactions":null}"#,
-   ));
+   );
    assert_eq!(h.plugin().cached_emojis(mid).unwrap(), &[
       CachedEmoji::Unicode {
          text: "🔥".to_owned(),
@@ -363,10 +346,7 @@ fn reaction_remove_and_partial_update_keep_content_and_reactions_distinct() {
 
    // Explicit `reactions: []` clears cached reactions and drops the message
    // entry.
-   h.dispatch_gateway(&gw_event(
-      "MESSAGE_UPDATE",
-      r#"{"id":"900000000000000009","reactions":[]}"#,
-   ));
+   hear(&mut h, r#"{"id":"900000000000000009","reactions":[]}"#);
    assert!(h.plugin().cached_emojis(mid).is_none());
 }
 
@@ -411,8 +391,8 @@ fn reaction_count_keeps_emoji_until_last_reactor_removes() {
 
    // MESSAGE_REACTION_REMOVE_ALL clears all reactions immediately while keeping
    // content emojis.
-   h.dispatch_gateway(&gw_event(
-      "MESSAGE_CREATE",
+   hear(
+      &mut h,
       r#"{
           "id": "910000000000000002",
           "content": "hello <:keep:1026533070955872341>",
@@ -421,7 +401,7 @@ fn reaction_count_keeps_emoji_until_last_reactor_removes() {
               {"emoji": {"id": null, "name": "👽"}, "count": 2}
           ]
       }"#,
-   ));
+   );
    h.dispatch_gateway(&gw_event(
       "MESSAGE_REACTION_REMOVE",
       r#"{"message_id":"910000000000000002","emoji":{"id":null,"name":"🔥"}}"#,
@@ -460,12 +440,12 @@ fn external_animated_reaction_remove_matches_partial_gateway_payloads() {
    }];
 
    // External animated emoji is NOT in guild_emojis cache.
-   h.dispatch_gateway(&gw_event(
-      "MESSAGE_CREATE",
+   hear(
+      &mut h,
       &format!(
          r#"{{"id":"{mid}","reactions":[{{"emoji":{{"id":"{ext_id}","name":"ext_spin","animated":true}},"count":2}}]}}"#
       ),
-   ));
+   );
    assert_eq!(h.plugin().cached_emojis(mid).unwrap(), &expected);
 
    // Partial add omitting `animated` increments count without duplicating.
@@ -509,12 +489,12 @@ fn external_animated_reaction_remove_matches_partial_gateway_payloads() {
    assert!(h.plugin().cached_emojis(mid).is_none());
 
    // MESSAGE_REACTION_REMOVE_EMOJI evicts with omitted `animated`.
-   h.dispatch_gateway(&gw_event(
-      "MESSAGE_CREATE",
+   hear(
+      &mut h,
       &format!(
          r#"{{"id":"{mid}","reactions":[{{"emoji":{{"id":"{ext_id}","name":"ext_spin","animated":true}},"count":3}}]}}"#
       ),
-   ));
+   );
    h.dispatch_gateway(&gw_event(
       "MESSAGE_REACTION_REMOVE_EMOJI",
       &format!(r#"{{"message_id":"{mid}","emoji":{{"id":"{ext_id}","name":"ext_spin"}}}}"#),
@@ -522,12 +502,12 @@ fn external_animated_reaction_remove_matches_partial_gateway_payloads() {
    assert!(h.plugin().cached_emojis(mid).is_none());
 
    // MESSAGE_REACTION_REMOVE_EMOJI evicts with omitted `name` and `animated`.
-   h.dispatch_gateway(&gw_event(
-      "MESSAGE_CREATE",
+   hear(
+      &mut h,
       &format!(
          r#"{{"id":"{mid}","reactions":[{{"emoji":{{"id":"{ext_id}","name":"ext_spin","animated":true}},"count":3}}]}}"#
       ),
-   ));
+   );
    h.dispatch_gateway(&gw_event(
       "MESSAGE_REACTION_REMOVE_EMOJI",
       &format!(r#"{{"message_id":"{mid}","emoji":{{"id":"{ext_id}"}}}}"#),
@@ -536,12 +516,12 @@ fn external_animated_reaction_remove_matches_partial_gateway_payloads() {
 
    // Invalid custom id must not fall back to matching a Unicode emoji by name.
    let unicode_mid = "920000000000000002";
-   h.dispatch_gateway(&gw_event(
-      "MESSAGE_CREATE",
+   hear(
+      &mut h,
       &format!(
          r#"{{"id":"{unicode_mid}","reactions":[{{"emoji":{{"id":null,"name":"🔥"}},"count":1}}]}}"#
       ),
-   ));
+   );
    h.dispatch_gateway(&gw_event(
       "MESSAGE_REACTION_REMOVE",
       &format!(r#"{{"message_id":"{unicode_mid}","emoji":{{"id":"invalid","name":"🔥"}}}}"#),
@@ -551,4 +531,33 @@ fn external_animated_reaction_remove_matches_partial_gateway_payloads() {
          text: "🔥".to_owned(),
       }
    ]);
+}
+
+#[test]
+fn partial_update_without_content_keeps_content_emojis_until_edited_out() {
+   let mut h = TestHarnessV2::<CopyEmojiMarkdown>::new();
+   h.enable().unwrap();
+
+   let mid = "930000000000000001";
+   hear(
+      &mut h,
+      r#"{"id":"930000000000000001","content":"<:blobcat:1026533070955872337> https://example.com"}"#,
+   );
+   assert_eq!(h.dispatch_build_menu_items(&msg_target(mid)).len(), 1);
+
+   // Link preview unfurl omits content; the menu keeps the emoji.
+   hear(
+      &mut h,
+      r#"{"id":"930000000000000001","embeds":[{"url":"https://example.com"}]}"#,
+   );
+   let items = h.dispatch_build_menu_items(&msg_target(mid));
+   assert_eq!(items.len(), 1);
+   assert_eq!(items[0].label, "Copy <:blobcat:1026533070955872337>");
+
+   // Editing the text to remove the emoji clears the menu.
+   hear(
+      &mut h,
+      r#"{"id":"930000000000000001","content":"just a link"}"#,
+   );
+   assert!(h.dispatch_build_menu_items(&msg_target(mid)).is_empty());
 }

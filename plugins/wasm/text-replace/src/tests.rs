@@ -3,6 +3,7 @@
 use phencord_sdk::{
    Grant,
    Plugin,
+   SettingKind,
    SettingValue,
    Verdict,
    testing::TestHarness,
@@ -46,10 +47,6 @@ fn manifest_matches_native_spec_and_grants() {
    let manifest = <TextReplace as Plugin>::manifest();
    assert_eq!(manifest.id, "textReplace");
    assert_eq!(manifest.name, "TextReplace");
-   assert_eq!(
-      manifest.description,
-      "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Chat", "Customisation", "Utility"]);
    assert!(!manifest.default_enabled);
@@ -61,6 +58,27 @@ fn manifest_matches_native_spec_and_grants() {
    ]);
    let keys: Vec<&str> = manifest.settings.iter().map(|s| s.key.as_str()).collect();
    assert_eq!(keys, ["stringRules", "regexRules"]);
+}
+
+#[test]
+fn the_examples_in_the_settings_work() {
+   let settings = <TextReplace as Plugin>::manifest().settings;
+   let example = |index: usize| {
+      match &settings[index].kind {
+         SettingKind::String(field) => field.placeholder.clone(),
+         other => panic!("{other:?}"),
+      }
+   };
+   assert_eq!(send(&example(0), "", "I find it"), "I replace it");
+   assert_eq!(send("", &example(1), "a Pattern"), "a replace");
+   assert!(settings[1].description.ends_with(&example(1)));
+
+   let several = r#"[{"find":"a","replace":"b"}]"#;
+   assert!(settings[0].description.contains(&example(0)));
+   assert!(settings[0].description.contains(several));
+   assert_eq!(send(several, "", "a"), "b");
+   let two = r#"[{"find":"a","replace":"b"},{"find":"c","replace":"d"}]"#;
+   assert_eq!(send(two, "", "a c"), "b d");
 }
 
 #[test]

@@ -35,6 +35,68 @@ pub(crate) struct PresencePayload {
 }
 
 #[derive(Debug, Default, Deserialize)]
+pub(crate) struct GuildPayload {
+   #[serde(default)]
+   pub presences: Option<Vec<PresencePayload>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MemberListUpdatePayload {
+   #[serde(default)]
+   pub ops: Vec<MemberListOp>,
+}
+
+impl MemberListUpdatePayload {
+   pub(crate) fn presences(self) -> impl Iterator<Item = PresencePayload> {
+      self
+         .ops
+         .into_iter()
+         .flat_map(|op| op.items.into_iter().chain(op.item))
+         .filter_map(|item| {
+            let member = item.member?;
+            let mut presence = member.presence?;
+            // It may know the person only by the member around it.
+            if presence.user_id.is_none() && presence.user.is_none() {
+               presence.user = member.user;
+            }
+            Some(presence)
+         })
+   }
+}
+
+/// `SYNC` brings `items`, `INSERT` and `UPDATE` one `item`.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MemberListOp {
+   #[serde(default)]
+   pub items: Vec<MemberListItem>,
+   #[serde(default)]
+   pub item:  Option<MemberListItem>,
+}
+
+/// A person, or the heading of a group.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MemberListItem {
+   #[serde(default)]
+   pub member: Option<ListedMember>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ListedMember {
+   #[serde(default)]
+   pub user:     Option<PresenceUserPayload>,
+   #[serde(default)]
+   pub presence: Option<PresencePayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MessagePayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub id:     Option<String>,
+   #[serde(default)]
+   pub author: Option<PresenceUserPayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct ReadyPayload {
    #[serde(default)]
    pub presences:     Option<Vec<PresencePayload>>,

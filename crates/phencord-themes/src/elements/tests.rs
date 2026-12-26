@@ -1303,3 +1303,405 @@ fn positional_container_color_does_not_derive_text_rule_or_glyph_hook() {
       None
    );
 }
+
+#[test]
+fn parses_pseudo_content_url_and_object_fit_and_rejects_invalid_targets() {
+   let css = r#"
+#a::before {
+   content: url("backgrounds/new-year/panel.webp");
+   position: absolute; left: 0; top: -10px; width: 100%; height: 26px;
+   object-fit: cover;
+}
+#b::after {
+   content: url('backgrounds/snow.png');
+   object-fit: contain;
+}
+#c::before {
+   content: URL(backgrounds/tree.jpg);
+   object-fit: FILL;
+}
+#d::before {
+   content: "url(literal-text)";
+}
+#override::before { content: "text-first"; }
+#override::before { content: url("backgrounds/wins.png"); }
+#override2::before { content: url("backgrounds/first.png"); }
+#override2::before { content: "text-wins"; }
+"#;
+   let rules = parse_dark(css);
+   assert!(rules.problems.is_empty(), "{:?}", rules.problems);
+   assert_eq!(
+      rules.rules[0].style.content_image.as_deref(),
+      Some("backgrounds/new-year/panel.webp")
+   );
+   assert_eq!(rules.rules[0].style.content, None);
+   assert_eq!(rules.rules[0].style.object_fit, Some(ObjectFitVal::Cover));
+   assert_eq!(
+      rules.rules[1].style.content_image.as_deref(),
+      Some("backgrounds/snow.png")
+   );
+   assert_eq!(rules.rules[1].style.object_fit, Some(ObjectFitVal::Contain));
+   assert_eq!(
+      rules.rules[2].style.content_image.as_deref(),
+      Some("backgrounds/tree.jpg")
+   );
+   assert_eq!(rules.rules[2].style.object_fit, Some(ObjectFitVal::Fill));
+   assert_eq!(
+      rules.rules[3].style.content.as_deref(),
+      Some("url(literal-text)")
+   );
+   assert_eq!(rules.rules[3].style.content_image, None);
+
+   let node = |id| {
+      [PathNode {
+         id:          Some(id),
+         is_div:      true,
+         child_index: Some(1),
+         child_count: Some(1),
+      }]
+   };
+   assert!(rules.match_div(&node("a")).before.is_none());
+   assert_eq!(
+      rules.match_div(&node("d")).before.and_then(|s| s.content),
+      Some("url(literal-text)".to_owned())
+   );
+   assert!(rules.match_div(&node("override")).before.is_none());
+   assert_eq!(
+      rules
+         .match_div(&node("override2"))
+         .before
+         .and_then(|s| s.content),
+      Some("text-wins".to_owned())
+   );
+
+   let bad_css = r#"
+#box { content: url("backgrounds/a.png"); }
+#box:hover { content: url("backgrounds/a.png"); }
+#box::image { content: url("backgrounds/a.png"); }
+#box::box { content: url("backgrounds/a.png"); }
+#box::text { content: url("backgrounds/a.png"); }
+#box::icon { content: url("backgrounds/a.png"); }
+#box svg { content: url("backgrounds/a.png"); }
+#box > node { content: url("backgrounds/a.png"); }
+#box { object-fit: cover; }
+#box:hover { object-fit: cover; }
+#box::image { object-fit: cover; }
+#bad1::before { content: url(); }
+#bad2::before { content: url(""); }
+#bad4::before { content: url(a.png b.png); }
+#bad5::before { content: url("a.png") "x"; }
+#bad6::before { content: "x"; object-fit: scale-down; }
+#bad7::before { content: "x"; object-fit: none; }
+"#;
+   let bad = parse_dark(bad_css);
+   assert_eq!(bad.problems.len(), 17, "{:?}", bad.problems);
+
+   // Mismatched quotes inside url() also produce a rule error.
+   let unclosed = parse_dark(r#"#bad3::before { content: url("a.png'); }"#);
+   assert_eq!(unclosed.problems.len(), 1, "{:?}", unclosed.problems);
+
+   // Deduplicated warning: same missing image referenced across multiple rules
+   // and both modes produces exactly one warning per failing file.
+   let dir = std::env::temp_dir().join(format!("phencord-elem-warn-dedup-{}", std::process::id()));
+   let _ = std::fs::remove_dir_all(&dir);
+   let paths = phencord_common::PhencordPaths::from_root(dir.clone());
+   paths.ensure_dirs().unwrap();
+   let mut sheet = parse_theme_sheet(
+      r#"
+#a::before { content: url("backgrounds/missing.png"); }
+#a::after { content: url("backgrounds/missing.png"); }
+#b::before { content: url("backgrounds/other-missing.webp"); }
+"#,
+      "dedup.theme.css",
+      None,
+      &Default::default(),
+   );
+   let mut cache = std::collections::HashMap::new();
+   let mut warned = Vec::new();
+   super::images::resolve_rules_images_with(
+      &mut sheet.dark.elements,
+      &paths,
+      &mut cache,
+      &mut |raw, _| {
+         warned.push(raw.to_owned());
+      },
+   );
+   super::images::resolve_rules_images_with(
+      &mut sheet.light.elements,
+      &paths,
+      &mut cache,
+      &mut |raw, _| {
+         warned.push(raw.to_owned());
+      },
+   );
+   assert_eq!(
+      warned,
+      vec![
+         "backgrounds/missing.png".to_owned(),
+         "backgrounds/other-missing.webp".to_owned(),
+      ],
+      "each failing file must log exactly one warning across all rules and both modes"
+   );
+   let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parses_phencord_effect_snow_and_rejects_invalid_values_targets_and_missing_image() {
+   let css = r#"
+#user-panels-card::before {
+   content: url("backgrounds/new-year/snow-card.webp");
+   position: absolute; left: 0; right: 0; top: -14px; height: 26px;
+   -phencord-effect: snow;
+}
+#rail-guild::after {
+   content: url("backgrounds/new-year/snow-guild.webp");
+   -phencord-effect: SNOW;
+}
+#over::before {
+   content: url("backgrounds/new-year/snow-card.webp");
+   -phencord-effect: snow;
+}
+#over::before {
+   content: "plain text";
+}
+"#;
+   let mut rules = parse_dark(css);
+   assert!(rules.problems.is_empty(), "{:?}", rules.problems);
+   assert_eq!(rules.rules[0].style.effect, Some(PseudoEffect::Snow));
+   assert_eq!(rules.rules[1].style.effect, Some(PseudoEffect::Snow));
+   assert!(
+      !rules.has_snow_effect(),
+      "unresolved image is not renderable"
+   );
+
+   // Simulate load-time resolution on rule 0.
+   rules.rules[0].style.content_image_path = Some("/abs/snow-card.webp".to_owned());
+   assert!(rules.has_snow_effect());
+
+   let node = |id| {
+      [PathNode {
+         id:          Some(id),
+         is_div:      true,
+         child_index: Some(1),
+         child_count: Some(1),
+      }]
+   };
+   let over = rules.match_div(&node("over")).before.expect("merged");
+   assert_eq!(over.content.as_deref(), Some("plain text"));
+   assert_eq!(over.content_image, None);
+   assert_eq!(over.effect, None, "text content must clear snow effect");
+
+   let bad_css = r#"
+#a::before { content: url("backgrounds/a.png"); -phencord-effect: rain; }
+#b::before { content: url("backgrounds/a.png"); -phencord-effect: none; }
+#c::before { -phencord-effect: snow; }
+#d::after { content: "text"; -phencord-effect: snow; }
+#e::before { content: url("backgrounds/a.png"); -phencord-effect: snow; content: "text"; }
+#f { -phencord-effect: snow; }
+#g:hover { -phencord-effect: snow; }
+#h::image { -phencord-effect: snow; }
+#i::box { -phencord-effect: snow; }
+#j::text { -phencord-effect: snow; }
+#k::icon { -phencord-effect: snow; }
+#l svg { -phencord-effect: snow; }
+#m > node { -phencord-effect: snow; }
+"#;
+   let bad = parse_dark(bad_css);
+   assert_eq!(bad.problems.len(), 13, "{:?}", bad.problems);
+   assert!(
+      bad.rules.iter().all(|r| r.style.effect.is_none()),
+      "no invalid rule may keep effect: {:?}",
+      bad.rules
+   );
+}
+
+#[test]
+fn parses_phencord_pick_resolves_paths_and_picks_by_instance_key() {
+   let css = r#"
+#guild::after {
+   content: url("backgrounds/new-year/snow-icon-a.webp");
+   -phencord-pick: url("backgrounds/new-year/snow-icon-a.webp"), url('backgrounds/new-year/snow-icon-b.webp'), URL(backgrounds/new-year/snow-icon-c.webp);
+}
+#guild::after {
+   top: -10px;
+}
+#light-override::after {
+   content: url("backgrounds/a.png");
+   -phencord-pick: url("backgrounds/a.png"), url("backgrounds/b.png");
+}
+#light-override::after {
+   content: url("backgrounds/c.png");
+}
+#text-override::after {
+   content: url("backgrounds/a.png");
+   -phencord-pick: url("backgrounds/a.png"), url("backgrounds/b.png");
+}
+#text-override::after {
+   content: "text";
+}
+"#;
+   let mut rules = parse_dark(css);
+   assert!(rules.problems.is_empty(), "{:?}", rules.problems);
+   assert_eq!(rules.rules[0].style.content_picks, vec![
+      "backgrounds/new-year/snow-icon-a.webp",
+      "backgrounds/new-year/snow-icon-b.webp",
+      "backgrounds/new-year/snow-icon-c.webp",
+   ]);
+
+   // Simulate load-time resolved paths.
+   rules.rules[0].style.content_image_path = Some("/abs/a.webp".to_owned());
+   rules.rules[0].style.content_pick_paths = vec![
+      "/abs/a.webp".to_owned(),
+      "/abs/b.webp".to_owned(),
+      "/abs/c.webp".to_owned(),
+   ];
+   rules.rules[2].style.content_image_path = Some("/abs/a.png".to_owned());
+   rules.rules[2].style.content_pick_paths = vec!["/abs/a.png".to_owned(), "/abs/b.png".to_owned()];
+   rules.rules[3].style.content_image_path = Some("/abs/c.png".to_owned());
+
+   let node = |id| {
+      [PathNode {
+         id:          Some(id),
+         is_div:      true,
+         child_index: Some(1),
+         child_count: Some(1),
+      }]
+   };
+   let guild = rules.match_div(&node("guild")).after.expect("merged guild");
+   assert_eq!(
+      guild.pick_image_path(None),
+      Some("/abs/a.webp"),
+      "without instance key, pick falls back to content"
+   );
+   let mut seen = std::collections::HashSet::new();
+   for k in 0..64u64 {
+      let chosen = guild.pick_image_path(Some(k)).expect("picked");
+      assert_eq!(
+         guild.pick_image_path(Some(k)),
+         Some(chosen),
+         "pick must be deterministic for key {k}"
+      );
+      seen.insert(chosen);
+   }
+   assert_eq!(
+      seen.len(),
+      3,
+      "all three pick variants must be reached across keys"
+   );
+
+   let light_over = rules
+      .match_div(&node("light-override"))
+      .after
+      .expect("light-override");
+   assert_eq!(light_over.content_image_path.as_deref(), Some("/abs/c.png"));
+   assert!(
+      light_over.content_pick_paths.is_empty(),
+      "replacing content url without -phencord-pick must drop stale picks"
+   );
+   assert_eq!(light_over.pick_image_path(Some(1)), Some("/abs/c.png"));
+
+   let text_over = rules
+      .match_div(&node("text-override"))
+      .after
+      .expect("text-override");
+   assert!(text_over.content_picks.is_empty());
+   assert!(text_over.content_pick_paths.is_empty());
+
+   let bad_css = r#"
+#a::after { -phencord-pick: url("backgrounds/a.png"); }
+#b::after { content: "hi"; -phencord-pick: url("backgrounds/a.png"); }
+#c::after { content: url("backgrounds/a.png"); -phencord-pick: url("backgrounds/a.png"), ; }
+#d::after { content: url("backgrounds/a.png"); -phencord-pick: "not-a-url"; }
+#e::after { content: url("backgrounds/a.png"); -phencord-pick: url(); }
+#f { -phencord-pick: url("backgrounds/a.png"); }
+#g:hover { -phencord-pick: url("backgrounds/a.png"); }
+#h::image { -phencord-pick: url("backgrounds/a.png"); }
+#i::text { -phencord-pick: url("backgrounds/a.png"); }
+#j svg { -phencord-pick: url("backgrounds/a.png"); }
+"#;
+   let bad = parse_dark(bad_css);
+   assert_eq!(bad.problems.len(), 10, "{:?}", bad.problems);
+   assert!(bad.rules.iter().all(|r| r.style.content_picks.is_empty()));
+
+   // Disk validation uses the exact same containment and header checks as
+   // `content: url(...)`, omitting bad entries and warning once per path.
+   let dir = std::env::temp_dir().join(format!("phencord-pick-resolve-{}", std::process::id()));
+   let _ = std::fs::remove_dir_all(&dir);
+   let paths = phencord_common::PhencordPaths::from_root(dir.clone());
+   paths.ensure_dirs().unwrap();
+   let png = minimal_valid_png();
+   std::fs::write(paths.backgrounds_dir.join("ok1.png"), &png).unwrap();
+   std::fs::write(paths.backgrounds_dir.join("ok2.png"), &png).unwrap();
+   let mut sheet = parse_theme_sheet(
+      r#"
+#g::after {
+   content: url("backgrounds/ok1.png");
+   -phencord-pick: url("backgrounds/ok1.png"), url("../escape.png"), url("backgrounds/missing.png"), url("backgrounds/ok2.png");
+}
+"#,
+      "pick.theme.css",
+      None,
+      &Default::default(),
+   );
+   let mut cache = std::collections::HashMap::new();
+   let mut warned = Vec::new();
+   super::images::resolve_rules_images_with(
+      &mut sheet.dark.elements,
+      &paths,
+      &mut cache,
+      &mut |raw, _| warned.push(raw.to_owned()),
+   );
+   assert_eq!(warned, vec!["../escape.png", "backgrounds/missing.png"]);
+   let resolved = &sheet.dark.elements.rules[0].style.content_pick_paths;
+   assert_eq!(resolved.len(), 2);
+   assert!(resolved[0].ends_with("ok1.png"));
+   assert!(resolved[1].ends_with("ok2.png"));
+   let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn content_takes_words_of_every_language() {
+   for text in ["🎄", " • ", "Привет", "a🎄", "ab🎄", "é🎄", "日本", "url(ж"] {
+      let rules = parse_dark(&format!("#x::before {{ content: \"{text}\"; }}"));
+      assert!(rules.problems.is_empty(), "{text}: {:?}", rules.problems);
+      assert_eq!(rules.rules[0].style.content.as_deref(), Some(text));
+      let rules = parse_dark(&format!(
+         "#x::after {{ content: url(\"backgrounds/a.png\"); -phencord-pick: \"{text}\"; }}"
+      ));
+      assert_eq!(rules.problems.len(), 1, "{text}: {:?}", rules.problems);
+   }
+}
+
+fn minimal_valid_png() -> Vec<u8> {
+   fn crc32(data: &[u8]) -> u32 {
+      let mut crc = 0xFFFF_FFFFu32;
+      for &b in data {
+         crc ^= u32::from(b);
+         for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+         }
+      }
+      !crc
+   }
+   fn chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+      let mut out = Vec::with_capacity(12 + payload.len());
+      out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+      out.extend_from_slice(kind);
+      out.extend_from_slice(payload);
+      let mut crc_in = Vec::with_capacity(4 + payload.len());
+      crc_in.extend_from_slice(kind);
+      crc_in.extend_from_slice(payload);
+      out.extend_from_slice(&crc32(&crc_in).to_be_bytes());
+      out
+   }
+   let mut buf = b"\x89PNG\r\n\x1a\n".to_vec();
+   let mut ihdr = Vec::new();
+   ihdr.extend_from_slice(&4u32.to_be_bytes());
+   ihdr.extend_from_slice(&4u32.to_be_bytes());
+   ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+   buf.extend_from_slice(&chunk(b"IHDR", &ihdr));
+   buf.extend_from_slice(&chunk(b"IDAT", &[]));
+   buf.extend_from_slice(&chunk(b"IEND", &[]));
+   buf
+}

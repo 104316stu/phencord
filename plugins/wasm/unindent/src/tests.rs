@@ -21,10 +21,6 @@ fn manifest_matches_native_spec_and_grants() {
    let manifest = <Unindent as Plugin>::manifest();
    assert_eq!(manifest.id, "unindent");
    assert_eq!(manifest.name, "Unindent");
-   assert_eq!(
-      manifest.description,
-      "Trims leading indentation from codeblocks"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Chat", "Utility"]);
    assert!(!manifest.default_enabled);

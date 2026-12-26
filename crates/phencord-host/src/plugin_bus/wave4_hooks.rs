@@ -132,13 +132,6 @@ pub(super) unsafe fn sync_wave4_hooks(
       super::hidden_channels_hooks::sync_hidden_channel_hooks(
          base_live, sigs, attach_all, outcome, summary,
       );
-      super::mention_avatars_hook::sync_mention_avatars_hooks(
-         base_live,
-         super::mention_avatars_hook::MentionAvatarsTargets::from_sigs(sigs),
-         attach_all,
-         outcome,
-         summary,
-      );
    }
 }
 

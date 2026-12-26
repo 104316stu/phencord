@@ -289,7 +289,8 @@ pub(super) fn create_new_identity_in_keychain_locked(
    let passout_arg = format!("file:{}", p12_pw_path.display());
    run_cmd_checked(
       Command::new("/usr/bin/openssl")
-         .args(["pkcs12", "-export", "-in"])
+         // The name of the key in Keychain Access, where a person can delete it.
+         .args(["pkcs12", "-export", "-name", CERT_COMMON_NAME, "-in"])
          .arg(&cert_path)
          .arg("-inkey")
          .arg(&key_path)

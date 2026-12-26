@@ -13,6 +13,9 @@
 //! - Telemetry upload futures (`NoTrack`)
 
 mod audio_voice;
+#[cfg(test)] mod audio_voice_tests;
+mod avatar_render;
+#[cfg(test)] mod avatar_render_tests;
 mod channel_list;
 mod channel_list_refresh;
 #[cfg(test)] mod channel_list_tests;
@@ -27,6 +30,12 @@ mod dm_call_avatar;
 mod dm_pins;
 #[cfg(test)] mod dm_pins_tests;
 mod embed_script;
+mod expression_view;
+mod expression_view_decode;
+#[cfg(test)] mod expression_view_tests;
+mod media_address;
+#[cfg(test)] mod media_address_tests;
+mod media_pip;
 mod message_gates;
 mod message_page;
 mod old_edits;
@@ -36,8 +45,12 @@ mod presence;
 mod profile_card;
 mod server_hints;
 #[cfg(test)] mod server_hints_tests;
+mod relative_time;
+#[cfg(test)] mod relative_time_tests;
+mod sticker_pick;
 mod taskbar_badge;
 mod telemetry;
+#[cfg(test)] mod test_image;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod tests_message_gates;
 #[cfg(test)] mod tests_message_gates_extra;
@@ -63,8 +76,6 @@ mod wave4_chat_ops;
 #[cfg(test)] mod wave4_chat_ops_tests;
 mod wave4_emoji;
 #[cfg(test)] mod wave4_emoji_tests;
-mod wave4_mention_subfuncs;
-#[cfg(test)] mod wave4_mention_subfuncs_tests;
 mod wave4_muted_badge;
 #[cfg(test)] mod wave4_muted_badge_tests;
 mod wave4_profile_mentions;
@@ -295,74 +306,7 @@ pub struct PluginHookSigs {
 /// adjacent non-NUL Rust `&str` literals in `.rodata`/`.rdata` never break path
 /// boundary detection.
 pub(crate) fn find_location_slots_by_suffix(img: &BinaryImage<'_>, suffix: &[u8]) -> HashSet<u64> {
-   const MAX_SOURCE_PATH_LEN: u64 = 512;
-
-   let suffix_len = suffix.len() as u64;
-   if suffix_len == 0 {
-      return HashSet::new();
-   }
-
-   let end_vas: HashSet<u64> = img
-      .find_bytes_in_rodata(suffix)
-      .into_iter()
-      .filter_map(|hit_va| hit_va.checked_add(suffix_len))
-      .collect();
-   if end_vas.is_empty() {
-      return HashSet::new();
-   }
-
-   let mut out = HashSet::new();
-   for sec in &img.data {
-      let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let bytes = sec.bytes;
-      if bytes.len() < align_pad + 16 {
-         continue;
-      }
-      let mut off = align_pad;
-      while off + 16 <= bytes.len() {
-         let len_val = u64::from_le_bytes(bytes[off + 8..off + 16].try_into().unwrap());
-         if (suffix_len..=MAX_SOURCE_PATH_LEN).contains(&len_val) {
-            let raw_ptr = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-            if let Some(decoded) = img.decode_pointer(raw_ptr) {
-               if decoded
-                  .checked_add(len_val)
-                  .is_some_and(|end_va| end_vas.contains(&end_va))
-               {
-                  let slot = sec.va + off as u64;
-                  if img.is_location_at(slot) {
-                     out.insert(slot);
-                  }
-               }
-            }
-         }
-         off += 8;
-      }
-   }
-
-   // ELF64 RELA relative relocations store pointers as addends while raw data
-   // bytes are zero.
-   for rel in &img.relocs {
-      if !rel.va.is_multiple_of(8) {
-         continue;
-      }
-      let Some(len_va) = rel.va.checked_add(8) else {
-         continue;
-      };
-      let Some(len_bytes) = img.read_va(len_va, 8) else {
-         continue;
-      };
-      let len_val = u64::from_le_bytes(len_bytes.try_into().unwrap());
-      if (suffix_len..=MAX_SOURCE_PATH_LEN).contains(&len_val)
-         && rel
-            .target_va
-            .checked_add(len_val)
-            .is_some_and(|end_va| end_vas.contains(&end_va))
-         && img.is_location_at(rel.va)
-      {
-         out.insert(rel.va);
-      }
-   }
-   out
+   crate::index::location_slots_by_suffix(img, suffix)
 }
 
 /// Locates all native plugin hooks using the shared single-pass code-reference

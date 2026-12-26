@@ -1,12 +1,15 @@
 //! `Builder` select dropdowns, native `Mana::Select`, text inputs, and
 //! multi-line textareas.
 
+use std::sync::PoisonError;
+
 use super::{
    actions::{
       Action,
       rc_for_action,
    },
    builder::Builder,
+   builder_page::faded,
    callbacks::SELECT_FN_VTBL,
    raw_div::{
       RawDiv,
@@ -15,12 +18,14 @@ use super::{
       SharedString,
       intern,
    },
+   state::{
+      OPEN_SELECT,
+      OpenSelect,
+   },
    style::{
       CURSOR_IBEAM,
       CURSOR_POINTER,
-      FOCUS_RING_BLUE,
       OVERFLOW_HIDDEN,
-      SELECT_HIGHLIGHT_BG,
       gpui_frac,
       gpui_px,
    },
@@ -123,6 +128,37 @@ impl Builder {
       Some(out)
    }
 
+   /// A select, Discord's own where it is found and ours where it is not.
+   /// `choices` are value, label, and what ours does on a click.
+   pub(super) fn select_of(
+      &self,
+      id: &str,
+      title: &str,
+      (open_id, open): (u8, OpenSelect),
+      value: &str,
+      choices: impl IntoIterator<Item = (String, String, Action)>,
+      action: Action,
+   ) -> RawDiv {
+      let choices: Vec<_> = choices.into_iter().collect();
+      let options: Vec<_> = choices
+         .iter()
+         .map(|(value, label, _)| (value.clone(), label.clone()))
+         .collect();
+      if let Some(select) = self.native_select(id, title, value, &options, action) {
+         return select;
+      }
+      let label = options
+         .iter()
+         .find(|option| option.0 == value)
+         .map_or(value, |option| option.1.as_str());
+      let is_open = *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner) == open;
+      let choices = choices
+         .into_iter()
+         .map(|(of, label, action)| (label, of == value, action))
+         .collect();
+      self.select_dropdown(id, open_id, is_open, label, choices)
+   }
+
    /// Fallback Select dropdown used only if native `Mana::Select` symbols were
    /// unavailable.
    pub(super) fn select_dropdown(
@@ -146,7 +182,7 @@ impl Builder {
          s.border_widths(bw, bw, bw, bw);
          s.bg(self.pal.input_bg);
          s.border_color(if open {
-            FOCUS_RING_BLUE
+            self.pal.accent
          } else {
             self.pal.input_border
          });
@@ -241,7 +277,7 @@ impl Builder {
          s.border_widths(bw, bw, bw, bw);
          s.bg(self.pal.input_bg);
          s.border_color(if focused {
-            FOCUS_RING_BLUE
+            self.pal.accent
          } else {
             self.pal.input_border
          });
@@ -254,7 +290,7 @@ impl Builder {
             let mut hl = self.style_div(self.raw_div(), |s| {
                s.padding(2.0, 4.0, 2.0, 4.0);
                s.corner_radii(4.0, 4.0, 4.0, 4.0);
-               s.bg(SELECT_HIGHLIGHT_BG);
+               s.bg(faded(self.pal.accent, 0.28));
             });
             hl = self.push_div(hl, self.text_line(value, 14.0, None, self.pal.text_strong));
             hl
@@ -355,7 +391,7 @@ impl Builder {
          s.border_widths(bw, bw, bw, bw);
          s.bg(self.pal.input_bg);
          s.border_color(if focused {
-            FOCUS_RING_BLUE
+            self.pal.accent
          } else {
             self.pal.input_border
          });

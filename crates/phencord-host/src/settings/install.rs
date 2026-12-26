@@ -26,6 +26,7 @@ use super::{
    MarkModalLayerFn,
    Mode,
    ORIG_HEADING,
+   ORIG_HOST_STATE_DROP,
    ORIG_OVERLAY,
    ORIG_PAGE_CHANGED,
    ORIG_PAGE_NAME,
@@ -57,6 +58,7 @@ use super::{
    detours::{
       entry_clicked,
       heading_detour,
+      host_state_drop_detour,
       overlay_detour,
       page_changed_detour,
       page_clicked,
@@ -224,6 +226,29 @@ pub unsafe fn install(
       .leak()
    };
    log::info!("settings: hooked host::section @ {section_rva:#x} (page_offset={page_offset:#x})");
+
+   // 3b. Hook `drop_in_place::<HostState>` so closing User Settings by any path
+   // (`X`, Escape, scrim, or programmatic) clears `OPEN`, blurs input, and
+   // dismisses modals even when `overlay_render` never returns an empty vec or
+   // another overlay stays open underneath.
+   if let Some(drop_rva) = s.host_state_drop_rva {
+      let drop_addr = base_live.wrapping_add(drop_rva as usize);
+      // SAFETY: `drop_addr` is a validated `drop_in_place::<HostState>` entry;
+      // trampoline published atomically before patching.
+      match unsafe {
+         InlineHook::attach_into(
+            drop_addr,
+            host_state_drop_detour as *const () as usize,
+            &ORIG_HOST_STATE_DROP,
+         )
+      } {
+         Ok(h) => {
+            let _ = h.leak();
+            log::info!("settings: hooked HostState::drop @ {drop_rva:#x}");
+         },
+         Err(e) => log::warn!("settings: HostState::drop hook skipped: {e}"),
+      }
+   }
 
    // 4. Install native sidebar category + 5 Vencord-style rows.
    // SAFETY: `base_live` and `s` were verified against the live Discord Phoenix

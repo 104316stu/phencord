@@ -52,6 +52,7 @@ use super::{
       format_rejected_wasm_body,
       is_favorite_plugin,
       is_shadowed_in_snapshot,
+      tag_options,
       wasm_plugin_matches_filter,
       wasm_plugin_matches_search,
    },
@@ -341,6 +342,28 @@ fn wasm_filter_search_and_canonical_shadow_dedup() {
    cfg.favorite_plugins.push("silent-typing".to_owned());
    assert!(is_favorite_plugin(&cfg, "silentTyping"));
    assert!(is_favorite_plugin(&cfg, "silent-typing"));
+}
+
+#[test]
+fn tag_menu_offers_only_tags_that_some_plugin_has() {
+   let values = |wasm: &[DiscoveredPlugin], active: &str| -> Vec<String> {
+      tag_options(&[&crate::plugins::FAKENITRO_SPEC], wasm, active)
+         .into_iter()
+         .map(|(value, _)| value)
+         .collect()
+   };
+   let native = ["all", "Appearance", "Chat", "Customisation", "Emotes"];
+   let mut got = values(&[], "all");
+   got[1..].sort_unstable();
+   assert_eq!(got, native);
+
+   // One plugin of a person is enough.
+   let mut own = sample_plugin("own", PluginHealth::Disabled, Vec::new());
+   own.manifest.tags = vec!["Console".to_owned()];
+   assert!(values(&[own], "all").contains(&"Console".to_owned()));
+
+   // Its file was removed while the tag is chosen.
+   assert!(values(&[], "Console").contains(&"Console".to_owned()));
 }
 
 #[test]

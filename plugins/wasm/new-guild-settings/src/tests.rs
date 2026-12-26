@@ -211,10 +211,7 @@ fn manifest_v2_and_payload_builder_honor_all_7_settings() {
    assert_eq!(payload["suppress_roles"], json!(false));
    assert_eq!(payload["notify_highlights"], json!(1));
    assert_eq!(payload["mute_scheduled_events"], json!(true));
-   assert_eq!(
-      payload["flags"],
-      json!(USER_GUILD_SETTINGS_SHOW_ALL_CHANNELS_FLAG)
-   );
+   assert_eq!(payload["flags"], json!(8192));
 
    let patch = build_guild_notification_patch(&cfg);
    assert_eq!(patch.muted, Some(true));

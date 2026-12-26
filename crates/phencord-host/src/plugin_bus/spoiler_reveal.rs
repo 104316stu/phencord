@@ -127,6 +127,12 @@ impl SpoilerRevealRegistry {
       )
    }
 
+   pub fn channel_of_message(&self, msg_id: u64) -> Option<u64> {
+      (msg_id != 0)
+         .then(|| self.msg_to_channel.get(&msg_id).copied())
+         .flatten()
+   }
+
    pub fn is_revealed(&self, msg_id: u64) -> bool {
       if msg_id == 0 {
          return false;
@@ -227,6 +233,18 @@ pub fn reveal_channel(channel_id: u64) -> bool {
    let added = reg.reveal_channel(channel_id);
    HAS_ACTIVE_REVEALS.store(reg.has_active_reveals(), Ordering::Release);
    added
+}
+
+/// Looks up the tracked channel ID for `msg_id`, if known.
+#[allow(dead_code)]
+pub fn channel_of_message(msg_id: u64) -> Option<u64> {
+   if msg_id == 0 || !is_policy_enabled(POLICY_REVEAL_ALL_SPOILERS) {
+      return None;
+   }
+   REGISTRY
+      .read()
+      .unwrap_or_else(PoisonError::into_inner)
+      .channel_of_message(msg_id)
 }
 
 /// Clears every revealed message, revealed channel, and `msg_id -> channel_id`

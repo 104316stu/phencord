@@ -24,6 +24,7 @@ sha2.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+phencord-plugin-translate = { path = "../../plugins/wasm/translate" }
 phencord-wasm-build = { path = "../phencord-wasm-build" }
 
 [target.'cfg(unix)'.dependencies]

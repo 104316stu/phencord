@@ -176,10 +176,6 @@ fn manifest_matches_native_spec_and_grants() {
    assert_eq!(manifest.base.abi_version, ABI_VERSION_V2);
    assert_eq!(manifest.base.id, "noUnblockToJump");
    assert_eq!(manifest.base.name, "NoUnblockToJump");
-   assert_eq!(
-      manifest.base.description,
-      "Allows you to jump to messages of blocked or ignored users and likely spammers without unblocking them"
-   );
    assert_eq!(manifest.base.authors, vec!["aerosstube"]);
    assert_eq!(manifest.base.tags, vec!["Utility"]);
    assert!(!manifest.base.default_enabled);

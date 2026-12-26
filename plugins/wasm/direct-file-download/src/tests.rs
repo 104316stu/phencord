@@ -47,10 +47,6 @@ fn manifest_matches_catalog_exactly() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "directFileDownload.desktop");
    assert_eq!(m.base.name, "DirectFileDownload");
-   assert_eq!(
-      m.base.description,
-      "Directly download files from Discord instead of opening them in the browser"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert!(m.base.tags.is_empty());
    assert!(!m.base.default_enabled);

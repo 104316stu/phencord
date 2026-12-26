@@ -99,21 +99,15 @@ fn locate_confirm_fallback(img: &BinaryImage<'_>, translate_va: Option<u64>) -> 
       return None;
    }
    let mut desc_slots = HashSet::new();
-   for sec in &img.data {
-      let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let bytes = &sec.bytes;
-      let mut off = align_pad;
-      while off + 32 <= bytes.len() {
-         let p0 = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap_or([0; 8]));
-         let l0 = u64::from_le_bytes(bytes[off + 8..off + 16].try_into().unwrap_or([0; 8]));
-         if l0 == 6 && cancel_key_vas.contains(&p0) {
-            let p1 = u64::from_le_bytes(bytes[off + 16..off + 24].try_into().unwrap_or([0; 8]));
-            let l1 = u64::from_le_bytes(bytes[off + 24..off + 32].try_into().unwrap_or([0; 8]));
-            if l1 == 6 && cancel_val_vas.contains(&p1) {
-               desc_slots.insert(sec.va + off as u64);
-            }
+   for slot in crate::index::data_pointers(img, &cancel_key_vas) {
+      if let Some(chunk) = img.data[slot.sec_idx].slice_at(slot.va, 32) {
+         let p0 = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
+         let l0 = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
+         let p1 = u64::from_le_bytes(chunk[16..24].try_into().unwrap());
+         let l1 = u64::from_le_bytes(chunk[24..32].try_into().unwrap());
+         if p0 == slot.target_va && l0 == 6 && l1 == 6 && cancel_val_vas.contains(&p1) {
+            desc_slots.insert(slot.va);
          }
-         off += 8;
       }
    }
    if desc_slots.is_empty() {

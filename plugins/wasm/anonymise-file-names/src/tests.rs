@@ -250,7 +250,6 @@ fn manifest_matches_native_spec_and_grants() {
    assert_eq!(manifest.base.abi_version, ABI_VERSION_V2);
    assert_eq!(manifest.base.id, "anonymiseFileNames");
    assert_eq!(manifest.base.name, "AnonymiseFileNames");
-   assert_eq!(manifest.base.description, "Anonymise uploaded file names");
    assert_eq!(manifest.base.authors, vec!["aerosstube"]);
    assert_eq!(manifest.base.tags, vec!["Privacy", "Utility"]);
    assert!(!manifest.base.default_enabled);

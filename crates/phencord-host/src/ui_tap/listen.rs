@@ -31,7 +31,17 @@ use crate::plugins::api::{
    UiMouseAction,
 };
 
+mod settings_click;
+mod snow;
 mod vec;
+pub(super) use settings_click::keep as keep_settings_click;
+#[cfg(test)]
+pub(crate) use settings_click::tests::presses_of_the_gear;
+pub(crate) use settings_click::{
+   after as after_plugin_click,
+   ask as ask_for_settings,
+};
+pub(crate) use snow::attach_snow_listeners;
 pub(super) use vec::strip_icon_interactivity;
 #[cfg(test)]
 use vec::{

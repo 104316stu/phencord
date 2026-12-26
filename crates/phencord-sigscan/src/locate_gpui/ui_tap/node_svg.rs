@@ -71,24 +71,11 @@ fn find_vtable_slot20_from_slot30(img: &BinaryImage<'_>, paint_targets: &HashSet
       }
    };
 
-   for sec in &img.data {
-      let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
-      let bytes = sec.bytes;
-      let mut off = align_pad;
-      while off + 8 <= bytes.len() {
-         let raw = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-         if let Some(decoded) = img.decode_pointer(raw) {
-            if paint_targets.contains(&decoded) {
-               check_vt(sec.va + off as u64);
-            }
-         }
-         off += 8;
-      }
+   for slot in crate::index::data_pointers(img, paint_targets) {
+      check_vt(slot.va);
    }
-   for rel in &img.relocs {
-      if paint_targets.contains(&rel.target_va) && rel.va.is_multiple_of(8) {
-         check_vt(rel.va);
-      }
+   for rel_va in crate::index::relocated_pointers(img, paint_targets) {
+      check_vt(rel_va);
    }
    out
 }

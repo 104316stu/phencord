@@ -13,61 +13,52 @@ use std::{
 
 use phencord_sdk::{
    Settings,
+   UiBoxSpec,
    UiColor,
    UiElement,
+   UiIconSpec,
    UiLeafElement,
    UiTextSpec,
 };
-
-pub(crate) fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
-   if text.len() <= max_bytes {
-      return text;
-   }
-   let mut end = max_bytes;
-   while end > 0 && !text.is_char_boundary(end) {
-      end -= 1;
-   }
-   &text[..end]
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Settings)]
 pub struct TypingIndicatorSettings {
    #[setting(
       key = "includeCurrentChannel",
       label = "Include Current Channel",
-      description = "Whether to show the typing indicator for the currently selected channel",
+      description = "Mark the channel you have open too when somebody types in it",
       default = true
    )]
    pub include_current_channel: bool,
    #[setting(
       key = "includeMutedChannels",
       label = "Include Muted Channels",
-      description = "Whether to show the typing indicator for muted channels.",
+      description = "Mark channels and servers you muted too when somebody types there",
       default = false
    )]
    pub include_muted_channels:  bool,
    #[setting(
       key = "includeIgnoredUsers",
       label = "Include Ignored Users",
-      description = "Whether to show the typing indicator for ignored users.",
+      description = "Include people you ignore among those who are typing",
       default = false
    )]
    pub include_ignored_users:   bool,
    #[setting(
       key = "includeBlockedUsers",
       label = "Include Blocked Users",
-      description = "Whether to show the typing indicator for blocked users.",
+      description = "Include people you blocked among those who are typing",
       default = false
    )]
    pub include_blocked_users:   bool,
    #[setting(
         key = "indicatorMode",
         label = "Indicator Mode",
-        description = "How should the indicator be displayed?",
+        description = "What stands next to a channel while somebody types there. Servers and direct messages always show dots.",
         default = "3",
         options = [
-            ("Avatars and animated dots", "3"),
-            ("Animated dots", "1"),
+            ("Avatars and dots", "3"),
+            ("Dots", "1"),
             ("Avatars", "2"),
         ]
     )]
@@ -99,63 +90,56 @@ impl TypingIndicatorMode {
    }
 }
 
+/// Somebody who types.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TypingUserInfo {
-   pub user_id:      String,
-   pub display_name: String,
-   pub avatar_url:   Option<String>,
-   pub role_color:   Option<String>,
-   pub is_blocked:   bool,
-   pub is_ignored:   bool,
+pub struct Typer {
+   pub user:     u64,
+   pub avatar:   Option<String>,
+   pub since_ms: u64,
 }
 
-pub fn filter_channel_typers(
-   channel_id: &str,
-   current_channel_id: Option<&str>,
-   is_channel_muted: bool,
-   typers: &[TypingUserInfo],
-   settings: &TypingIndicatorSettings,
-) -> Vec<TypingUserInfo> {
-   if is_channel_muted && !settings.include_muted_channels {
-      return Vec::new();
+const MAX_AVATARS: usize = 3;
+
+fn dots(text: &str, size: f32) -> UiLeafElement {
+   UiLeafElement::Text(UiTextSpec {
+      text:         text.to_owned(),
+      color:        Some(UiColor::SemanticToken("strong".to_owned())),
+      font_size_px: Some(size),
+      bold:         true,
+      tooltip:      None,
+   })
+}
+
+/// What stands in the row of a channel or a direct message.
+pub fn row_element(mode: TypingIndicatorMode, typers: &[&Typer]) -> UiElement {
+   let mut children = Vec::new();
+   if mode.show_avatars() {
+      children.extend(typers.iter().take(MAX_AVATARS).map(|typer| {
+         UiLeafElement::Icon(UiIconSpec {
+            icon_name: match &typer.avatar {
+               Some(hash) => format!("avatar:{}/{hash}", typer.user),
+               None => format!("avatar:{}", typer.user),
+            },
+            size_px:   Some(16.0),
+            color:     None,
+            tooltip:   None,
+         })
+      }));
    }
-   if current_channel_id.is_some_and(|cur| cur == channel_id) && !settings.include_current_channel {
-      return Vec::new();
+   if mode.show_dots() {
+      children.push(dots("•••", 12.0));
    }
-   let allow_blocked = settings.include_blocked_users;
-   let allow_ignored = settings.include_ignored_users;
-   typers
-      .iter()
-      .filter(|u| (allow_blocked || !u.is_blocked) && (allow_ignored || !u.is_ignored))
-      .cloned()
-      .collect()
+   UiElement::Row(UiBoxSpec {
+      gap_px: Some(4.0),
+      padding_px: None,
+      children,
+   })
 }
 
-pub fn typing_indicator_element(mode: TypingIndicatorMode, typer_count: usize) -> UiElement {
-   let text = if mode.show_dots() {
-      "•••".to_owned()
-   } else {
-      format!("•{typer_count}")
-   };
-   UiElement::Leaf(UiLeafElement::Text(UiTextSpec {
-      text,
-      color: Some(UiColor::SemanticToken("strong".to_owned())),
-      font_size_px: Some(12.0),
-      bold: true,
-      tooltip: None,
-   }))
-}
-
-pub fn build_css(mode: TypingIndicatorMode) -> String {
-   let dots_rule = if mode.show_dots() { "flex" } else { "none" };
-   let avatars_rule = if mode.show_avatars() { "flex" } else { "none" };
-   format!(
-      "/* Phencord: TypingIndicator */\n\
-         .vc-typing-indicator {{ display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; }}\n\
-         .vc-typing-indicator-dots {{ display: {dots_rule}; align-items: center; }}\n\
-         .vc-typing-indicator-avatars {{ display: {avatars_rule}; align-items: center; }}\n\
-         .vc-typing-indicator-avatar {{ width: 16px; height: 16px; border-radius: 50%; margin-left: -4px; }}\n"
-   )
+/// What stands beside the picture of a server or a person, where only a narrow
+/// strip is free.
+pub fn rail_element() -> UiElement {
+   UiElement::Leaf(dots("⋮", 16.0))
 }
 
 #[derive(Debug)]

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+{{head}}
+<meta name="theme-color" content="#12505c">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/media/phencord.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/media/phencord-128.png">
+<link rel="stylesheet" href="/style.css">
+<noscript><style>.filter, .compare input, .pull i { display: none; }</style></noscript>
+<script>
+{ const day = new Date(), wish = new URLSearchParams(location.search).get('newyear');
+  if (wish ? wish === '1' : (day.getMonth() === 11 && day.getDate() > 14) || (day.getMonth() === 0 && day.getDate() < 26)) {
+    document.documentElement.dataset.newYear = '';
+    document.write('<link rel="stylesheet" href="/new-year.css"><script src="/new-year.js" defer><\/script>'); } }
+</script>
+<script src="/site.js" defer></script>
+</head>
+<body>
+<svg class="materials" aria-hidden="true"><defs>{{materials}}</defs></svg>
+<a class="skip" href="#main">Skip to main content</a>
+<header class="top">
+<a class="brand" href="/"><img src="/media/phencord-logo.svg" width="179" height="52" alt="Phencord"></a>
+<nav aria-label="Main">
+<a href="/plugins/">Plugins</a>
+<a href="/themes/">Themes</a>
+<a href="/wallpapers/">Wallpapers</a>
+<a href="/install/">Install</a>
+<a href="/manual/">Manual</a>
+<a href="{{github}}">GitHub</a>
+</nav>
+</header>
+<main id="main">
+{{body}}
+</main>
+<footer class="foot">
+<p>Made by <a href="https://github.com/aerosstube">aerosstube</a>. Phencord is an independent project and is not affiliated with Discord Inc., Vencord or BetterDiscord. The plugin names and ideas come from <a href="https://github.com/Vendicated/Vencord">Vencord</a> and its contributors. Built-in color themes use palettes from <a href="https://catppuccin.com/">Catppuccin</a>, <a href="https://github.com/tokyo-night/tokyo-night-vscode-theme">Tokyo Night</a>, <a href="https://github.com/morhetz/gruvbox">Gruvbox</a> and <a href="https://github.com/refact0r/midnight-discord">Midnight</a> (MIT).</p>
+<nav aria-label="More">
+<a href="/phoenix/">What is Discord Phoenix?</a>
+<a href="/vencord/">Vencord and BetterDiscord</a>
+<a href="/manual/">Manual</a>
+<a href="{{github}}">Source code</a>
+<a href="{{github}}/issues/new/choose">Report a problem</a>
+<a href="{{github}}/releases">Releases</a>
+<a href="{{github}}/blob/main/LICENSE">MIT license</a>
+</nav>
+</footer>
+</body>
+</html>

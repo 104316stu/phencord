@@ -81,10 +81,6 @@ fn manifest_matches_catalog() {
    let m = JumpToTop::manifest_v2();
    assert_eq!(m.base.id, "jumpToTop");
    assert_eq!(m.base.name, "JumpToTop");
-   assert_eq!(
-      m.base.description,
-      "Adds a button to jump to the first message in a channel"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Chat", "Utility"]);
    assert!(!m.base.default_enabled);

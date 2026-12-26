@@ -206,6 +206,38 @@ fn stage_and_cleanup_handle_contained_dir_and_reject_symlink() {
 }
 
 #[test]
+fn a_start_removes_old_copies_of_the_loader_and_nothing_else() {
+   let root = temp_root("old-loaders");
+   let old = [
+      ".phencord.dll.phencord-bak.17392.0",
+      "phencord.dll.phencord-old.4120.3",
+      "phencord.dll.old",
+   ];
+   let kept = [
+      "phencord.dll",
+      ".phencord.dll.phencord-new.17392.1",
+      ".other.dll.phencord-bak.17392.0",
+      "DiscordDevelopment.exe",
+   ];
+   for name in old.iter().chain(&kept) {
+      fs::write(root.join(name), b"x").unwrap();
+   }
+   let folder = root.join(".phencord.dll.phencord-bak.folder");
+   fs::create_dir(&folder).unwrap();
+
+   super::super::sweep_old_loaders(&root, "phencord.dll");
+
+   for name in old {
+      assert!(!root.join(name).exists(), "{name} is still there");
+   }
+   for name in kept {
+      assert!(root.join(name).exists(), "{name} is gone");
+   }
+   assert!(folder.is_dir());
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn fallback_swap_replaces_binary_syncs_wasm_rolls_back_and_rejects_symlinks() {
    let root = temp_root("swap");
    let paths = PhencordPaths::from_root(root.join("home"));

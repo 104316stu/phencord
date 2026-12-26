@@ -9,6 +9,7 @@ use std::{
 use phencord_common::{
    PhencordPaths,
    config::{
+      BackdropChange,
       BackdropFit,
       FakeNitroConfig,
    },
@@ -204,6 +205,7 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
             5 => OpenSelect::WallpaperOpacity,
             6 => OpenSelect::WallpaperFit,
             7 => OpenSelect::UpdateChannel,
+            8 => OpenSelect::CheckEvery,
             _ => OpenSelect::None,
          };
          let mut cur = OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -302,6 +304,23 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
          native_input::clear_field_if_focused(InputField::FakeNitroHyperlinkText, &def_link);
          *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner) = OpenSelect::None;
       },
+      Action::WearTheme(file) => {
+         let is_on = cached_config(&paths).active_theme.as_deref() == Some(file.as_str());
+         let p = paths.clone();
+         std::thread::spawn(move || wear(&p, prepare_wear_theme(&p, &file, is_on)));
+      },
+      Action::WearPicture(file) => {
+         let p = paths.clone();
+         std::thread::spawn(move || wear(&p, prepare_wear_picture(&p, &file)));
+      },
+      Action::AddPicture => {
+         let p = paths.clone();
+         std::thread::spawn(move || {
+            if let Some(from) = native_open_image_dialog() {
+               wear(&p, prepare_add_picture(&p, &from));
+            }
+         });
+      },
       Action::ChooseWallpaperImage => {
          let p = paths.clone();
          std::thread::spawn(move || {
@@ -324,30 +343,25 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
             } else {
                src.to_string_lossy().into_owned()
             };
-            mutate_config_and_reload(|cfg| {
-               cfg.backdrop.image = Some(stored);
-               cfg.backdrop.enabled = true;
-            });
+            crate::holiday::withdraw();
+            mutate_config_and_reload(|cfg| apply_chosen_wallpaper(cfg, stored));
             set_notice(format!("Background wallpaper set to {fname}."));
             native_input::schedule_ui_refresh();
          });
       },
-      Action::ClearWallpaperImage => {
-         mutate_config_and_reload(|cfg| {
-            cfg.backdrop.image = None;
-            cfg.backdrop.enabled = false;
-         });
-      },
       Action::SetWallpaperBlur(px) => {
-         mutate_config_and_reload(|cfg| cfg.backdrop.blur = f32::from(px));
+         let blur = BackdropChange::Blur(f32::from(px));
+         mutate_config_and_reload(|cfg| cfg.change_backdrop(blur));
          *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner) = OpenSelect::None;
       },
       Action::SetWallpaperDim(pct) => {
-         mutate_config_and_reload(|cfg| cfg.backdrop.dim = f32::from(pct) / 100.0);
+         let dim = BackdropChange::Dim(f32::from(pct) / 100.0);
+         mutate_config_and_reload(|cfg| cfg.change_backdrop(dim));
          *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner) = OpenSelect::None;
       },
       Action::SetWallpaperOpacity(pct) => {
-         mutate_config_and_reload(|cfg| cfg.backdrop.surface_opacity = f32::from(pct) / 100.0);
+         let opacity = BackdropChange::SurfaceOpacity(f32::from(pct) / 100.0);
+         mutate_config_and_reload(|cfg| cfg.change_backdrop(opacity));
          *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner) = OpenSelect::None;
       },
       Action::SetWallpaperFit(idx) => {
@@ -356,7 +370,7 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
             2 => BackdropFit::Stretch,
             _ => BackdropFit::Cover,
          };
-         mutate_config_and_reload(|cfg| cfg.backdrop.fit = fit);
+         mutate_config_and_reload(|cfg| cfg.change_backdrop(BackdropChange::Fit(fit)));
          *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner) = OpenSelect::None;
       },
       Action::SetUpdateChannel(idx) => {
@@ -364,12 +378,18 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
             1 => UpdateChannel::Nightly,
             _ => UpdateChannel::Beta,
          };
+         crate::self_update::note_ui_channel_switch(ch);
          mutate_config_and_reload(|cfg| {
             cfg.updates.channel = ch.as_str().to_owned();
             cfg.updates.dismissed_version = None;
          });
          *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner) = OpenSelect::None;
          dispatch_async::spawn_update_check(&paths);
+      },
+      Action::SetCheckEvery(hours) => {
+         let hours = phencord_common::config::UpdateConfig::clamp_check_every_hours(hours);
+         mutate_config_and_reload(|cfg| cfg.updates.check_every_hours = hours);
+         *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner) = OpenSelect::None;
       },
       Action::EditQuickCss => {
          let quickcss = paths.root.join("quickcss.css");
@@ -475,4 +495,72 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
    }
    crate::settings::notify_app(app);
    crate::settings::refresh_window(window);
+}
+
+pub(super) fn prepare_wear_theme(
+   paths: &PhencordPaths,
+   file: &str,
+   is_on: bool,
+) -> Option<anyhow::Result<String>> {
+   (!is_on).then(|| crate::gallery::unpack(paths, file).map(|()| file.to_owned()))
+}
+
+pub(super) fn prepare_wear_picture(
+   paths: &PhencordPaths,
+   file: &str,
+) -> Option<anyhow::Result<String>> {
+   Some(crate::gallery::wear_picture(paths, file))
+}
+
+pub(super) fn prepare_add_picture(
+   paths: &PhencordPaths,
+   from: &std::path::Path,
+) -> Option<anyhow::Result<String>> {
+   Some(crate::gallery::add_picture(paths, from))
+}
+
+/// Applies the result of `WearTheme`, `WearPicture`, or `AddPicture` onto
+/// `cfg`, preserving per-theme `theme_backdrops` tweaks while clearing a
+/// global wallpaper when putting on a theme that brings its own.
+pub(super) fn apply_wear_to_config(
+   paths: &PhencordPaths,
+   cfg: &mut phencord_common::PhencordConfig,
+   theme: Option<String>,
+) {
+   let has_wallpaper = theme
+      .as_deref()
+      .is_some_and(|file| crate::gallery::has_wallpaper(paths, file));
+   cfg.keep_look();
+   cfg.active_theme = theme;
+   if has_wallpaper {
+      // A picture chosen for all themes would lie over the theme's own one, and
+      // what was set for that picture is not meant for this one.
+      cfg.backdrop = Default::default();
+   }
+}
+
+/// Applies the result of `ChooseWallpaperImage` onto `cfg` and ends any open
+/// holiday question so the next start keeps the user's chosen picture.
+pub(super) fn apply_chosen_wallpaper(cfg: &mut phencord_common::PhencordConfig, stored: String) {
+   cfg.keep_holiday_on();
+   cfg.backdrop.image = Some(stored);
+   cfg.backdrop.enabled = true;
+   // Whoever chooses a picture wants to see it with the theme that is on.
+   cfg.change_backdrop(BackdropChange::Shown(true));
+}
+
+/// Puts a theme of the gallery on, `None` takes the one that is on off.
+fn wear(paths: &PhencordPaths, theme: Option<anyhow::Result<String>>) {
+   let theme = match theme.transpose() {
+      Ok(theme) => theme,
+      Err(e) => {
+         log::warn!("themes: {e:#}");
+         set_notice(format!("This theme could not be put on: {e}"));
+         native_input::schedule_ui_refresh();
+         return;
+      },
+   };
+   crate::holiday::withdraw();
+   mutate_config_and_reload(|cfg| apply_wear_to_config(paths, cfg, theme));
+   native_input::schedule_ui_refresh();
 }

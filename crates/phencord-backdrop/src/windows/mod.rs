@@ -2,6 +2,9 @@
 //! Discord's DirectComposition `HWND`, synced via `SetWinEventHook`, ~0% idle
 //! CPU).
 
+mod snow;
+mod snow_layers;
+mod snow_math;
 mod sync;
 pub(crate) mod win32;
 mod win32_helpers;
@@ -27,6 +30,10 @@ use std::{
 
 use anyhow::Result;
 use phencord_common::BackdropConfig;
+pub(crate) use snow::{
+   is_discord_in_front,
+   prefers_less_motion,
+};
 use sync::sync_on_worker;
 use win32::{
    BeginPaint,
@@ -76,9 +83,13 @@ use win32::{
    WS_POPUP,
    WndClassExW,
    apply_rounded_corners,
+   set_dwm_border_color,
 };
 
-use crate::picture::DecodedImage;
+use crate::{
+   host_window,
+   picture::DecodedImage,
+};
 
 const TIMER_POLL_ID: usize = 1;
 const TIMER_POLL_MS: u32 = 300;
@@ -95,33 +106,29 @@ static BACKDROP_HWND: AtomicUsize = AtomicUsize::new(0);
 static WORKER_STARTED: OnceLock<()> = OnceLock::new();
 
 struct LocalState {
-   bitmap:           *mut c_void,
-   bmp_w:            u32,
-   bmp_h:            u32,
-   target_w:         u32,
-   target_h:         u32,
-   drawn_gen:        u64,
-   host_hwnd:        *mut c_void,
-   host_transparent: bool,
-   timer_active:     bool,
-   visible:          bool,
-   last_rect:        Option<Rect>,
+   bitmap:       *mut c_void,
+   bmp_w:        u32,
+   bmp_h:        u32,
+   target_w:     u32,
+   target_h:     u32,
+   drawn_gen:    u64,
+   timer_active: bool,
+   visible:      bool,
+   last_rect:    Option<Rect>,
 }
 
 impl LocalState {
    const fn new() -> Self {
       Self {
-         bitmap:           ptr::null_mut(),
-         bmp_w:            0,
-         bmp_h:            0,
-         target_w:         0,
-         target_h:         0,
-         drawn_gen:        0,
-         host_hwnd:        ptr::null_mut(),
-         host_transparent: false,
-         timer_active:     false,
-         visible:          false,
-         last_rect:        None,
+         bitmap:       ptr::null_mut(),
+         bmp_w:        0,
+         bmp_h:        0,
+         target_w:     0,
+         target_h:     0,
+         drawn_gen:    0,
+         timer_active: false,
+         visible:      false,
+         last_rect:    None,
       }
    }
 
@@ -196,6 +203,22 @@ pub fn disable() {
    }
    post_sync();
    crate::set_drawn(false);
+}
+
+pub(crate) fn shown_picture() -> Option<(Arc<DecodedImage>, BackdropConfig)> {
+   let shared = SHARED.get()?.lock().unwrap_or_else(PoisonError::into_inner);
+   let picture = shared.image.clone().filter(|_| shared.enabled)?;
+   Some((picture, shared.config.clone()))
+}
+
+/// Names the account window. When the wallpaper does not lie behind it, the
+/// worker brings it there.
+pub(crate) fn is_behind(hwnd: *mut c_void) -> bool {
+   let is_there = host_window::host().tell(hwnd as usize);
+   if !is_there {
+      post_sync();
+   }
+   is_there
 }
 
 unsafe extern "system" fn win_event_cb(
@@ -295,6 +318,12 @@ unsafe extern "system" fn wnd_proc(
 ) -> isize {
    catch_unwind(AssertUnwindSafe(|| {
       match msg {
+         WM_TIMER if wparam == snow::TIMER_ID => {
+            // SAFETY: Dispatched on the backdrop worker thread for our owned
+            // `hwnd`.
+            unsafe { snow::step(hwnd) };
+            0
+         },
          WM_APP_SYNC | WM_TIMER => {
             // SAFETY: Dispatched on the backdrop worker thread for our owned
             // `hwnd`.
@@ -310,6 +339,9 @@ unsafe extern "system" fn wnd_proc(
          },
          WM_DESTROY => {
             BACKDROP_HWND.store(0, Ordering::Release);
+            // SAFETY: Releases DirectComposition snow tree and kills any
+            // fallback timer on the worker thread before tearing down `hwnd`.
+            unsafe { snow::shutdown(hwnd) };
             let old_bmp = LOCAL.with(|cell| cell.borrow_mut().take_bitmap());
             // SAFETY: Releases owned `HBITMAP` outside any `LOCAL` borrow and
             // terminates message loop.
@@ -375,8 +407,14 @@ fn worker_main() {
       return;
    }
 
+   // Windows would draw its border around the wallpaper, and that line shows
+   // through Discord's window.
+   const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
    // SAFETY: `hwnd` was just created on this thread.
-   let _ = unsafe { apply_rounded_corners(hwnd) };
+   unsafe {
+      let _ = apply_rounded_corners(hwnd);
+      set_dwm_border_color(hwnd, DWMWA_COLOR_NONE);
+   }
    BACKDROP_HWND.store(hwnd as usize, Ordering::Release);
 
    // SAFETY: Installs out-of-context WinEvent hooks for the current process on

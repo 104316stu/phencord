@@ -28,7 +28,7 @@ pub struct UnlockedAvatarZoomSettings {
    #[setting(
       key = "zoomMultiplier",
       label = "Zoom Multiplier",
-      description = "Zoom multiplier",
+      description = "How far you can zoom in when you crop a new avatar. Up to 2x changes nothing, Discord allows that itself.",
       default = 4.0,
       min = 1.0,
       max = 16.0,
@@ -71,7 +71,7 @@ pub fn zoom_multiplier_to_x100(zoom: f64) -> u32 {
 #[phencord_sdk::plugin_v2(
     id = "unlockedAvatarZoom",
     name = "UnlockedAvatarZoom",
-    description = "Allows you to zoom in further in the image crop tool when changing your avatar",
+    description = "Lets you zoom in further, up to 16x, while cropping a new avatar",
     authors = ["aerosstube"],
     tags = ["Media", "Utility"],
     default_enabled = false,

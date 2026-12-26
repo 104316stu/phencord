@@ -11,6 +11,11 @@ use phencord_sdk::{
    PluginV2,
    ReactionKind,
    RestResponse,
+   UiAncestorInfo,
+   UiElement,
+   UiLeafElement,
+   UiNodeSnapshot,
+   UiOp,
    Verdict,
 };
 use serde_json::json;
@@ -193,4 +198,168 @@ fn rejects_invalid_snowflakes_oversized_emojis_and_caps_reactions_per_msg() {
          .get("140000000000000502", &huge_raw)
          .is_none()
    );
+}
+
+/// A reaction as Discord 2.0.102043 draws it, in the row of its message.
+fn pill(message: u64, emoji: &str) -> UiNodeSnapshot {
+   UiNodeSnapshot {
+      node_handle:        0,
+      matched_target_idx: 0,
+      id_name:            Some(format!("reaction-{message}-{emoji}-n")),
+      id_number:          None,
+      automation_id:      None,
+      label:              None,
+      child_count:        2,
+      background_rgba:    None,
+      view_id:            None,
+      nearest_id:         None,
+      ancestors:          vec![UiAncestorInfo {
+         id_name:       Some("msg".to_owned()),
+         id_number:     Some(message),
+         automation_id: Some(format!("chat-messages-130000000000000002-{message}")),
+         label:         None,
+      }],
+   }
+}
+
+fn answer(plugin: &mut WhoReacted, host: &mut TestHostV2, request: u64) {
+   let body = r#"[{ "id": "110000000000000002", "username": "mia.k", "global_name": "Mia" }]"#;
+   plugin.on_rest_response(
+      &mut CxV2::new(host),
+      request,
+      Ok(&RestResponse {
+         status_code: 200,
+         body_json:   body.to_owned(),
+      }),
+   );
+}
+
+#[test]
+fn every_reaction_on_the_screen_gets_its_names() {
+   const MESSAGE: u64 = 1_585_708_746_112_237_716;
+   let mut host = TestHostV2::new();
+   host.inner.now_ms = 1_000;
+   let mut plugin = WhoReacted::default();
+   plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+   let pills = ["A", "B", "C", "D", "E"].map(|emoji| pill(MESSAGE, emoji));
+   let lay_out = |plugin: &mut WhoReacted, host: &mut TestHostV2| -> Vec<Vec<UiOp>> {
+      let mut cx = CxV2::new(host);
+      pills.iter().map(|p| plugin.on_ui(&mut cx, p)).collect()
+   };
+
+   // The message was loaded before the plugin was turned on. The row says its
+   // channel. Three are asked for at once.
+   lay_out(&mut plugin, &mut host);
+   assert!(host.visible_ch_reqs.is_empty());
+   assert_eq!(host.rest_calls.len(), 3);
+   answer(&mut plugin, &mut host, 1);
+   assert!(host.inner.refresh_requests > 0);
+
+   // Phencord allows no more questions for a while. Nothing is lost.
+   host.rest_error = Some(HostError::LimitExceeded);
+   let ops = lay_out(&mut plugin, &mut host);
+   let [UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(text)))] = ops[0].as_slice() else {
+      panic!("{:?}", ops[0]);
+   };
+   // Apart from the number before it.
+   assert_eq!(text.text, "\u{a0}Mia");
+   assert_eq!(host.rest_calls.len(), 3);
+   assert_eq!(host.timers, [2_500]);
+   lay_out(&mut plugin, &mut host);
+   assert_eq!(host.timers, [2_500]);
+
+   host.rest_error = None;
+   host.inner.now_ms += 2_500;
+   let refreshed = host.inner.refresh_requests;
+   plugin.on_timer(&mut CxV2::new(&mut host), 1, 0);
+   assert_eq!(host.inner.refresh_requests, refreshed + 1);
+   for request in [2, 3] {
+      answer(&mut plugin, &mut host, request);
+   }
+   lay_out(&mut plugin, &mut host);
+   assert_eq!(host.rest_calls.len(), 5);
+   for request in [4, 5] {
+      answer(&mut plugin, &mut host, request);
+   }
+   assert!(
+      lay_out(&mut plugin, &mut host)
+         .iter()
+         .all(|ops| ops.len() == 1)
+   );
+   // Nothing is left to wait for.
+   let refreshed = host.inner.refresh_requests;
+   plugin.on_timer(&mut CxV2::new(&mut host), 1, 0);
+   assert_eq!(host.inner.refresh_requests, refreshed);
+   plugin.apply_disable(&mut CxV2::new(&mut host));
+}
+
+#[test]
+fn reactions_that_had_to_wait_are_asked_for_after_empty_answers() {
+   const MESSAGE: u64 = 1_585_708_746_112_237_716;
+   let mut host = TestHostV2::new();
+   let mut plugin = WhoReacted::default();
+   plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+   let pills = ["A", "B", "C", "D"].map(|emoji| pill(MESSAGE, emoji));
+   for pill in &pills {
+      plugin.on_ui(&mut CxV2::new(&mut host), pill);
+   }
+   assert_eq!(host.rest_calls.len(), 3);
+   let nobody = RestResponse {
+      status_code: 200,
+      body_json:   "[]".to_owned(),
+   };
+   plugin.on_rest_response(&mut CxV2::new(&mut host), 1, Ok(&nobody));
+   assert_eq!(host.inner.refresh_requests, 1);
+   plugin.on_ui(&mut CxV2::new(&mut host), &pills[3]);
+   assert_eq!(host.rest_calls.len(), 4);
+}
+
+#[test]
+fn single_rate_limited_reaction_still_arms_retry_timer() {
+   const MESSAGE: u64 = 1_585_708_746_112_237_799;
+   let mut host = TestHostV2::new();
+   host.inner.now_ms = 1_000;
+   let mut plugin = WhoReacted::default();
+   plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+
+   let only = pill(MESSAGE, "🔥");
+   host.rest_error = Some(HostError::LimitExceeded);
+   assert!(plugin.on_ui(&mut CxV2::new(&mut host), &only).is_empty());
+   assert!(host.rest_calls.is_empty());
+   assert_eq!(host.timers, [2_500]);
+
+   host.rest_error = None;
+   host.inner.now_ms += 2_500;
+   let refreshed = host.inner.refresh_requests;
+   plugin.on_timer(&mut CxV2::new(&mut host), 1, 0);
+   assert_eq!(host.inner.refresh_requests, refreshed + 1);
+
+   assert!(plugin.on_ui(&mut CxV2::new(&mut host), &only).is_empty());
+   assert_eq!(host.rest_calls.len(), 1);
+
+   // HTTP 429 on that single request arms the backoff timer and waits for it.
+   let refreshed = host.inner.refresh_requests;
+   plugin.on_rest_response(
+      &mut CxV2::new(&mut host),
+      1,
+      Ok(&RestResponse {
+         status_code: 429,
+         body_json:   "{}".to_owned(),
+      }),
+   );
+   assert_eq!(host.inner.refresh_requests, refreshed);
+   assert_eq!(host.timers, [2_500, WHO_REACTED_RATE_LIMIT_BACKOFF_MS]);
+
+   host.inner.now_ms += WHO_REACTED_RATE_LIMIT_BACKOFF_MS;
+   plugin.on_timer(&mut CxV2::new(&mut host), 2, 0);
+   assert_eq!(host.inner.refresh_requests, refreshed + 1);
+
+   assert!(plugin.on_ui(&mut CxV2::new(&mut host), &only).is_empty());
+   assert_eq!(host.rest_calls.len(), 2);
+   answer(&mut plugin, &mut host, 2);
+   let ops = plugin.on_ui(&mut CxV2::new(&mut host), &only);
+   assert!(matches!(
+      ops.as_slice(),
+      [UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(t)))] if t.text == "\u{a0}Mia"
+   ));
 }

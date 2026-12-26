@@ -261,6 +261,13 @@ pub(crate) fn dispatch_incoming_message(msg: &mut serde_json::Value) -> bool {
    }
 }
 
+/// Keeps JSON of a message Discord reads for WASM plugins switched on later.
+pub(crate) fn remember_message(payload: &[u8]) {
+   if let (Some(plugins), Ok(payload_json)) = (live::get(), std::str::from_utf8(payload)) {
+      plugins.remember_message(payload_json);
+   }
+}
+
 /// Leaves a Discord Gateway event to the thread that hands it to the WASM
 /// plugins holding [`Grant::Gateway`]. Discord's gateway client does not wait
 /// for them.

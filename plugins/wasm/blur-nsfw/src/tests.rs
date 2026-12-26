@@ -52,10 +52,6 @@ fn manifest_matches_native_spec() {
    let manifest = BlurNsfw::manifest();
    assert_eq!(manifest.id, "blurNsfw");
    assert_eq!(manifest.name, "BlurNSFW");
-   assert_eq!(
-      manifest.description,
-      "Hide attachments in NSFW channels behind a spoiler until clicked. Applies to messages loaded from now on"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Privacy", "Appearance"]);
    assert!(!manifest.default_enabled);

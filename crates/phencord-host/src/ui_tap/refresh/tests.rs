@@ -19,20 +19,27 @@ use std::{
 };
 
 use super::{
+   ARMED_DUE,
    LAST_LEARNED,
+   LEARNED_DUE,
    LEARNED_IN_FLIGHT,
    MAIN_WINDOW,
    MAX_REFRESH_RETRIES,
    REFRESH_PENDING,
    REFRESH_RETRIES,
    REFRESH_WANTED,
+   SNOW_DUE,
    TRAILING,
+   cancel_snow_timer,
    forget_window,
    host_window_changed,
    learned,
+   on_trailing,
+   on_trailing_with,
    on_ui_thread,
    request_refresh,
    saw_main_window,
+   schedule_snow_after_at,
    tap_off,
 };
 
@@ -150,10 +157,15 @@ pub(crate) fn setup(post: Option<bool>, relayout: Option<bool>) -> MutexGuard<'s
    TRAILING.store(false, Ordering::Release);
    LEARNED_IN_FLIGHT.store(false, Ordering::Release);
    LAST_LEARNED.set(None);
+   LEARNED_DUE.set(None);
+   SNOW_DUE.set(None);
+   ARMED_DUE.set(None);
    TIMER.set(post);
    TIMERS.with_borrow_mut(Vec::clear);
    crate::ui_tap::WANTED_PLUGINS.store(false, Ordering::Release);
    crate::ui_tap::WANTED_THEME.store(false, Ordering::Release);
+   crate::ui_tap::WANTED_BACKDROP.store(false, Ordering::Release);
+   crate::ui_tap::keep_boxes::test_hooks::reset();
    *crate::ui_tap::THEME_RULES
       .write()
       .unwrap_or_else(PoisonError::into_inner) = None;
@@ -550,4 +562,64 @@ fn request_refresh_recheck_prevents_lost_wakeup_when_main_window_arrives_concurr
    saw_main_window(WINDOW);
    deliver();
    assert!(take_relayouts().is_empty());
+}
+
+#[test]
+fn snow_and_learned_share_single_os_timer_without_clobbering_either_deadline() {
+   let _g = setup_with_theme_lock(Some(true), Some(true));
+   set_main_window(WINDOW);
+   let t0 = Instant::now();
+
+   // Learned timer at t0 + 200ms.
+   learned(t0);
+   deliver();
+   take_relayouts();
+   learned(t0 + ms(50));
+   assert_eq!(take_timers(), [ms(200)]);
+
+   // Snow pulls the OS timer earlier to t0 + 70ms (16ms from t0 + 54ms).
+   schedule_snow_after_at(t0 + ms(54), ms(16));
+   assert_eq!(take_timers(), [ms(16)]);
+
+   // Firing at t0 + 70ms must NOT fire the learned refresh prematurely, and
+   // must re-arm the OS timer for the remaining 180ms until t0 + 250ms!
+   on_trailing(t0 + ms(70));
+   deliver();
+   assert!(
+      take_relayouts().is_empty(),
+      "early snow tick must not fire learned refresh early"
+   );
+   assert_eq!(
+      take_timers(),
+      [ms(180)],
+      "remaining learned deadline must be re-armed"
+   );
+
+   // Firing at t0 + 250ms delivers the learned refresh cleanly.
+   on_trailing(t0 + ms(250));
+   deliver();
+   assert_eq!(take_relayouts(), [WINDOW]);
+
+   // Stale earlier callback after switching to a later snow timer is ignored.
+   schedule_snow_after_at(t0 + ms(250), ms(4000));
+   assert_eq!(take_timers(), [ms(4000)]);
+   on_trailing_with(t0 + ms(270), false);
+   assert!(
+      take_timers().is_empty(),
+      "stale early wakeup must not clobber armed 4s snow timer"
+   );
+   cancel_snow_timer();
+}
+
+#[test]
+fn a_timer_that_comes_too_early_is_set_again_where_it_was_the_only_one() {
+   let _g = setup_with_theme_lock(Some(true), Some(true));
+   set_main_window(WINDOW);
+   let t0 = Instant::now();
+   let frame = Duration::from_nanos(16_666_667);
+   schedule_snow_after_at(t0, frame);
+   assert_eq!(take_timers(), [frame]);
+   on_trailing_with(t0 + ms(16), true);
+   assert_eq!(take_timers(), [frame - ms(16)]);
+   cancel_snow_timer();
 }

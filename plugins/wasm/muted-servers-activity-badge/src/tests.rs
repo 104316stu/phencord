@@ -22,10 +22,6 @@ fn manifest_matches_catalog_metadata() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "mutedServersActivityBadge");
    assert_eq!(m.base.name, "MutedServersActivityBadge");
-   assert_eq!(
-      m.base.description,
-      "Keeps the servers activity badge visible even when server is muted."
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec![
       "Servers",

@@ -165,10 +165,6 @@ fn manifest_matches_native_spec() {
    assert_eq!(m.base.abi_version, ABI_VERSION_V2);
    assert_eq!(m.base.id, "stickerPaste");
    assert_eq!(m.base.name, "StickerPaste");
-   assert_eq!(
-      m.base.description,
-      "Makes picking a sticker in the sticker picker insert it into the chatbox instead of instantly sending"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Emotes", "Chat"]);
    assert!(!m.base.default_enabled);

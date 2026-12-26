@@ -46,7 +46,7 @@ const FETCH_TIMEOUT_MS: u32 = 8_000;
 #[phencord_sdk::plugin_v2(
     id = "shikiCodeblocks.desktop",
     name = "ShikiCodeblocks",
-    description = "Brings vscode-style codeblocks into Discord, powered by Shiki",
+    description = "Colors code in chat like a code editor, with ten themes or your own",
     authors = ["aerosstube"],
     tags = ["Appearance", "Chat", "Customisation"],
     default_enabled = false,

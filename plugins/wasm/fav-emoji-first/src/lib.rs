@@ -23,7 +23,7 @@ pub const POLICY_FAV_EMOJI_FIRST: u32 = 1 << 22;
 #[phencord_sdk::plugin_v2(
     id = "favEmojiFirst",
     name = "FavoriteEmojiFirst",
-    description = "Puts your favorite emoji first in the emoji autocomplete.",
+    description = "Lists your favorite emoji on top when you type a colon and a name",
     authors = ["aerosstube"],
     tags = ["Emotes", "Customisation"],
     default_enabled = false,

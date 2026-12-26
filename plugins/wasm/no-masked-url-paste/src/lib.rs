@@ -22,7 +22,7 @@ use phencord_sdk::{
 #[phencord_sdk::plugin_v2(
     id = "noMaskedUrlPaste",
     name = "NoMaskedUrlPaste",
-    description = "Pasting a link while having text selected will not paste as masked URL",
+    description = "Pastes a link over selected text as is, without making the text clickable",
     authors = ["aerosstube"],
     tags = ["Chat", "Utility"],
     needs_v2 = [ClientUiPolicy],

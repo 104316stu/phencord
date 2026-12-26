@@ -26,7 +26,7 @@ a[href*=\"support.discord.com\"][class*=\"anchor\"] { pointer-events: auto; }\n"
 #[phencord_sdk::plugin_v2(
     id = "noF1",
     name = "NoF1",
-    description = "Disables F1 help bind.",
+    description = "Stops the F1 key from opening Discord's help",
     authors = ["aerosstube"],
     tags = ["Utility"],
     needs = [DynamicTheme],

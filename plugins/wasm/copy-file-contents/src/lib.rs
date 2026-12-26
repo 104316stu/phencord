@@ -5,12 +5,16 @@
 
 pub mod attachments;
 
+use std::collections::BTreeMap;
+
 use attachments::{
    AttachmentCache,
    MAX_FILENAME_BYTES,
    MAX_PENDING_FETCHES,
+   ancestor_channel_id,
    node_message_id,
    parse_text_attachments,
+   text_preview_index,
    truncate_utf8_bytes,
 };
 pub use attachments::{
@@ -25,6 +29,7 @@ use phencord_sdk::{
    AttachmentPayload,
    Cx,
    CxV2,
+   GetMessageRoute,
    HostError,
    NoSettings,
    Plugin,
@@ -32,19 +37,30 @@ use phencord_sdk::{
    PluginManifest,
    PluginManifestV2,
    PluginV2,
+   RestResponse,
+   RestRoute,
    ToastKind,
    UiActionEvent,
+   UiBoxSpec,
+   UiColor,
    UiElement,
    UiIconButtonSpec,
+   UiInsert,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
    UiTarget,
+   UiTextSpec,
    Verdict,
 };
 
 pub const ACTION_COPY_FILE: &str = "copy_file";
+/// The three at the end of the row, for the language, a larger view and more.
+const DISCORDS_BUTTONS: u32 = 3;
+/// Puts the button as far from the next one as Discord's own are, with an empty
+/// text behind it. A padding would make the row higher.
+const BUTTON_GAP: f32 = 12.0;
 
 /// `2.0.101686`-compatible file attachment preview row target.
 pub fn copy_file_targets() -> Vec<UiTarget> {
@@ -56,19 +72,22 @@ pub fn copy_file_targets() -> Vec<UiTarget> {
 #[phencord_sdk::plugin_v2(
     id = "copyFileContents",
     name = "CopyFileContents",
-    description = "Adds a button to text file attachments to copy their contents",
+    description = "Puts a button on text and code files that copies everything inside",
     authors = ["aerosstube"],
     tags = ["Utility"],
     default_enabled = false,
     requires_restart = false,
     needs = [IncomingMessage, Notifications, UiSurface],
-    needs_v2 = [UiTapLayout, AttachmentFetch, ClipboardWrite],
+    needs_v2 = [UiTapLayout, AttachmentFetch, ClipboardWrite, DiscordRestRead],
     hooks = [IncomingMessage, UiLayout, UiAction, AsyncCallbacks],
 )]
 #[derive(Debug, Default)]
 pub struct CopyFileContents {
    enabled: bool,
    cache:   AttachmentCache,
+   /// Requests for messages from before the plugin was on, with the message
+   /// and the number of its file.
+   asked:   BTreeMap<u64, (u64, usize)>,
 }
 
 impl CopyFileContents {
@@ -85,24 +104,60 @@ impl CopyFileContents {
    pub fn apply_disable(&mut self, cx: &mut CxV2<'_, NoSettings>) {
       self.enabled = false;
       self.cache.clear();
+      while let Some((req_id, _)) = self.asked.pop_first() {
+         let _ = cx.rest().cancel_request(req_id);
+      }
       let _ = cx.ui_tap().set_ui_targets(&[]);
    }
 
-   pub fn copy_button_for(&self, msg_id: u64, row_id: Option<&str>) -> Option<UiElement> {
-      let items = self.cache.get(msg_id)?;
-      let (idx, att) = match_attachment_for_row(items, row_id)?;
-      let tooltip = truncate_utf8_bytes(&format!("Copy contents of {}", att.filename), 512);
-      Some(UiElement::Leaf(UiLeafElement::IconButton(
-         UiIconButtonSpec {
-            action_id:    ACTION_COPY_FILE.to_owned(),
-            icon_name:    "Copy".to_owned(),
-            tooltip:      Some(tooltip),
-            target_id:    Some(msg_id.to_string()),
-            payload_json: Some(idx.to_string()),
-            color:        None,
-            active:       false,
+   /// The button for the text file in the row `row_id`. A message from before
+   /// the plugin was on is not known yet, its `channel_id` goes along then to
+   /// ask Discord for it.
+   pub fn copy_button_for(
+      &self,
+      msg_id: u64,
+      row_id: Option<&str>,
+      channel_id: Option<&str>,
+   ) -> Option<UiElement> {
+      let (tooltip, payload) = match self.cache.get(msg_id) {
+         Some(items) => {
+            let (idx, att) = match_attachment_for_row(items, row_id)?;
+            (
+               format!("Copy contents of {}", att.filename),
+               idx.to_string(),
+            )
          },
-      )))
+         None => {
+            let att_index = text_preview_index(row_id?)?;
+            (
+               "Copy contents".to_owned(),
+               format!("{att_index}@{}", channel_id?),
+            )
+         },
+      };
+      let button = UiLeafElement::IconButton(UiIconButtonSpec {
+         action_id:    ACTION_COPY_FILE.to_owned(),
+         icon_name:    "Copy".to_owned(),
+         tooltip:      Some(truncate_utf8_bytes(&tooltip, 512)),
+         target_id:    Some(msg_id.to_string()),
+         payload_json: Some(payload),
+         color:        Some(UiColor::SemanticToken("muted".to_owned())),
+         active:       false,
+      });
+      Some(UiElement::Row(UiBoxSpec {
+         gap_px:     Some(BUTTON_GAP),
+         padding_px: None,
+         children:   vec![
+            button,
+            UiLeafElement::Text(UiTextSpec {
+               text:         String::new(),
+               color:        None,
+               font_size_px: None,
+               bold:         false,
+               tooltip:      None,
+            }),
+         ],
+      }))
    }
 
    pub fn handle_ui_action(&mut self, cx: &mut CxV2<'_, NoSettings>, action: &UiActionEvent) {
@@ -117,21 +172,61 @@ impl CopyFileContents {
       else {
          return;
       };
-      let Some(idx) = action
-         .payload_json
-         .as_deref()
-         .and_then(|s| s.trim().parse::<usize>().ok())
-      else {
+      let Some(payload) = action.payload_json.as_deref().map(str::trim) else {
          return;
       };
-      let Some(att) = self
-         .cache
-         .get(msg_id)
-         .and_then(|list| list.get(idx))
-         .cloned()
-      else {
+      if let Some((att_index, channel_id)) = payload.split_once('@') {
+         if let Ok(att_index) = att_index.parse::<usize>() {
+            if let Some(att) = self
+               .cache
+               .get(msg_id)
+               .and_then(|items| items.iter().find(|a| a.att_index == att_index).cloned())
+            {
+               self.copy_attachment(cx, &att);
+               return;
+            }
+            if self.asked.values().any(|&v| v == (msg_id, att_index)) {
+               return;
+            }
+            self.ask_for_message(cx, channel_id, msg_id, att_index);
+         }
          return;
+      }
+      let att = payload
+         .parse::<usize>()
+         .ok()
+         .and_then(|idx| self.cache.get(msg_id)?.get(idx).cloned());
+      if let Some(att) = att {
+         self.copy_attachment(cx, &att);
+      }
+   }
+
+   fn ask_for_message(
+      &mut self,
+      cx: &mut CxV2<'_, NoSettings>,
+      channel_id: &str,
+      msg_id: u64,
+      att_index: usize,
+   ) {
+      let route = RestRoute::GetMessage(GetMessageRoute {
+         channel_id: channel_id.to_owned(),
+         message_id: msg_id.to_string(),
+      });
+      let sent = if self.asked.len() < MAX_PENDING_FETCHES {
+         cx.rest().rest_send(&route).ok()
+      } else {
+         None
       };
+      if let Some(req_id) = sent {
+         self.asked.insert(req_id, (msg_id, att_index));
+      } else {
+         let _ = cx
+            .system()
+            .show_typed_toast("Could not fetch attachment right now", ToastKind::Failure);
+      }
+   }
+
+   fn copy_attachment(&mut self, cx: &mut CxV2<'_, NoSettings>, att: &TextAttachmentMeta) {
       match att.size {
          Some(sz) if sz > MAX_COPY_FILE_BYTES as u64 => {
             let _ = cx.system().show_typed_toast(
@@ -226,9 +321,41 @@ impl PluginV2 for CopyFileContents {
       };
       let row_id = node.id_name.as_deref().or(node.automation_id.as_deref());
       self
-         .copy_button_for(msg_id, row_id)
-         .map(|el| vec![UiOp::PushElement(el)])
+         .copy_button_for(msg_id, row_id, ancestor_channel_id(&node.ancestors, msg_id))
+         .map(|element| {
+            vec![UiOp::InsertElement(UiInsert {
+               index: node.child_count.saturating_sub(DISCORDS_BUTTONS),
+               element,
+            })]
+         })
          .unwrap_or_default()
+   }
+
+   fn on_rest_response(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      req_id: u64,
+      res: Result<&RestResponse, HostError>,
+   ) {
+      let Some((msg_id, att_index)) = self.asked.remove(&req_id) else {
+         return;
+      };
+      let found = res
+         .ok()
+         .filter(|resp| (200..300).contains(&resp.status_code))
+         .and_then(|resp| parse_text_attachments(&resp.body_json));
+      if let Some((_, items)) = found.filter(|(id, _)| *id == msg_id) {
+         let att = items.iter().find(|a| a.att_index == att_index).cloned();
+         self.cache.record(msg_id, items);
+         let _ = cx.ui().request_refresh();
+         if let Some(att) = att {
+            self.copy_attachment(cx, &att);
+            return;
+         }
+      }
+      let _ = cx
+         .system()
+         .show_typed_toast("Failed to fetch attachment", ToastKind::Failure);
    }
 
    fn on_attachment_response(

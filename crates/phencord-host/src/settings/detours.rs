@@ -11,6 +11,7 @@ use super::{
    AFTER_EXPERIENCE,
    Heading,
    HeadingFn,
+   HostStateDropFn,
    IN_SIDEBAR,
    MAX_CLOSURE,
    MAX_ENTRY,
@@ -22,6 +23,7 @@ use super::{
    NO_PAGE,
    OPEN,
    ORIG_HEADING,
+   ORIG_HOST_STATE_DROP,
    ORIG_OVERLAY,
    ORIG_PAGE_CHANGED,
    ORIG_PAGE_NAME,
@@ -50,6 +52,7 @@ use super::{
    SECTION_TEXT,
    SELECTING,
    SETTER,
+   SETTINGS_HOST_PTR,
    SETTINGS_WINDOW_PTR,
    SelectFn,
    SelectedFn,
@@ -63,9 +66,11 @@ use super::{
    lifecycle::{
       arm_pending_open,
       capture_entity,
+      capture_host_state,
       capture_window,
       clear_pending_open,
       notify_app,
+      on_host_state_drop,
       refresh_window,
       take_pending_open,
    },
@@ -113,13 +118,7 @@ pub(super) unsafe extern "C" fn overlay_detour(
    // `orig` above.
    let len = unsafe { (*sret).len };
    if len == 0 {
-      clear_settings_state_on_overlay_close();
-      let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-         crate::native_input::blur();
-         if gpui::has_active_modal() {
-            gpui::close_modal_immediate();
-         }
-      }));
+      on_overlay_without_settings();
       return sret;
    }
    if !OPEN.load(Ordering::Acquire) || !gpui::has_active_modal() {
@@ -186,6 +185,9 @@ pub(super) unsafe extern "C" fn section_detour(
    cx: *mut c_void,
 ) -> *mut RawAnyElement {
    capture_window(window);
+   if capture_host_state(host_state) {
+      reset_stale_settings_on_new_host();
+   }
    // SAFETY: `cx` is the live GPUI `Context<UserSettings>` pointer passed to
    // `host::section`.
    unsafe { capture_entity(cx) };
@@ -234,6 +236,9 @@ pub(super) unsafe extern "C" fn sidebar_detour(
    cx: *mut c_void,
 ) -> *mut RawAnyElement {
    capture_window(window);
+   if capture_host_state(host_state) {
+      reset_stale_settings_on_new_host();
+   }
    // SAFETY: `cx` is the live `&mut Context<HostState>` passed by Discord
    // Phoenix.
    unsafe { capture_entity(cx) };
@@ -556,12 +561,61 @@ pub(super) unsafe extern "C" fn page_name_detour(sret: *mut c_void, page: u8) ->
    unsafe { orig(sret, page) }
 }
 
-fn clear_settings_state_on_overlay_close() {
+pub(super) unsafe extern "C" fn host_state_drop_detour(host_state: *mut c_void) {
+   if on_host_state_drop(host_state) {
+      let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+         crate::native_input::blur();
+         gpui::close_modal_immediate();
+         gpui::clear_notice();
+         log::info!("settings: closed (HostState dropped)");
+      }));
+   }
+   let tramp = ORIG_HOST_STATE_DROP.load(Ordering::Acquire);
+   if tramp == 0 {
+      return;
+   }
+   // SAFETY: `ORIG_HOST_STATE_DROP` was published by `attach_into` for
+   // `drop_in_place::<HostState>`.
+   let orig: HostStateDropFn = unsafe { std::mem::transmute(tramp) };
+   // SAFETY: Forwarding original `host_state` pointer to the drop trampoline.
+   unsafe { orig(host_state) };
+}
+
+fn reset_stale_settings_on_new_host() {
+   OPEN.store(false, Ordering::Release);
+   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      crate::native_input::blur();
+      gpui::close_modal_immediate();
+      gpui::clear_notice();
+   }));
+}
+
+/// Discord drew its overlays without the settings. When they have just gone,
+/// everything that was open in them goes as well, `HostState` is dropped only
+/// after this.
+fn on_overlay_without_settings() {
+   let have_gone = clear_settings_state_on_overlay_close();
+   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      crate::native_input::blur();
+      if have_gone || gpui::has_active_modal() {
+         gpui::close_modal_immediate();
+      }
+      if have_gone {
+         gpui::clear_notice();
+      }
+   }));
+}
+
+/// Returns whether the settings were there until now.
+fn clear_settings_state_on_overlay_close() -> bool {
    let was_open = OPEN.swap(false, Ordering::AcqRel);
    let had_window = SETTINGS_WINDOW_PTR.swap(0, Ordering::AcqRel) != 0;
-   if was_open || had_window {
+   let had_host = SETTINGS_HOST_PTR.swap(0, Ordering::AcqRel) != 0;
+   let have_gone = was_open || had_window || had_host;
+   if have_gone {
       clear_pending_open();
    }
+   have_gone
 }
 
 #[cfg(test)]
@@ -598,5 +652,89 @@ mod tests {
       clear_settings_state_on_overlay_close();
       assert_eq!(SETTINGS_WINDOW_PTR.load(Ordering::Acquire), 0);
       assert!(!take_pending_open());
+   }
+
+   #[test]
+   fn what_was_open_in_the_settings_goes_with_them() {
+      let _guard = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      SETTINGS_HOST_PTR.store(0x1000, Ordering::Release);
+      SETTINGS_WINDOW_PTR.store(0x9000, Ordering::Release);
+      OPEN.store(true, Ordering::Release);
+      crate::gpui::open_modal_for_tests();
+      crate::gpui::set_updater_notice("Checking");
+      on_overlay_without_settings();
+      assert!(!crate::gpui::has_active_modal());
+      assert!(!crate::gpui::has_notice_for_tests());
+
+      // A frame without the settings that were not there before either.
+      crate::gpui::set_updater_notice("Restart Discord to finish");
+      on_overlay_without_settings();
+      assert!(crate::gpui::has_notice_for_tests());
+      crate::gpui::clear_notice();
+   }
+
+   #[test]
+   fn host_state_drop_clears_open_state_and_ignores_stale_instances() {
+      let _guard = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      let host_a = 0x1000usize as *mut c_void;
+      let host_b = 0x2000usize as *mut c_void;
+      SETTINGS_HOST_PTR.store(0, Ordering::Release);
+      SETTINGS_WINDOW_PTR.store(0, Ordering::Release);
+      OPEN.store(false, Ordering::Release);
+      clear_pending_open();
+
+      // First capture records host_a without flagging a host change.
+      assert!(!capture_host_state(host_a));
+      assert!(!capture_host_state(host_a));
+      SETTINGS_WINDOW_PTR.store(0x9000, Ordering::Release);
+      OPEN.store(true, Ordering::Release);
+      arm_pending_open();
+      crate::gpui::open_modal_for_tests();
+      assert!(crate::gpui::has_active_modal());
+
+      // Dropping an unrelated HostState leaves active state untouched.
+      assert!(!on_host_state_drop(host_b));
+      assert!(OPEN.load(Ordering::Acquire));
+      assert_eq!(SETTINGS_WINDOW_PTR.load(Ordering::Acquire), 0x9000);
+      assert_eq!(SETTINGS_HOST_PTR.load(Ordering::Acquire), host_a as usize);
+
+      // Dropping host_a clears OPEN, cached window/host pointers, pending
+      // open, and active modal via host_state_drop_detour.
+      ORIG_HOST_STATE_DROP.store(0, Ordering::Release);
+      // SAFETY: `ORIG_HOST_STATE_DROP == 0` so detour only runs state cleanup.
+      unsafe { host_state_drop_detour(host_a) };
+      assert!(!OPEN.load(Ordering::Acquire));
+      assert_eq!(SETTINGS_WINDOW_PTR.load(Ordering::Acquire), 0);
+      assert_eq!(SETTINGS_HOST_PTR.load(Ordering::Acquire), 0);
+      assert!(!take_pending_open());
+      assert!(!crate::gpui::has_active_modal());
+
+      // Fast reopen before the old host finishes closing: capture_host_state
+      // detects host_b != host_a, resets stale OPEN without wiping a freshly
+      // armed pending open, and the delayed drop of host_a does not touch
+      // host_b.
+      assert!(!capture_host_state(host_a));
+      OPEN.store(true, Ordering::Release);
+      SETTINGS_WINDOW_PTR.store(0x9000, Ordering::Release);
+      arm_pending_open();
+      assert!(capture_host_state(host_b));
+      reset_stale_settings_on_new_host();
+      assert!(!OPEN.load(Ordering::Acquire));
+      assert!(take_pending_open());
+      OPEN.store(true, Ordering::Release);
+      assert!(!on_host_state_drop(host_a));
+      assert!(OPEN.load(Ordering::Acquire));
+      assert_eq!(SETTINGS_HOST_PTR.load(Ordering::Acquire), host_b as usize);
+
+      // `note_closed()` clears tracked host pointer so a delayed drop cannot
+      // cancel a toolbox pending open armed right after `note_closed()`.
+      crate::settings::note_closed();
+      arm_pending_open();
+      assert!(!on_host_state_drop(host_b));
+      assert!(take_pending_open());
    }
 }

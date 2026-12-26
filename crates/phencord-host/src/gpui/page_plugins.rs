@@ -25,6 +25,7 @@ use super::{
    style::{
       BtnSize,
       BtnVariant,
+      gpui_px,
    },
 };
 use crate::{
@@ -34,6 +35,10 @@ use crate::{
    },
    plugins::{
       PluginSupport,
+      api::{
+         ALL_PLUGIN_TAGS,
+         PluginSpec,
+      },
       canonical_plugin_id,
       plugin_support,
    },
@@ -49,6 +54,8 @@ use crate::{
 
 const MAX_SHOWN_REJECTED_WASM: usize = 8;
 const MAX_CARD_ERROR_BYTES: usize = 120;
+const SEARCH_WIDTH: f32 = 300.0;
+const MENU_WIDTH: f32 = 184.0;
 
 fn plugins_restart_required(cfg: &PhencordConfig) -> bool {
    crate::plugins::needs_restart(cfg)
@@ -70,7 +77,7 @@ fn contains_ascii_icase(haystack: &str, needle_lower: &str) -> bool {
 /// Matches a pre-trimmed, lowercased search query against a plugin card's
 /// visible metadata and badge text only, without allocating.
 pub(crate) fn plugin_matches_search(
-   spec: &crate::plugins::api::PluginSpec,
+   spec: &PluginSpec,
    support: &PluginSupport,
    query_lower: &str,
 ) -> bool {
@@ -147,6 +154,32 @@ pub(super) fn wasm_plugin_matches_filter(
    }
 }
 
+/// The choices of the `Filter by Tags` menu, only tags that some plugin has.
+/// The chosen one stays even after its last plugin is gone.
+pub(super) fn tag_options(
+   specs: &[&PluginSpec],
+   wasm: &[DiscoveredPlugin],
+   active_tag: &str,
+) -> Vec<(String, String)> {
+   let used = |tag: &str| {
+      tag.eq_ignore_ascii_case(active_tag)
+         || specs
+            .iter()
+            .any(|spec| !spec.hidden && spec.tags.contains(&tag))
+         || wasm
+            .iter()
+            .any(|plugin| plugin.manifest.tags.iter().any(|t| t == tag))
+   };
+   let mut options = vec![("all".to_owned(), "Filter by Tags".to_owned())];
+   options.extend(
+      ALL_PLUGIN_TAGS
+         .iter()
+         .filter(|tag| used(tag))
+         .map(|&tag| (tag.to_owned(), tag.to_owned())),
+   );
+   options
+}
+
 pub(super) fn is_favorite_plugin(cfg: &PhencordConfig, pid: &str) -> bool {
    let cid = canonical_plugin_id(pid);
    cfg.favorite_plugins
@@ -195,63 +228,19 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
       }
    }
 
-   // 0. Vencord-style amber Restart required! banner when native patch plugins
-   //    changed since boot.
    if plugins_restart_required(cfg) {
-      root = b.push_div(root, b.restart_required_banner());
+      root = b.push_div(root, b.near_the_next(b.restart_required_banner()));
    }
 
-   // 1. Compact Plugin Management info row (matches Vencord top card: charcoal
-   //    #111214, soft border, compact padding)
-   let ic = b.sym.icons.as_ref();
-   let mut info = b.card(4.0, 12.0, 14.0, b.pal.card_bg, b.pal.card_border);
-   let mut info_top = b.h_row(8.0, true, false);
-   let mut info_text = b.v_stack(3.0);
-   info_text = b.push_div(info_text, b.card_title("Plugin Management"));
-   info_text = b.push_div(
-      info_text,
-      b.body_text("Press the cog wheel or info icon to view settings and details for any plugin."),
-   );
-   info_top = b.push_div(info_top, info_text);
-   let mut info_actions = b.style_div(b.h_row_auto(6.0, false), |s| {
-      s.flex_shrink(0.0);
-   });
-   info_actions = b.push_button(
-      info_actions,
-      b.button_with_icon(
-         "pc-pl-open-dir",
-         "Plugins Folder",
-         ic.map(|i| i.folder),
-         BtnVariant::Secondary,
-         BtnSize::Sm,
-         Action::OpenPluginsDir,
-      ),
-   );
-   info_actions = b.push_button(
-      info_actions,
-      b.button_with_icon(
-         "pc-pl-reload",
-         "Reload",
-         ic.map(|i| i.retry),
-         BtnVariant::Secondary,
-         BtnSize::Sm,
-         Action::ReloadAll,
-      ),
-   );
-   info_top = b.push_div(info_top, info_actions);
-   info = b.push_div(info, info_top);
-   root = b.push_div(root, info);
-
-   // 1b. Read-only lock-free WASM snapshot (zero BRIDGE lock, zero disk I/O,
-   //     zero Wasmtime init).
+   // Read-only lock-free WASM snapshot (zero BRIDGE lock, zero disk I/O, zero
+   // Wasmtime init).
    let wasm_snap = ui_snapshot();
    if !wasm_snap.rejected.is_empty() {
       let body = format_rejected_wasm_body(&wasm_snap.rejected);
-      root = b.push_div(root, b.warning_card(Some("Rejected WASM Plugins"), &body));
+      let card = b.warning_card(Some("Rejected WASM Plugins"), &body);
+      root = b.push_div(root, b.near_the_next(card));
    }
 
-   // 2. Filters section (1-to-1 Vencord layout: full-width Search input + 1fr
-   //    1fr Show All | Filter by Tags)
    let filter = *PLUGIN_FILTER.lock().unwrap_or_else(PoisonError::into_inner);
    let active_tag = PLUGIN_TAG_FILTER
       .lock()
@@ -263,65 +252,15 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
    let matches_tag = |tags: &[&str]| -> bool {
       active_tag == "all" || tags.iter().any(|t| t.eq_ignore_ascii_case(&active_tag))
    };
+   let all_specs = crate::plugins::all_specs_including_fakenitro();
+   let tag_opts = tag_options(&all_specs, &wasm_snap.plugins, &active_tag);
+   let mut top = b.v_stack(16.0);
+   top = b.push_div(top, head(b, count_plugins(cfg)));
+   top = b.push_div(top, filters(b, filter, &active_tag, &tag_opts));
+   root = b.push_div(root, b.near_the_next(top));
 
-   let mut filters_sec = b.v_stack(8.0);
-   filters_sec = b.push_div(filters_sec, b.section_heading("Filters"));
-   let mut filter_col = b.v_stack(10.0);
-   filter_col = b.push_div(
-      filter_col,
-      b.text_input(InputField::PluginSearch, "", "Search for a plugin"),
-   );
-
-   let filter_val = match filter {
-      PluginFilter::All => "all",
-      PluginFilter::Working => "working",
-      PluginFilter::NotWorking => "not_working",
-      PluginFilter::Enabled => "enabled",
-      PluginFilter::Disabled => "disabled",
-   };
-   let filter_opts = vec![
-      ("all".to_owned(), "Show All".to_owned()),
-      ("working".to_owned(), "Show Working".to_owned()),
-      ("not_working".to_owned(), "Show Not Working".to_owned()),
-      ("enabled".to_owned(), "Show Enabled".to_owned()),
-      ("disabled".to_owned(), "Show Disabled".to_owned()),
-   ];
-   let mut tag_opts = Vec::with_capacity(crate::plugins::api::ALL_PLUGIN_TAGS.len() + 1);
-   tag_opts.push(("all".to_owned(), "Filter by Tags".to_owned()));
-   for &tag in crate::plugins::api::ALL_PLUGIN_TAGS {
-      tag_opts.push((tag.to_owned(), tag.to_owned()));
-   }
-   let mut controls_row = b.h_row(12.0, false, false);
-   let left_half = if let Some(sel) = b.native_select(
-      "pc-pl-filter-sel",
-      "Show All",
-      filter_val,
-      &filter_opts,
-      Action::SelectPluginFilter,
-   ) {
-      b.make_flex_col_slot(sel, 0.5, None)
-   } else {
-      b.make_flex_col_slot(b.raw_div(), 0.5, None)
-   };
-   let right_half = if let Some(sel) = b.native_select(
-      "pc-pl-tag-sel",
-      "Filter by Tags",
-      &active_tag,
-      &tag_opts,
-      Action::SelectPluginTag,
-   ) {
-      b.make_flex_col_slot(sel, 0.5, None)
-   } else {
-      b.make_flex_col_slot(b.raw_div(), 0.5, None)
-   };
-   controls_row = b.push_div(controls_row, left_half);
-   controls_row = b.push_div(controls_row, right_half);
-   filter_col = b.push_div(filter_col, controls_row);
-   filters_sec = b.push_div(filters_sec, filter_col);
-   root = b.push_div(root, filters_sec);
-
-   // 3. Plugins 2-column grid (native + discovered WASM plugins, deduplicated
-   //    by canonical ID)
+   // Native and discovered WASM plugins in two columns, deduplicated by
+   // canonical ID.
    struct CardEntry {
       sort_key: String,
       fav:      bool,
@@ -329,7 +268,6 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
    }
 
    let mut entries: Vec<CardEntry> = Vec::new();
-   let all_specs = crate::plugins::all_specs_including_fakenitro();
 
    for spec in &all_specs {
       if spec.required || spec.hidden || is_shadowed_in_snapshot(&wasm_snap, spec.id) {
@@ -411,22 +349,126 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
       });
    }
 
-   // 1-to-1 Vencord sort order: Favorites pinned first, then alphabetical by
-   // display name.
+   // Favorites first, then by name.
    entries.sort_by(|a, b| b.fav.cmp(&a.fav).then_with(|| a.sort_key.cmp(&b.sort_key)));
 
-   root = b.push_div(root, b.section_heading("Plugins"));
    if entries.is_empty() {
-      let mut empty_card = b.dark_card(4.0);
-      empty_card = b.push_div(
-         empty_card,
-         b.muted_text("No plugins match the current filter."),
-      );
-      root = b.push_div(root, empty_card);
-   } else {
-      let cards: Vec<RawDiv> = entries.into_iter().map(|e| e.card).collect();
-      root = b.push_div(root, b.two_col_grid(cards, None));
+      return b.push_div(root, b.note("No plugins match the current filter."));
    }
+   let cards: Vec<RawDiv> = entries.into_iter().map(|e| e.card).collect();
+   b.push_div(root, b.two_col_grid(cards, None))
+}
 
-   root
+/// How many plugins are on, and how many the page shows without a filter.
+pub(super) fn count_plugins(cfg: &PhencordConfig) -> (usize, usize) {
+   let snap = ui_snapshot();
+   let native = crate::plugins::all_specs_including_fakenitro()
+      .into_iter()
+      .filter(|spec| !spec.required && !spec.hidden && !is_shadowed_in_snapshot(&snap, spec.id))
+      .map(|spec| crate::plugins::is_enabled(cfg, spec))
+      .collect::<Vec<_>>();
+   let wasm = snap
+      .plugins
+      .iter()
+      .map(|plugin| is_wasm_enabled(cfg, &plugin.manifest.id));
+   native
+      .into_iter()
+      .chain(wasm)
+      .fold((0, 0), |(on, all), is_on| {
+         (on + usize::from(is_on), all + 1)
+      })
+}
+
+/// What the page is about, with the way to the files at the right.
+fn head(b: &Builder, (on, all): (usize, usize)) -> RawDiv {
+   let note = format!("{on} of {all} are on. The gear opens the settings of a plugin.");
+   let words = b.style_div(b.page_head("Plugins", &note), |s| {
+      s.flex_grow(1.0);
+      s.flex_shrink(1.0);
+      s.min_width(gpui_px(0.0));
+   });
+   let icons = b.sym.icons.as_ref();
+   let mut buttons = b.style_div(b.h_row_auto(8.0, false), |s| s.flex_shrink(0.0));
+   for (id, label, icon, action) in [
+      (
+         "pc-pl-open-dir",
+         "Plugins Folder",
+         icons.map(|i| i.folder),
+         Action::OpenPluginsDir,
+      ),
+      (
+         "pc-pl-reload",
+         "Reload",
+         icons.map(|i| i.retry),
+         Action::ReloadAll,
+      ),
+   ] {
+      let gray = BtnVariant::Secondary;
+      buttons = b.push_button(
+         buttons,
+         b.button_with_icon(id, label, icon, gray, BtnSize::Sm, action),
+      );
+   }
+   let row = b.push_div(b.h_row(16.0, true, false), words);
+   b.push_div(row, buttons)
+}
+
+/// The search and the two menus in one row. In a narrow window all three give
+/// way.
+fn filters(
+   b: &Builder,
+   filter: PluginFilter,
+   active_tag: &str,
+   tags: &[(String, String)],
+) -> RawDiv {
+   let value = match filter {
+      PluginFilter::All => "all",
+      PluginFilter::Working => "working",
+      PluginFilter::NotWorking => "not_working",
+      PluginFilter::Enabled => "enabled",
+      PluginFilter::Disabled => "disabled",
+   };
+   let states = [
+      ("all", "Show All"),
+      ("working", "Show Working"),
+      ("not_working", "Show Not Working"),
+      ("enabled", "Show Enabled"),
+      ("disabled", "Show Disabled"),
+   ]
+   .map(|(value, label)| (value.to_owned(), label.to_owned()));
+   let search = b.text_input(InputField::PluginSearch, "", "Search for a plugin");
+   let search = b.style_div(b.push_div(b.v_stack(0.0), search), |s| {
+      s.width(gpui_px(SEARCH_WIDTH));
+      s.flex_grow(1.0);
+      s.flex_shrink(1.0);
+      s.min_width(gpui_px(0.0));
+   });
+   let mut row = b.push_div(b.h_row(8.0, false, false), search);
+   for (id, title, value, choices, action) in [
+      (
+         "pc-pl-filter-sel",
+         "Show All",
+         value,
+         &states[..],
+         Action::SelectPluginFilter,
+      ),
+      (
+         "pc-pl-tag-sel",
+         "Filter by Tags",
+         active_tag,
+         tags,
+         Action::SelectPluginTag,
+      ),
+   ] {
+      let Some(menu) = b.native_select(id, title, value, choices, action) else {
+         continue;
+      };
+      let menu = b.style_div(menu, |s| {
+         s.width(gpui_px(MENU_WIDTH));
+         s.flex_shrink(1.0);
+         s.min_width(gpui_px(0.0));
+      });
+      row = b.push_div(row, menu);
+   }
+   row
 }

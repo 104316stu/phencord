@@ -90,7 +90,7 @@ struct PresenceUpdatePayload {
 #[phencord_sdk::plugin_v2(
     id = "musicRichPresence",
     name = "MusicRichPresence",
-    description = "Rich Presence for Last.FM/Listenbrainz",
+    description = "Shows the song you are listening to as your activity, with the help of Last.fm or ListenBrainz",
     authors = ["aerosstube"],
     tags = ["Activity", "Media"],
     default_enabled = false,

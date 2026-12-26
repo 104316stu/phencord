@@ -4,11 +4,20 @@
 //! Draws only when the wallpaper, settings, or window bounds change (~0% CPU
 //! and GPU in idle).
 
+#[forbid(unsafe_code)] pub mod card;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[forbid(unsafe_code)]
+mod host_window;
 pub mod oneko;
 #[forbid(unsafe_code)] pub mod picture;
 #[cfg(any(target_os = "windows", test))]
 #[forbid(unsafe_code)]
 pub(crate) mod render_cpu;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[forbid(unsafe_code)]
+mod snow;
+#[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
+mod snow_tests;
 pub mod toast;
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -17,13 +26,16 @@ mod linux;
 #[cfg(target_os = "macos")] mod macos;
 #[cfg(target_os = "windows")] mod windows;
 
-use std::sync::{
-   Mutex,
-   OnceLock,
-   PoisonError,
-   atomic::{
-      AtomicBool,
-      Ordering,
+use std::{
+   ffi::c_void,
+   sync::{
+      Mutex,
+      OnceLock,
+      PoisonError,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
 };
 
@@ -61,11 +73,22 @@ impl DrawnState {
    }
 
    fn set_drawn(&self, v: bool) {
+      self.set(v, false);
+   }
+
+   /// Tells the callback even when the wallpaper was drawn before: the window
+   /// in front of it is a new one.
+   #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+   fn set_drawn_behind_new_window(&self) {
+      self.set(true, true);
+   }
+
+   fn set(&self, v: bool, always_tell: bool) {
       let mut guard = self
          .notify_lock
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
-      if *guard == v {
+      if *guard == v && !always_tell {
          return;
       }
       *guard = v;
@@ -79,7 +102,7 @@ impl DrawnState {
 static DRAWN_STATE: DrawnState = DrawnState::new();
 
 /// Registers a callback invoked whenever the OS backdrop transitions between
-/// drawn and not-drawn.
+/// drawn and not-drawn, and when it is drawn behind another window.
 pub fn set_drawn_callback(cb: fn(bool)) {
    DRAWN_STATE.set_callback(cb);
 }
@@ -92,6 +115,101 @@ pub fn is_drawn() -> bool {
 
 pub(crate) fn set_drawn(v: bool) {
    DRAWN_STATE.set_drawn(v);
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn set_drawn_behind_new_window() {
+   DRAWN_STATE.set_drawn_behind_new_window();
+}
+
+/// Where the wallpaper lies for a window that wants to show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+   /// Behind the window, which is see-through now.
+   Behind,
+   /// Somewhere else. It goes behind the window next, and the drawn callback
+   /// tells when it is there.
+   OnItsWay,
+   /// Nothing tells which window of the system this is.
+   UnknownWindow,
+}
+
+/// Makes the account window see-through with `switch(true)`, but only while the
+/// wallpaper lies behind that very window. With any other answer an opaque
+/// window is still opaque. The wallpaper stays with the window from then on.
+///
+/// `hwnd` is its handle on Windows. macOS does without one and finds the window
+/// by what `switch` changes. Must run on Discord's UI thread.
+pub fn show_through(hwnd: *mut c_void, switch: &mut dyn FnMut(bool)) -> Placement {
+   #[cfg(target_os = "macos")]
+   {
+      let _ = hwnd;
+      macos::show_through(switch)
+   }
+   #[cfg(target_os = "windows")]
+   {
+      if !windows::is_behind(hwnd) {
+         return Placement::OnItsWay;
+      }
+      switch(true);
+      Placement::Behind
+   }
+   #[cfg(all(unix, not(target_os = "macos")))]
+   {
+      let _ = (hwnd, switch);
+      Placement::UnknownWindow
+   }
+}
+
+/// Whether this system can draw a wallpaper behind Discord.
+pub const fn supports_wallpaper() -> bool {
+   cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+/// Whether the user told the system to do without animations.
+pub fn prefers_less_motion() -> bool {
+   #[cfg(target_os = "macos")]
+   {
+      macos::prefers_less_motion()
+   }
+   #[cfg(target_os = "windows")]
+   {
+      windows::prefers_less_motion()
+   }
+   #[cfg(all(unix, not(target_os = "macos")))]
+   {
+      false
+   }
+}
+
+/// Whether Discord is currently the foreground application. Must be called on
+/// the UI thread on macOS.
+pub fn is_discord_in_front() -> bool {
+   #[cfg(target_os = "macos")]
+   {
+      macos::is_discord_in_front()
+   }
+   #[cfg(target_os = "windows")]
+   {
+      windows::is_discord_in_front()
+   }
+   #[cfg(all(unix, not(target_os = "macos")))]
+   {
+      true
+   }
+}
+
+/// The wallpaper behind Discord with its settings.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn shown_picture() -> Option<(std::sync::Arc<DecodedImage>, BackdropConfig)> {
+   #[cfg(target_os = "macos")]
+   {
+      macos::shown_picture()
+   }
+   #[cfg(target_os = "windows")]
+   {
+      windows::shown_picture()
+   }
 }
 
 fn disable_backend() {
@@ -282,6 +400,21 @@ mod tests {
       set_drawn(false);
       assert!(!is_drawn());
       assert_eq!(EVENTS.load(Ordering::Acquire), before + 2);
+   }
+
+   #[test]
+   fn a_new_window_is_told_even_when_the_wallpaper_was_drawn() {
+      static EVENTS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+      let state = DrawnState::new();
+      state.set_callback(|v| EVENTS.lock().unwrap().push(v));
+
+      state.set_drawn_behind_new_window();
+      state.set_drawn(true);
+      state.set_drawn_behind_new_window();
+      assert!(state.is_drawn());
+      assert_eq!(*EVENTS.lock().unwrap(), [true, true]);
+      state.set_drawn(false);
+      assert_eq!(*EVENTS.lock().unwrap(), [true, true, false]);
    }
 
    #[test]

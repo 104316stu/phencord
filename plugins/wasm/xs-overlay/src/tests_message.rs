@@ -4,10 +4,12 @@
 use phencord_sdk::{
    Cx,
    CxV2,
+   GatewayEvent,
    Grant,
    LocalOverlayTransport,
    Plugin,
    Verdict,
+   helpers::READ_BEFORE,
 };
 use serde_json::{
    Value,
@@ -217,4 +219,120 @@ fn gate_state_skips_storing_overlong_ids_and_host_denial_does_not_panic() {
    plugin.flush_pending(&mut cx_v2);
    assert!(denied_host.overlays.is_empty());
    assert_eq!(denied_host.denials, vec!["local-notifier"]);
+}
+
+fn content_of(
+   plugin: &mut XsOverlay,
+   cx: &mut Cx<'_, crate::XsOverlaySettings>,
+   msg: &Value,
+) -> String {
+   plugin.on_incoming_message(cx, &msg.to_string());
+   let (_, sent) = plugin.last_payload().expect("sent");
+   sent.content.clone()
+}
+
+#[test]
+fn mentions_are_shown_with_names() {
+   let mut host = MockV2Host::for_xsoverlay();
+   host.unix_ms = 1_700_000_000_000;
+   let mut plugin = XsOverlay::default();
+   let mut cx = Cx::new(&mut host);
+   plugin.enable(&mut cx).unwrap();
+   let mut hear = |plugin: &mut XsOverlay, name: &str, payload: Value| {
+      let event = GatewayEvent {
+         name:            name.to_owned(),
+         payload_json:    payload.to_string(),
+         current_user_id: None,
+      };
+      plugin.on_gateway_event(&mut cx, &event);
+   };
+   hear(
+      &mut plugin,
+      "READY",
+      json!({ "guilds": [
+      { "id": "1", "roles": [{ "id": "20", "name": "Trip crew" }],
+        "channels": [{ "id": "30", "name": "photos" }, { "id": "31", "name": null }],
+        "threads": [{ "id": "32", "name": "tickets" }] },
+      { "id": "2", "unavailable": true },
+   ] }),
+   );
+   hear(
+      &mut plugin,
+      "GUILD_CREATE",
+      json!({ "id": "3", "channels": [{ "id": "33", "name": "maps" }], "roles": null }),
+   );
+   hear(
+      &mut plugin,
+      "CHANNEL_UPDATE",
+      json!({ "id": "30", "name": "pictures" }),
+   );
+   hear(
+      &mut plugin,
+      "GUILD_ROLE_CREATE",
+      json!({ "guild_id": "1", "role": { "id": "21", "name": "a <b>" } }),
+   );
+
+   let mut msg = json!({
+      "author": { "username": "nora" },
+      "mentions": [
+         { "id": "10", "username": "leo", "global_name": "Leo", "member": { "nick": "Leo the Great" } },
+         { "id": "11", "username": "mia", "global_name": "Mia", "member": { "nick": null } },
+         { "id": "12", "username": "kai", "global_name": null },
+      ],
+   });
+   let person = |name: &str| format!("<color=#7289da>{name}</color>");
+   let channel = |name: &str| format!("<color=#8a2be2>{name}</color>");
+   for (content, shown) in [
+      (
+         "<@10>, <@!11> and <@12>",
+         format!(
+            "{}, {} and {}",
+            person("@Leo the Great"),
+            person("@Mia"),
+            person("@kai")
+         ),
+      ),
+      (
+         "<@&20> <@&21> <@&22>",
+         [
+            person("@Trip crew"),
+            person("@a &lt;b&gt;"),
+            person("@unknown-role"),
+         ]
+         .join(" "),
+      ),
+      (
+         "<#30><#31><#32> <#33>",
+         [
+            channel("#pictures"),
+            channel("#unknown"),
+            channel("#tickets"),
+            " ".to_owned(),
+            channel("#maps"),
+         ]
+         .concat(),
+      ),
+      (
+         "hi <a:party_cat:40> <:ok:41> <:o k:1> < <@> 3 <@99",
+         "hi :party_cat: :ok: &lt;:o k:1&gt; &lt; &lt;@&gt; 3 &lt;@99".to_owned(),
+      ),
+   ] {
+      msg["content"] = json!(content);
+      assert_eq!(content_of(&mut plugin, &mut cx, &msg), shown, "{content}");
+   }
+}
+
+#[test]
+fn messages_from_before_the_plugin_was_switched_on_are_not_sent() {
+   let mut host = MockV2Host::for_xsoverlay();
+   host.unix_ms = 1_700_000_000_000;
+   let mut plugin = XsOverlay::default();
+   let mut cx = Cx::new(&mut host);
+   plugin.enable(&mut cx).unwrap();
+   let msg = json!({ "content": "hi", "author": { "username": "nora" } }).to_string();
+   let fields = msg.strip_prefix('{').unwrap();
+   plugin.on_incoming_message(&mut cx, &format!("{READ_BEFORE}{fields}"));
+   assert!(plugin.last_payload().is_none());
+   plugin.on_incoming_message(&mut cx, &msg);
+   assert!(plugin.last_payload().is_some());
 }

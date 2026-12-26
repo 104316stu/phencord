@@ -409,7 +409,8 @@ pub fn parse_reviews_response(body: &[u8]) -> Option<ReviewList> {
                },
             }
          }
-         let review_count = count.unwrap_or(reviews.len());
+         let review_count =
+            count.unwrap_or_else(|| reviews.iter().filter(|r| !r.is_system).count());
          Ok(ReviewList {
             review_count,
             reviews,

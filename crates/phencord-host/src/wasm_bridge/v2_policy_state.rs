@@ -28,7 +28,6 @@ use std::{
 use phencord_sdk::{
    types_v2::UrlConfirmPolicy,
    types_v2_system::{
-      AutoDndPolicy,
       ClientUiPolicyPatch,
       CustomIdlePolicy,
       CustomRpcSnapshot,
@@ -51,6 +50,18 @@ pub(super) use revoke::{
    set_music_rpc_snapshot,
 };
 
+#[path = "v2_policy_auto_dnd.rs"] mod auto_dnd;
+use auto_dnd::AutoDnd;
+#[cfg(test)] pub(super) use auto_dnd::kept;
+pub(crate) use auto_dnd::{
+   auto_dnd_on_presence_game,
+   auto_dnd_status_override,
+};
+pub(super) use auto_dnd::{
+   set_auto_dnd_paths,
+   set_auto_dnd_policy,
+};
+
 #[path = "v2_policy_queries.rs"] mod queries;
 #[cfg(test)] pub(super) use queries::gateway_event_bit;
 #[cfg(test)]
@@ -59,8 +70,6 @@ pub(crate) use queries::{
    active_custom_idle_timeout_ms,
    active_loading_quote_static,
    all_panel_snapshots,
-   auto_dnd_on_presence_game,
-   auto_dnd_status_override,
    get_panel_snapshot,
    is_always_expand_roles_active,
    is_experiments_enabled,
@@ -129,12 +138,6 @@ pub(super) struct TypingPolicyEntry {
    pub(super) excluded_channels: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub(super) struct AutoDndRuntime {
-   pub(super) playing:      bool,
-   pub(super) saved_status: Option<u8>,
-}
-
 #[derive(Default)]
 pub(super) struct V2PolicyStore {
    pub(super) url_intercept:           BTreeSet<String>,
@@ -142,8 +145,7 @@ pub(super) struct V2PolicyStore {
    pub(super) typing_policies:         BTreeMap<String, TypingPolicyEntry>,
    pub(super) message_alert_policies:  BTreeMap<String, MessageAlertPolicy>,
    pub(super) presence_filters:        BTreeMap<String, PresenceFilterPolicy>,
-   pub(super) auto_dnd_policies:       BTreeMap<String, AutoDndPolicy>,
-   pub(super) auto_dnd_runtime:        AutoDndRuntime,
+   auto_dnd:                           AutoDnd,
    pub(super) custom_idle_policies:    Vec<(String, CustomIdlePolicy)>,
    pub(super) restore_statuses:        BTreeMap<String, UserStatus>,
    pub(super) client_ui_policies: BTreeMap<String, BTreeMap<&'static str, ClientUiPolicyPatch>>,
@@ -221,7 +223,7 @@ impl V2PolicyStore {
       let next_typing = self.typing_policies.values().any(|p| p.enabled);
       let next_alert = self.message_alert_policies.values().any(|p| p.enabled);
       let next_presence = !self.presence_filters.is_empty();
-      let next_auto_dnd = self.auto_dnd_policies.values().any(|p| p.enabled);
+      let next_auto_dnd = self.auto_dnd.policies.values().any(|p| p.enabled);
       let next_idle = !self.custom_idle_policies.is_empty();
       let next_exp = !self.experiments_owners.is_empty();
       let next_badge = !self.system_badge_owners.is_empty();
@@ -415,15 +417,6 @@ pub(super) fn set_custom_idle_policy(plugin_id: &str, policy: Option<&CustomIdle
 pub(super) fn set_presence_filter(plugin_id: &str, policy: Option<&PresenceFilterPolicy>) -> bool {
    let mut st = STORE.write().unwrap_or_else(PoisonError::into_inner);
    upsert_opt(&mut st.presence_filters, plugin_id, policy);
-   st.sync_atomics()
-}
-
-pub(super) fn set_auto_dnd_policy(plugin_id: &str, policy: Option<&AutoDndPolicy>) -> bool {
-   let mut st = STORE.write().unwrap_or_else(PoisonError::into_inner);
-   upsert_opt(&mut st.auto_dnd_policies, plugin_id, policy);
-   if !st.auto_dnd_policies.values().any(|p| p.enabled) {
-      st.auto_dnd_runtime = AutoDndRuntime::default();
-   }
    st.sync_atomics()
 }
 

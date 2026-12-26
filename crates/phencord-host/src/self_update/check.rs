@@ -64,11 +64,19 @@ where
    }
 }
 
+pub(super) fn single_line_error(err: &anyhow::Error) -> String {
+   format!("{err:#}")
+      .split_whitespace()
+      .collect::<Vec<_>>()
+      .join(" ")
+}
+
 pub(super) fn handle_prompt_dismiss(
    paths: &PhencordPaths,
    target: &DismissTarget,
    kind: DismissKind,
 ) {
+   super::record_session_dismissal(target);
    match target {
       DismissTarget::PhoenixSha(_) | DismissTarget::PhoenixUpstreamVersion(_) => {
          dismiss_phoenix_notice();
@@ -159,7 +167,7 @@ pub(crate) fn run_full_update_check(
    let (release_ref, err_str) = match &rel_res {
       Ok(rel) => (Some(rel), None),
       Err(e) => {
-         let msg = format!("{e:#}");
+         let msg = single_line_error(e);
          log::warn!(
             "updater: check_release({}, {}) failed: {msg}",
             upd_cfg.github_repo,

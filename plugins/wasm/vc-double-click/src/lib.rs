@@ -23,7 +23,7 @@ const MAX_DOUBLE_CLICK_MS: u64 = 2_000;
 #[phencord_sdk::plugin(
     id = "vcDoubleClick",
     name = "VoiceChatDoubleClick",
-    description = "Join voice chats via double click instead of single click",
+    description = "Connects you to a voice channel only after two quick clicks",
     authors = ["aerosstube"],
     tags = ["Voice"],
     needs = [VoiceJoin, Time],

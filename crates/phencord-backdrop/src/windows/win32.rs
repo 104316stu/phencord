@@ -6,6 +6,8 @@ use std::ffi::{
    c_void,
 };
 
+#[cfg(test)]
+pub(crate) use super::win32_helpers::read_dib_bgra;
 pub(super) use super::win32_helpers::set_window_transparent;
 pub(crate) use super::win32_helpers::{
    apply_rounded_corners,
@@ -157,6 +159,33 @@ pub(super) struct WindowCompositionAttribData {
    pub(super) cb_data: usize,
 }
 
+/// `BITMAP`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct Bitmap {
+   kind:                      i32,
+   pub(super) width:          i32,
+   pub(super) height:         i32,
+   bytes_per_row:             i32,
+   planes:                    u16,
+   pub(super) bits_per_pixel: u16,
+   pub(super) bits:           *mut c_void,
+}
+
+impl Default for Bitmap {
+   fn default() -> Self {
+      Self {
+         kind:           0,
+         width:          0,
+         height:         0,
+         bytes_per_row:  0,
+         planes:         0,
+         bits_per_pixel: 0,
+         bits:           std::ptr::null_mut(),
+      }
+   }
+}
+
 pub(crate) type WndProc = unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize;
 pub(super) type EnumWndProc = unsafe extern "system" fn(*mut c_void, isize) -> i32;
 pub(super) type WinEventProc =
@@ -222,6 +251,15 @@ unsafe extern "system" {
    pub(super) fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
    pub(super) fn GetWindow(hwnd: *mut c_void, cmd: u32) -> *mut c_void;
    pub(crate) fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;
+   pub(super) fn GetForegroundWindow() -> *mut c_void;
+   pub(super) fn SystemParametersInfoW(
+      action: u32,
+      param: u32,
+      out: *mut c_void,
+      flags: u32,
+   ) -> i32;
+   pub(super) fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+   pub(super) fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
    pub(super) fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
    pub(super) fn EnumWindows(cb: EnumWndProc, lparam: isize) -> i32;
    pub(super) fn SetWinEventHook(
@@ -252,6 +290,8 @@ unsafe extern "system" {
    ) -> *mut c_void;
    pub(crate) fn SelectObject(hdc: *mut c_void, obj: *mut c_void) -> *mut c_void;
    pub(crate) fn DeleteObject(obj: *mut c_void) -> i32;
+   pub(super) fn GetObjectW(obj: *mut c_void, size: i32, out: *mut c_void) -> i32;
+   pub(super) fn GdiFlush() -> i32;
    pub(crate) fn BitBlt(
       dst: *mut c_void,
       x: i32,

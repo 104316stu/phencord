@@ -26,9 +26,8 @@
 //! - **Disable Embed Permission Check**: when disabled (default `false`), a
 //!   toast warns after links were sent into a channel without `EMBED_LINKS` (`1
 //!   << 14`); the links are sent either way.
-//! - **Enable Client Themes & App Icons**: unlocks Nitro Client Themes, Custom
-//!   Themes, and Custom App Icons locally without spoofing server-enforced
-//!   upload or character limits.
+//! - **Enable Client Themes**: unlocks Nitro Client Themes and Custom Themes
+//!   locally without spoofing server-enforced upload or character limits.
 //!
 //! All outgoing and incoming JSON/string rewrites are 100% allocator-safe: we
 //! pass borrowed `&[u8]` slices into Discord's own `parse_json_value` /

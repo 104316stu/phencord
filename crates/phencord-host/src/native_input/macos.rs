@@ -11,6 +11,7 @@ use std::{
    ptr,
    sync::atomic::{
       AtomicBool,
+      AtomicU64,
       Ordering,
    },
 };
@@ -29,27 +30,34 @@ use super::{
       should_suppress_f1,
       translate_macos_key_code,
    },
+   macos_notify,
    state::{
       KeyEdit,
       MAX_INPUT_BYTES,
       apply_edit,
+      blur_if_unchanged,
       ensure_settings_open_for_key_event,
+      focus_gen,
       has_any_focus,
    },
 };
 
+const NSEVENT_TYPE_LEFT_MOUSE_DOWN: u64 = 1;
+const NSEVENT_TYPE_RIGHT_MOUSE_DOWN: u64 = 3;
 const NSEVENT_TYPE_KEY_DOWN: u64 = 10;
 const NSEVENT_TYPE_KEY_UP: u64 = 11;
 const NSEVENT_TYPE_FLAGS_CHANGED: u64 = 12;
 const NSEVENT_TYPE_OTHER_MOUSE_DOWN: u64 = 25;
+const NSEVENT_MASK_LEFT_MOUSE_DOWN: u64 = 1u64 << NSEVENT_TYPE_LEFT_MOUSE_DOWN;
+const NSEVENT_MASK_RIGHT_MOUSE_DOWN: u64 = 1u64 << NSEVENT_TYPE_RIGHT_MOUSE_DOWN;
 const NSEVENT_MASK_KEY_DOWN: u64 = 1u64 << NSEVENT_TYPE_KEY_DOWN;
 const NSEVENT_MASK_KEY_UP: u64 = 1u64 << NSEVENT_TYPE_KEY_UP;
 const NSEVENT_MASK_FLAGS_CHANGED: u64 = 1u64 << NSEVENT_TYPE_FLAGS_CHANGED;
 const NSEVENT_MASK_OTHER_MOUSE_DOWN: u64 = 1u64 << NSEVENT_TYPE_OTHER_MOUSE_DOWN;
-const BLOCK_IS_GLOBAL: i32 = 1 << 28;
+pub(super) const BLOCK_IS_GLOBAL: i32 = 1 << 28;
 
 #[repr(C)]
-struct BlockDescriptor {
+pub(super) struct BlockDescriptor {
    reserved: usize,
    size:     usize,
 }
@@ -65,21 +73,10 @@ struct GlobalBlock {
 
 unsafe impl Sync for GlobalBlock {}
 
-#[repr(C)]
-struct NotifyBlock {
-   isa:        *const c_void,
-   flags:      i32,
-   reserved:   i32,
-   invoke:     unsafe extern "C" fn(*const c_void, *mut c_void),
-   descriptor: *const BlockDescriptor,
-}
-
-unsafe impl Sync for NotifyBlock {}
-
 #[link(name = "AppKit", kind = "framework")]
 #[link(name = "objc")]
 unsafe extern "C" {
-   static _NSConcreteGlobalBlock: c_void;
+   pub(super) static _NSConcreteGlobalBlock: c_void;
    static _dispatch_main_q: c_void;
    fn dispatch_async_f(
       queue: *const c_void,
@@ -93,9 +90,9 @@ unsafe extern "C" {
       context: *mut c_void,
       work: unsafe extern "C" fn(*mut c_void),
    );
-   fn objc_getClass(name: *const c_char) -> *mut c_void;
+   pub(super) fn objc_getClass(name: *const c_char) -> *mut c_void;
    fn sel_registerName(name: *const c_char) -> *mut c_void;
-   fn objc_msgSend();
+   pub(super) fn objc_msgSend();
    fn objc_autoreleasePoolPush() -> *mut c_void;
    fn objc_autoreleasePoolPop(pool: *mut c_void);
 }
@@ -118,7 +115,7 @@ impl Drop for AutoreleasePool {
    }
 }
 
-static BLOCK_DESC: BlockDescriptor = BlockDescriptor {
+pub(super) static BLOCK_DESC: BlockDescriptor = BlockDescriptor {
    reserved: 0,
    size:     std::mem::size_of::<GlobalBlock>(),
 };
@@ -131,23 +128,16 @@ static KEY_DOWN_BLOCK: GlobalBlock = GlobalBlock {
    descriptor: &BLOCK_DESC,
 };
 
-static RESIGN_ACTIVE_BLOCK: NotifyBlock = NotifyBlock {
-   isa:        unsafe { &_NSConcreteGlobalBlock as *const c_void },
-   flags:      BLOCK_IS_GLOBAL,
-   reserved:   0,
-   invoke:     resign_active_invoke,
-   descriptor: &BLOCK_DESC,
-};
-
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+static PENDING_BLUR_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
-unsafe fn sel(name: &CStr) -> *mut c_void {
+pub(super) unsafe fn sel(name: &CStr) -> *mut c_void {
    unsafe { sel_registerName(name.as_ptr()) }
 }
 
 #[inline]
-unsafe fn msg0_ptr(obj: *mut c_void, s: &CStr) -> *mut c_void {
+pub(super) unsafe fn msg0_ptr(obj: *mut c_void, s: &CStr) -> *mut c_void {
    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
       unsafe { std::mem::transmute(objc_msgSend as *const ()) };
    unsafe { f(obj, sel(s)) }
@@ -207,7 +197,7 @@ unsafe fn nsstring_to_rust(ns: *mut c_void) -> Option<String> {
    unsafe { nsstring_to_rust_capped(ns, MAX_INPUT_BYTES * 4) }
 }
 
-unsafe fn rust_to_nsstring(s: &str) -> *mut c_void {
+pub(super) unsafe fn rust_to_nsstring(s: &str) -> *mut c_void {
    let Ok(c) = CString::new(s) else {
       return ptr::null_mut();
    };
@@ -272,10 +262,6 @@ unsafe fn edit_shortcut_for_event(ns_event: *mut c_void, key_code: u16) -> Optio
    map_edit_shortcut(chars.as_deref(), key_code)
 }
 
-unsafe extern "C" fn resign_active_invoke(_block: *const c_void, _note: *mut c_void) {
-   let _ = std::panic::catch_unwind(keybinds::clear_all_held_keys);
-}
-
 unsafe fn active_key_window() -> *mut c_void {
    // SAFETY: Queries `NSApplication` class on the main thread.
    let app_cls = unsafe { objc_getClass(c"NSApplication".as_ptr()) };
@@ -302,6 +288,17 @@ unsafe extern "C" fn key_down_monitor_invoke(
    }
    std::panic::catch_unwind(|| unsafe {
       let evt_type = msg0_u64(ns_event, c"type");
+      if evt_type == NSEVENT_TYPE_LEFT_MOUSE_DOWN || evt_type == NSEVENT_TYPE_RIGHT_MOUSE_DOWN {
+         if has_any_focus() {
+            PENDING_BLUR_GEN.store(focus_gen(), Ordering::Release);
+            dispatch_async_f(
+               &_dispatch_main_q as *const c_void,
+               ptr::null_mut(),
+               blur_if_unchanged_main,
+            );
+         }
+         return ns_event;
+      }
       if evt_type == NSEVENT_TYPE_OTHER_MOUSE_DOWN {
          // NoMiddleClickPaste: swallow middle mouse button (buttonNumber == 2)
          // when active.
@@ -426,49 +423,6 @@ unsafe extern "C" fn key_down_monitor_invoke(
    .unwrap_or(ns_event)
 }
 
-unsafe fn register_resign_active_observer() {
-   // SAFETY: Called on the main queue inside an active autorelease pool.
-   let nc_cls = unsafe { objc_getClass(c"NSNotificationCenter".as_ptr()) };
-   if nc_cls.is_null() {
-      return;
-   }
-   // SAFETY: `nc_cls` is `NSNotificationCenter`; `defaultCenter` returns `id`.
-   let nc = unsafe { msg0_ptr(nc_cls, c"defaultCenter") };
-   // SAFETY: Converts a static UTF-8 notification name to an autoreleased
-   // `NSString*`.
-   let name = unsafe { rust_to_nsstring("NSApplicationDidResignActiveNotification") };
-   if nc.is_null() || name.is_null() {
-      return;
-   }
-   // SAFETY: Matches `-[NSNotificationCenter
-   // addObserverForName:object:queue:usingBlock:]` (`(id, id, id, block) ->
-   // id`) on the main thread.
-   let f: unsafe extern "C" fn(
-      *mut c_void,
-      *mut c_void,
-      *mut c_void,
-      *mut c_void,
-      *mut c_void,
-      *const c_void,
-   ) -> *mut c_void = unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-   // SAFETY: `nc` and `name` are live Objective-C objects in this autorelease
-   // pool, `object`/`queue` may be nil, and `RESIGN_ACTIVE_BLOCK` is `'static`
-   // with matching `(id) -> void` block signature.
-   let observer = unsafe {
-      f(
-         nc,
-         sel(c"addObserverForName:object:queue:usingBlock:"),
-         name,
-         ptr::null_mut(),
-         ptr::null_mut(),
-         (&raw const RESIGN_ACTIVE_BLOCK).cast(),
-      )
-   };
-   if observer.is_null() {
-      log::warn!("native_input: failed to register NSApplicationDidResignActiveNotification");
-   }
-}
-
 unsafe extern "C" fn register_monitor_main(_ctx: *mut c_void) {
    let _ = std::panic::catch_unwind(|| unsafe {
       let _pool = AutoreleasePool::new();
@@ -479,7 +433,9 @@ unsafe extern "C" fn register_monitor_main(_ctx: *mut c_void) {
          let monitor = f(
             cls,
             sel(c"addLocalMonitorForEventsMatchingMask:handler:"),
-            NSEVENT_MASK_KEY_DOWN
+            NSEVENT_MASK_LEFT_MOUSE_DOWN
+               | NSEVENT_MASK_RIGHT_MOUSE_DOWN
+               | NSEVENT_MASK_KEY_DOWN
                | NSEVENT_MASK_KEY_UP
                | NSEVENT_MASK_FLAGS_CHANGED
                | NSEVENT_MASK_OTHER_MOUSE_DOWN,
@@ -491,7 +447,16 @@ unsafe extern "C" fn register_monitor_main(_ctx: *mut c_void) {
             );
          }
       }
-      register_resign_active_observer();
+      macos_notify::observe_all();
+   });
+}
+
+unsafe extern "C" fn blur_if_unchanged_main(_ctx: *mut c_void) {
+   let _ = std::panic::catch_unwind(|| {
+      let gen = PENDING_BLUR_GEN.swap(0, Ordering::AcqRel);
+      if blur_if_unchanged(gen) {
+         crate::settings::refresh_cached_ui();
+      }
    });
 }
 

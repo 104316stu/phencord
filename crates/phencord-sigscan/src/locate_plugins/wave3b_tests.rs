@@ -805,6 +805,7 @@ fn resolves_all_wave3b_targets_across_formats_and_layout_shifts() {
          assert_eq!(sigs.media_pip_gate_1_rva, at("pip_gate_1"), "{ctx}");
          assert_eq!(sigs.media_pip_gate_2_rva, at("pip_gate_2"), "{ctx}");
          assert_eq!(sigs.media_pip_gate_3_rva, at("pip_gate_3"), "{ctx}");
+         assert_eq!(sigs.media_pip_settings_rva, at("pip_pref"), "{ctx}");
          assert_eq!(sigs.voice_msg_recording_gate_rva, at("voice_gate"), "{ctx}");
          assert_eq!(sigs.voice_msg_recording_exp_rva, at("voice_exp"), "{ctx}");
          assert_eq!(
@@ -861,7 +862,7 @@ fn resolves_all_wave3b_targets_across_formats_and_layout_shifts() {
             at("channel_attach_open"),
             "{ctx}"
          );
-         assert_eq!(sigs.resolved_count(), 20, "{ctx}");
+         assert_eq!(sigs.resolved_count(), 21, "{ctx}");
       }
    }
 }
@@ -900,6 +901,7 @@ fn fails_closed_on_ambiguous_wave3b_candidates() {
       assert_eq!(sigs.media_pip_gate_1_rva, None, "{ctx}");
       assert_eq!(sigs.media_pip_gate_2_rva, None, "{ctx}");
       assert_eq!(sigs.media_pip_gate_3_rva, None, "{ctx}");
+      assert_eq!(sigs.media_pip_settings_rva, None, "{ctx}");
       assert_eq!(sigs.voice_msg_recording_gate_rva, None, "{ctx}");
       assert_eq!(sigs.voice_msg_recording_exp_rva, None, "{ctx}");
       assert_eq!(sigs.avatar_zoom_slider_rva, None, "{ctx}");

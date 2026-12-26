@@ -45,14 +45,14 @@ pub struct NoTrackSettings {
    #[setting(
       key = "disableAnalytics",
       label = "Disable Analytics",
-      description = "Block Discord's analytics (science) and metrics uploads",
+      description = "Block usage statistics, and clean Discord links in your messages",
       default = true
    )]
    pub disable_analytics: bool,
    #[setting(
       key = "enableSentry",
       label = "Enable Sentry",
-      description = "Allow Sentry crash reporting (disabled by default)",
+      description = "Let Discord send crash reports",
       default = false,
       requires_restart = true
    )]
@@ -73,7 +73,7 @@ impl Default for NoTrackSettings {
 #[phencord_sdk::plugin_v2(
     id = "noTrack",
     name = "NoTrack",
-    description = "Disable Discord's tracking (analytics/'science'), metrics and Sentry crash reporting",
+    description = "Stops Discord from sending usage statistics and crash reports about you, and takes tracking parts out of Discord links in messages you send",
     authors = ["aerosstube"],
     tags = ["Privacy", "Utility"],
     default_enabled = true,

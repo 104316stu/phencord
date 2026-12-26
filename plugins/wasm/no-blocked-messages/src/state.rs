@@ -8,10 +8,6 @@ use std::collections::{
    VecDeque,
 };
 
-use phencord_sdk::{
-   UiAncestorInfo,
-   UiNodeSnapshot,
-};
 use serde::Deserialize;
 
 pub use crate::decode::{
@@ -28,14 +24,6 @@ pub(crate) use crate::decode::{
 pub const MAX_TRACKED_MESSAGES: usize = 4096;
 const MAX_PROTO_B64_LEN: usize = 256 * 1024;
 const RELATIONSHIP_TYPE_BLOCKED: u64 = 2;
-
-const MESSAGE_PREFIXES: &[&str] = &[
-   "message-row-",
-   "message-header-",
-   "message-author-",
-   "message-content-",
-   "chat-row-",
-];
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ProtoUpdateSettings {
@@ -160,11 +148,8 @@ impl BlockedState {
       self.blocked_users.contains(uid) || (apply_to_ignored && self.ignored_users.contains(uid))
    }
 
-   pub(crate) fn should_hide_message(&self, msg_id: u64, apply_to_ignored: bool) -> bool {
-      self
-         .msg_authors
-         .get(&msg_id)
-         .is_some_and(|&uid| self.should_hide_author(uid, apply_to_ignored))
+   pub(crate) fn author_of(&self, msg_id: u64) -> Option<u64> {
+      self.msg_authors.get(&msg_id).copied()
    }
 
    pub(crate) fn record_message_author(&mut self, msg_id: u64, author_id: u64) -> bool {
@@ -272,7 +257,7 @@ pub(crate) fn is_valid_preloaded_proto_update(payload: &ProtoUpdatePayload) -> b
 
 /// Builds root marker CSS without unsupported Electron DOM selectors
 /// (`[class*=...]`, `:has(...)`). Actual row hiding runs via `UiOp::Hide` on
-/// verified `message-row-` / `chat-row-` anchors.
+/// the rows of the messages.
 pub fn build_css(apply_to_ignored: bool) -> String {
    if apply_to_ignored {
       ":root { --phencord-no-blocked-messages: 1; --phencord-no-blocked-messages-ignored: 1; }\n"
@@ -280,44 +265,4 @@ pub fn build_css(apply_to_ignored: bool) -> String {
    } else {
       ":root { --phencord-no-blocked-messages: 1; }\n".to_owned()
    }
-}
-
-fn parse_prefixed_u64(s: &str, prefix: &str) -> Option<u64> {
-   let head = s.strip_prefix(prefix)?.split(['-', '.']).next()?;
-   if head.is_empty() || !head.bytes().all(|b| b.is_ascii_digit()) {
-      return None;
-   }
-   head.parse::<u64>().ok().filter(|&n| n != 0)
-}
-
-fn ancestor_message_id(ancestors: &[UiAncestorInfo]) -> Option<u64> {
-   for anc in ancestors {
-      for field in [anc.id_name.as_deref(), anc.automation_id.as_deref()]
-         .into_iter()
-         .flatten()
-      {
-         for prefix in MESSAGE_PREFIXES {
-            if let Some(id) = parse_prefixed_u64(field, prefix) {
-               return Some(id);
-            }
-         }
-      }
-      if anc.id_name.as_deref() == Some("msg") {
-         if let Some(id) = anc.id_number.filter(|&n| n != 0) {
-            return Some(id);
-         }
-      }
-   }
-   None
-}
-
-pub(crate) fn node_message_id(node: &UiNodeSnapshot) -> Option<u64> {
-   [node.id_name.as_deref(), node.automation_id.as_deref()]
-      .into_iter()
-      .flatten()
-      .find_map(|field| {
-         parse_prefixed_u64(field, "message-row-")
-            .or_else(|| parse_prefixed_u64(field, "chat-row-"))
-      })
-      .or_else(|| ancestor_message_id(&node.ancestors))
 }

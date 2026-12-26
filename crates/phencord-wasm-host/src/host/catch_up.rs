@@ -8,11 +8,21 @@ use std::sync::{
    atomic::Ordering,
 };
 
-use phencord_sdk::types::GatewayEvent;
+use phencord_sdk::{
+   types::{
+      GatewayEvent,
+      Grant,
+   },
+   types_v2::ImplementedHooks,
+};
 
 use super::{
+   inbox::Message,
    live::LivePlugins,
-   slot::PluginSlot,
+   slot::{
+      PluginSlot,
+      lock,
+   },
 };
 use crate::session::{
    MAX_PART_BYTES,
@@ -65,6 +75,23 @@ impl LivePlugins {
             let events = self.session.events().into_iter();
             events.flat_map(|event| self.parts_of(event)).collect()
          }));
+      }
+   }
+
+   /// Keeps a message Discord reads for plugins that start later. Discord does
+   /// not read it again while it shows its channel.
+   pub fn remember_message(&self, payload_json: &str) {
+      lock(&self.heard).push(payload_json);
+   }
+
+   /// Tells `slot`, which runs from now on, about the messages from before.
+   pub(super) fn tell_messages(&self, slot: &PluginSlot) {
+      if !slot.listens(Grant::IncomingMessage, ImplementedHooks::INCOMING_MESSAGE) {
+         return;
+      }
+      let messages = lock(&self.heard).messages();
+      for message in messages {
+         slot.push(Message::Heard(message));
       }
    }
 

@@ -349,9 +349,10 @@ impl<'a> UiText<'a> {
       true
    }
 
-   /// Replaces the whole text. With several differently styled runs the styles
-   /// are spread over the new text in proportion; returns `false` (and changes
-   /// nothing) when that is impossible.
+   /// Replaces the whole text. With several differently styled runs those at
+   /// the end that stay the same keep their words, the other styles are spread
+   /// over the rest in proportion; returns `false` (and changes nothing) when
+   /// that is impossible.
    pub fn set_text(&mut self, text: &str) -> bool {
       let Some(lens) = self.run_lens() else {
          return false;
@@ -359,7 +360,7 @@ impl<'a> UiText<'a> {
       if lens.iter().sum::<usize>() != self.text().len() {
          return false;
       }
-      match spread_runs(&lens, text) {
+      match runs_of_changed(&lens, self.text(), text) {
          Some(new) => self.replace(text, &new),
          None => false,
       }
@@ -481,6 +482,27 @@ pub(super) unsafe fn apply_text_color(model: *mut u8, hsla: [f32; 4]) -> bool {
       }
    }
    true
+}
+
+/// New run lengths for `new` in place of `old`. The runs at the end that say
+/// the same in both stay, as " are typing..." does when names come before it.
+fn runs_of_changed(lens: &[usize], old: &str, new: &str) -> Option<Vec<usize>> {
+   let mut same = 0;
+   let kept = lens
+      .iter()
+      .skip(1)
+      .rev()
+      .take_while(|&&len| {
+         let end = old.get(old.len() - same - len..);
+         let stays = end.is_some_and(|end| new.len() > end.len() && new.ends_with(end));
+         same += if stays { len } else { 0 };
+         stays
+      })
+      .count();
+   let (changed, kept) = lens.split_at(lens.len() - kept);
+   let mut out = spread_runs(changed, &new[..new.len() - same])?;
+   out.extend(kept);
+   Some(out)
 }
 
 /// New run lengths for `text` that keep the old proportions, every run at least

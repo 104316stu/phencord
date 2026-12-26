@@ -15,7 +15,6 @@ use api::{
    MAX_USER_DECORS,
    PresetDecoration,
    clamp_tooltip,
-   is_snowflake,
    parse_presets_response,
    parse_user_decorations_map,
    user_decoration_url,
@@ -43,78 +42,46 @@ use phencord_sdk::{
    UiColor,
    UiElement,
    UiLeafElement,
-   UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
    UiSurfaceKind,
    UiTarget,
    UiTextSpec,
+   profile::{
+      OpenProfile,
+      Profile,
+   },
 };
 
 const MAX_IN_FLIGHT_HTTP: usize = 2;
 const RATE_LIMIT_BACKOFF_MS: u64 = 15_000;
 const ACTION_AUTH: &str = "decor.auth";
 const BADGE_ID: &str = "decor-active";
-const PROFILE_PREFIXES: &[&str] = &["profile-body-", "user-profile-", "member-row-"];
 
-/// Exact 2 catalog settings from `plugins/catalog/entries_a.rs`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings)]
 pub struct DecorSettings {
    #[setting(
       key = "changeDecoration",
       label = "Change Decoration",
-      description = "",
+      description = "Code or cdn.decor.fieryflames.dev link of a decoration. It only adds Decor Active to your profile, with Agreed To Guidelines on.",
       default = "",
-      placeholder = "Decor preset hash or asset URL",
+      placeholder = "https://cdn.decor.fieryflames.dev/...",
       requires_restart = false
    )]
    pub change_decoration:    String,
    #[setting(
       key = "agreedToGuidelines",
       label = "Agreed To Guidelines",
-      description = "Agreed to guidelines",
+      description = "Agree to Decor's guidelines. This hides the line about them on your profile and lets Change Decoration work.",
       default = false,
       requires_restart = false
    )]
    pub agreed_to_guidelines: bool,
 }
 
-/// Single verified `"profile-body"` anchor (no nested duplicate targets).
+/// Profile body and DM-sidebar username anchors.
 pub fn decor_ui_targets() -> Vec<UiTarget> {
-   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-      "profile-body".to_owned(),
-   ))]
-}
-
-fn resolve_profile_user_id(node: &UiNodeSnapshot) -> Option<String> {
-   if let Some(n) = node.id_number.filter(|&n| n != 0) {
-      let s = n.to_string();
-      if is_snowflake(&s) {
-         return Some(s);
-      }
-   }
-   for anc in &node.ancestors {
-      for raw in [anc.id_name.as_deref(), anc.automation_id.as_deref()]
-         .into_iter()
-         .flatten()
-      {
-         for prefix in PROFILE_PREFIXES {
-            if let Some(rest) = raw.strip_prefix(prefix) {
-               let head = rest.split(['-', '.']).next().unwrap_or("");
-               if is_snowflake(head) {
-                  return Some(head.to_owned());
-               }
-            }
-         }
-      }
-      if let Some(n) = anc.id_number.filter(|&n| n != 0) {
-         let s = n.to_string();
-         if is_snowflake(&s) {
-            return Some(s);
-         }
-      }
-   }
-   None
+   OpenProfile::targets()
 }
 
 fn build_css(settings: &DecorSettings, preset_count: usize) -> String {
@@ -140,7 +107,7 @@ enum PendingKind {
 #[phencord_sdk::plugin_v2(
     id = "decor",
     name = "Decor",
-    description = "Create and use your own custom avatar decorations, or pick your favorite from the presets.",
+    description = "Shows a small Decor label on profiles of people who use the Decor service",
     authors = ["aerosstube"],
     tags = ["Appearance", "Customisation"],
     default_enabled = false,
@@ -156,6 +123,7 @@ pub struct Decor {
    user_decorations: BoundedCache<Option<String>>,
    pending_http:     BTreeMap<u64, PendingKind>,
    backoff_until_ms: Option<u64>,
+   profile:          OpenProfile,
 }
 
 impl Default for Decor {
@@ -166,6 +134,7 @@ impl Default for Decor {
          user_decorations: BoundedCache::new(MAX_USER_DECORS),
          pending_http:     BTreeMap::new(),
          backoff_until_ms: None,
+         profile:          OpenProfile::default(),
       }
    }
 }
@@ -266,6 +235,7 @@ impl PluginV2 for Decor {
       self.pending_http.clear();
       self.presets.clear();
       self.user_decorations.clear();
+      self.profile = OpenProfile::default();
       self.backoff_until_ms = None;
       let _ = cx.ui_tap().set_ui_targets(&[]);
       let _ = cx.ui().remove_badge(BADGE_ID);
@@ -290,19 +260,25 @@ impl PluginV2 for Decor {
       if !self.enabled {
          return Vec::new();
       }
-      let anchor = node.id_name.as_deref().or(node.automation_id.as_deref());
-      if anchor != Some("profile-body") {
+      if let Some(changed) = self.profile.name(node) {
+         if changed {
+            let _ = cx.ui().request_refresh();
+         }
          return Vec::new();
       }
-      let Some(uid) = resolve_profile_user_id(node) else {
+      let Some(Profile {
+         user_id: uid,
+         beside_dm,
+      }) = self.profile.body(node)
+      else {
          return Vec::new();
       };
       if !self.user_decorations.contains_key(&uid) {
          self.maybe_fetch_user(cx, &uid);
       }
       let settings = cx.settings().clone();
+      let is_own = cx.gateway().is_own_account(&uid).unwrap_or(false);
       let active_url = self.user_decoration_url(&uid).or_else(|| {
-         let is_own = cx.gateway().is_own_account(&uid).unwrap_or(false);
          (settings.agreed_to_guidelines && is_own)
             .then(|| validate_decoration_target(&settings.change_decoration))
             .flatten()
@@ -325,7 +301,7 @@ impl PluginV2 for Decor {
             bold:         false,
             tooltip:      Some(tip),
          }));
-      } else if !settings.agreed_to_guidelines {
+      } else if is_own && !settings.agreed_to_guidelines {
          children.push(UiLeafElement::Text(UiTextSpec {
             text:         "Agree to Decor guidelines to customize.".to_owned(),
             color:        Some(UiColor::SemanticToken("muted".to_owned())),
@@ -336,16 +312,22 @@ impl PluginV2 for Decor {
             )),
          }));
       }
-      children.push(UiLeafElement::Button(UiButtonSpec {
-         action_id:    ACTION_AUTH.to_owned(),
-         label:        "Authorize Decor".to_owned(),
-         tooltip:      Some(clamp_tooltip("Open Decor OAuth authorization in browser")),
-         target_id:    None,
-         payload_json: None,
-      }));
-      vec![UiOp::PushElement(UiElement::Row(UiBoxSpec {
+      if is_own {
+         children.push(UiLeafElement::Button(UiButtonSpec {
+            action_id:    ACTION_AUTH.to_owned(),
+            label:        "Authorize Decor".to_owned(),
+            tooltip:      Some(clamp_tooltip("Open Decor OAuth authorization in browser")),
+            target_id:    None,
+            payload_json: None,
+         }));
+      }
+      if children.is_empty() {
+         return Vec::new();
+      }
+      // Beside each other the text and the button are wider than a profile.
+      vec![UiOp::PushElement(UiElement::Column(UiBoxSpec {
          gap_px: Some(6.0),
-         padding_px: Some(4.0),
+         padding_px: Some(if beside_dm { 12.0 } else { 4.0 }),
          children,
       }))]
    }

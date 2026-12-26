@@ -41,6 +41,7 @@ use super::{
    unique_tag,
    validate_sha256_hex,
 };
+use crate::wasm_bundle::rename_with_retry;
 
 const PROGRESS_EMIT_STEP: u64 = 256 * 1024;
 
@@ -347,7 +348,7 @@ pub(super) fn swap_staged_into_dest(staging: &Path, dest_dir: &Path, backup: &Pa
    let (clean_dest, _) = normalize_dest_path(dest_dir)?;
    let had_existing = ensure_dest_replaceable(&clean_dest)?;
    if had_existing {
-      fs::rename(&clean_dest, backup).with_context(|| {
+      rename_with_retry(&clean_dest, backup).with_context(|| {
          format!(
             "failed to move existing {} to backup {}",
             clean_dest.display(),
@@ -356,9 +357,9 @@ pub(super) fn swap_staged_into_dest(staging: &Path, dest_dir: &Path, backup: &Pa
       })?;
    }
 
-   if let Err(err) = fs::rename(staging, &clean_dest) {
+   if let Err(err) = rename_with_retry(staging, &clean_dest) {
       if had_existing {
-         let _ = fs::rename(backup, &clean_dest);
+         let _ = rename_with_retry(backup, &clean_dest);
       }
       return Err(err).with_context(|| {
          format!(
@@ -394,6 +395,7 @@ pub(super) fn verify_extract_and_swap_from_reader<R: Read>(
       max_decompressed_bytes,
       max_entries,
       &mut |_, _| {},
+      || Ok(()),
    )
 }
 
@@ -407,6 +409,7 @@ pub(super) fn verify_extract_and_swap_from_reader_with_progress<R: Read>(
    max_decompressed_bytes: u64,
    max_entries: usize,
    on_progress: &mut dyn FnMut(u64, Option<u64>),
+   before_swap: impl FnOnce() -> Result<()>,
 ) -> Result<PathBuf> {
    let (clean_dest, parent) = normalize_dest_path(dest_dir)?;
    let _ = ensure_dest_replaceable(&clean_dest)?;
@@ -439,6 +442,7 @@ pub(super) fn verify_extract_and_swap_from_reader_with_progress<R: Read>(
    extract_verified_brotli_tar(&archive_tmp, &staging, max_decompressed_bytes, max_entries)?;
 
    // Step 3: Safe backup swap with rollback on failure.
+   before_swap()?;
    swap_staged_into_dest(&staging, &clean_dest, &backup)?;
    staging_guard.disarm();
 

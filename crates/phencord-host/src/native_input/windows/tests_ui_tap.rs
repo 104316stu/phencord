@@ -8,7 +8,6 @@
 
 use std::{
    ffi::c_void,
-   ptr,
    time::{
       Duration,
       Instant,
@@ -21,6 +20,7 @@ use super::tests::{
    TestEnv,
    WS_POPUP_VISIBLE,
    attached,
+   open_unseen,
    pump,
    pump_timers,
 };
@@ -30,20 +30,6 @@ const WS_POPUP_HIDDEN: u32 = 0x8000_0000;
 
 #[link(name = "user32")]
 unsafe extern "system" {
-   fn CreateWindowExW(
-      ex_style: u32,
-      class_name: *const u16,
-      window_name: *const u16,
-      style: u32,
-      x: i32,
-      y: i32,
-      width: i32,
-      height: i32,
-      parent: *mut c_void,
-      menu: *mut c_void,
-      instance: *mut c_void,
-      param: *mut c_void,
-   ) -> *mut c_void;
    fn DestroyWindow(hwnd: *mut c_void) -> i32;
    fn SetActiveWindow(hwnd: *mut c_void) -> *mut c_void;
    fn ShowWindow(hwnd: *mut c_void, cmd_show: i32) -> i32;
@@ -55,35 +41,11 @@ struct PopoutWindow(*mut c_void);
 
 impl PopoutWindow {
    fn open() -> Self {
-      Self::with_style(WS_POPUP_VISIBLE)
+      Self(open_unseen(WS_POPUP_VISIBLE))
    }
 
    fn open_hidden() -> Self {
-      Self::with_style(WS_POPUP_HIDDEN)
-   }
-
-   fn with_style(style: u32) -> Self {
-      let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-      let null = ptr::null_mut();
-      // SAFETY: `STATIC` is a system class and `class` is NUL-terminated.
-      let hwnd = unsafe {
-         CreateWindowExW(
-            0,
-            class.as_ptr(),
-            ptr::null(),
-            style,
-            0,
-            0,
-            1,
-            1,
-            null,
-            null,
-            null,
-            null,
-         )
-      };
-      assert!(!hwnd.is_null(), "{}", std::io::Error::last_os_error());
-      Self(hwnd)
+      Self(open_unseen(WS_POPUP_HIDDEN))
    }
 
    fn activate(&self) {

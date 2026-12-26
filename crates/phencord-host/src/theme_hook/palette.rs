@@ -36,7 +36,6 @@ pub struct LivePalette {
    pub card_bg_subtle:   Hsla,
    pub input_bg:         Hsla,
    pub modal_bg:         Hsla,
-   pub modal_footer_bg:  Hsla,
    pub scrim_bg:         Hsla,
    pub card_border:      Hsla,
    pub modal_border:     Hsla,
@@ -62,6 +61,9 @@ pub struct LivePalette {
    /// Of the dots for people who are online, and offline.
    pub online:           Hsla,
    pub offline:          Hsla,
+   pub accent:           Hsla,
+   /// Text and icons on `accent`.
+   pub on_accent:        Hsla,
 }
 
 impl Default for LivePalette {
@@ -78,7 +80,6 @@ impl Default for LivePalette {
          card_bg_subtle:   [0.0, 0.0, 0.04, 1.0],
          input_bg:         [0.0, 0.0, 0.03, 1.0],
          modal_bg:         [0.0, 0.0, 0.08, 1.0],
-         modal_footer_bg:  [0.0, 0.0, 0.05, 1.0],
          scrim_bg:         [0.0, 0.0, 0.0, 0.72],
          card_border:      [0.0, 0.0, 1.0, 0.10],
          modal_border:     [0.0, 0.0, 1.0, 0.14],
@@ -98,11 +99,13 @@ impl Default for LivePalette {
          icon_hover:       [0.0, 0.0, 1.0, 1.0],
          online:           [0.393, 0.44, 0.43, 1.0],
          offline:          [0.645, 0.04, 0.63, 1.0],
+         accent:           [0.653, 0.86, 0.65, 1.0],
+         on_accent:        [0.0, 0.0, 1.0, 1.0],
       }
    }
 }
 
-const PAL_SLOTS: usize = 29;
+const PAL_SLOTS: usize = 30;
 const PAL_TEXT_PRIMARY: usize = 0;
 const PAL_TEXT_STRONG: usize = 1;
 const PAL_TEXT_MUTED: usize = 2;
@@ -112,26 +115,27 @@ const PAL_CARD_BG: usize = 5;
 const PAL_CARD_SUBTLE: usize = 6;
 const PAL_INPUT_BG: usize = 7;
 const PAL_MODAL_BG: usize = 8;
-const PAL_MODAL_FOOTER_BG: usize = 9;
-const PAL_SCRIM_BG: usize = 10;
-const PAL_CARD_BORDER: usize = 11;
-const PAL_MODAL_BORDER: usize = 12;
-const PAL_DIVIDER: usize = 13;
-const PAL_WARN_BG: usize = 14;
-const PAL_WARN_BORDER: usize = 15;
-const PAL_TEXT_VOICE: usize = 16;
-const PAL_INPUT_BORDER: usize = 17;
-const PAL_INPUT_HINT: usize = 18;
-const PAL_ITEM_TEXT: usize = 19;
-const PAL_ITEM_TEXT_HOVER: usize = 20;
-const PAL_ITEM_TEXT_ACTIVE: usize = 21;
-const PAL_ITEM_BG_HOVER: usize = 22;
-const PAL_ITEM_BG_ACTIVE: usize = 23;
-const PAL_LIGHTBOX: usize = 24;
-const PAL_ICON: usize = 25;
-const PAL_ICON_HOVER: usize = 26;
-const PAL_ONLINE: usize = 27;
-const PAL_OFFLINE: usize = 28;
+const PAL_SCRIM_BG: usize = 9;
+const PAL_CARD_BORDER: usize = 10;
+const PAL_MODAL_BORDER: usize = 11;
+const PAL_DIVIDER: usize = 12;
+const PAL_WARN_BG: usize = 13;
+const PAL_WARN_BORDER: usize = 14;
+const PAL_TEXT_VOICE: usize = 15;
+const PAL_INPUT_BORDER: usize = 16;
+const PAL_INPUT_HINT: usize = 17;
+const PAL_ITEM_TEXT: usize = 18;
+const PAL_ITEM_TEXT_HOVER: usize = 19;
+const PAL_ITEM_TEXT_ACTIVE: usize = 20;
+const PAL_ITEM_BG_HOVER: usize = 21;
+const PAL_ITEM_BG_ACTIVE: usize = 22;
+const PAL_LIGHTBOX: usize = 23;
+const PAL_ICON: usize = 24;
+const PAL_ICON_HOVER: usize = 25;
+const PAL_ONLINE: usize = 26;
+const PAL_OFFLINE: usize = 27;
+const PAL_ACCENT: usize = 28;
+const PAL_ON_ACCENT: usize = 29;
 
 const PAL_CANDIDATES: [&[&str]; PAL_SLOTS] = [
    &["text-default", "text-strong"],
@@ -163,12 +167,6 @@ const PAL_CANDIDATES: [&[&str]; PAL_SLOTS] = [
       "background-base-low",
       "background-primary",
    ],
-   &[
-      "modal-footer-background",
-      "background-surface-higher",
-      "background-base-lower",
-      "background-secondary",
-   ],
    &["background-scrim", "backdrop-lightbox"],
    &["border-subtle", "border-muted", "border-normal"],
    &["border-normal", "border-strong", "border-subtle"],
@@ -191,6 +189,12 @@ const PAL_CANDIDATES: [&[&str]; PAL_SLOTS] = [
    &["interactive-icon-hover"],
    &["status-online", "icon-status-online"],
    &["icon-status-offline", "text-status-offline"],
+   &[
+      "control-primary-background-default",
+      "background-brand",
+      "brand-500",
+   ],
+   &["control-primary-text-default"],
 ];
 
 static PALETTE_OFFSETS: OnceLock<[Option<usize>; PAL_SLOTS]> = OnceLock::new();
@@ -425,10 +429,6 @@ pub fn live_palette() -> LivePalette {
    if modal_bg[3] < 0.94 {
       modal_bg[3] = 0.98;
    }
-   let mut modal_footer_bg = slot_hsla(PAL_MODAL_FOOTER_BG, modal_bg);
-   if modal_footer_bg[3] < 0.94 {
-      modal_footer_bg[3] = 0.98;
-   }
    let scrim_raw = PALETTE_RGBA[PAL_SCRIM_BG].load(Ordering::Relaxed);
    let scrim_bg = if scrim_raw != 0 {
       let mut s = rgba_u32_to_hsla(scrim_raw);
@@ -481,7 +481,6 @@ pub fn live_palette() -> LivePalette {
       card_bg_subtle: slot_hsla(PAL_CARD_SUBTLE, def.card_bg_subtle),
       input_bg: slot_hsla(PAL_INPUT_BG, def.input_bg),
       modal_bg,
-      modal_footer_bg,
       scrim_bg,
       card_border,
       modal_border: slot_hsla(PAL_MODAL_BORDER, def.modal_border),
@@ -501,6 +500,8 @@ pub fn live_palette() -> LivePalette {
       icon_hover: slot_hsla(PAL_ICON_HOVER, def.icon_hover),
       online: slot_hsla(PAL_ONLINE, def.online),
       offline: slot_hsla(PAL_OFFLINE, def.offline),
+      accent: slot_hsla(PAL_ACCENT, def.accent),
+      on_accent: slot_hsla(PAL_ON_ACCENT, def.on_accent),
    }
 }
 
@@ -562,5 +563,48 @@ mod tests {
       assert_eq!(hsla_to_rgb_u32([0.5, 0.5, 0.5, 0.0]), None);
       assert_eq!(hsla_to_rgb_u32([f32::NAN, 0.5, 0.5, 1.0]), None);
       assert_eq!(hsla_to_rgba_u32([0.5, f32::INFINITY, 0.5, 1.0]), None);
+   }
+
+   #[test]
+   fn live_palette_reads_accent_and_on_accent_with_fallback_defaults() {
+      let _guard = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let prev_accent = PALETTE_RGBA[PAL_ACCENT].load(Ordering::Relaxed);
+      let prev_on_accent = PALETTE_RGBA[PAL_ON_ACCENT].load(Ordering::Relaxed);
+
+      // Candidates match Discord's primary button tokens.
+      assert_eq!(PAL_CANDIDATES[PAL_ACCENT], &[
+         "control-primary-background-default",
+         "background-brand",
+         "brand-500"
+      ]);
+      assert_eq!(PAL_CANDIDATES[PAL_ON_ACCENT], &[
+         "control-primary-text-default"
+      ]);
+
+      let def = LivePalette::default();
+      // Zero and transparent values fall back to defaults.
+      for raw in [0u32, 0xFF7A_3C00] {
+         PALETTE_RGBA[PAL_ACCENT].store(raw, Ordering::Relaxed);
+         PALETTE_RGBA[PAL_ON_ACCENT].store(raw, Ordering::Relaxed);
+         let pal = live_palette();
+         assert_eq!(pal.accent, def.accent, "raw={raw:#010x}");
+         assert_eq!(pal.on_accent, def.on_accent, "raw={raw:#010x}");
+      }
+
+      // Opaque live colors are converted and returned as HSLA.
+      let accent_rgba = 0xFF7A_3CFFu32;
+      let on_accent_rgba = 0x1014_18FFu32;
+      PALETTE_RGBA[PAL_ACCENT].store(accent_rgba, Ordering::Relaxed);
+      PALETTE_RGBA[PAL_ON_ACCENT].store(on_accent_rgba, Ordering::Relaxed);
+      let pal = live_palette();
+      assert_eq!(pal.accent, rgba_u32_to_hsla(accent_rgba));
+      assert_eq!(pal.on_accent, rgba_u32_to_hsla(on_accent_rgba));
+      assert_eq!(hsla_to_rgba_u32(pal.accent), Some(accent_rgba));
+      assert_eq!(hsla_to_rgba_u32(pal.on_accent), Some(on_accent_rgba));
+
+      PALETTE_RGBA[PAL_ACCENT].store(prev_accent, Ordering::Relaxed);
+      PALETTE_RGBA[PAL_ON_ACCENT].store(prev_on_accent, Ordering::Relaxed);
    }
 }

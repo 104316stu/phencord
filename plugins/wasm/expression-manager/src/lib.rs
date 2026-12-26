@@ -8,6 +8,7 @@ mod commands;
 mod decode;
 mod decode_gateway;
 mod handlers;
+mod messages;
 
 use cache::ExpressionCache;
 pub use commands::{
@@ -44,6 +45,10 @@ use decode::{
    parse_guild_expressions,
    parse_ready_guild_expressions,
 };
+use messages::{
+   MessageCache,
+   MessagePayload,
+};
 use phencord_sdk::{
    Cx,
    CxV2,
@@ -62,6 +67,7 @@ use phencord_sdk::{
    StoreQuery,
    StoreSnapshotEntry,
    ToastKind,
+   Verdict,
 };
 
 pub const ITEM_COPY_LINK: &str = "phencord-em-copy-link";
@@ -80,7 +86,7 @@ pub struct ExpressionManagerSettings {
    #[setting(
       key = "editAndDelete",
       label = "Edit And Delete",
-      description = "Add Clone Emoji, Rename, and Delete options to expression context menus",
+      description = "Offer to clone emoji, and to rename or delete emoji and stickers, when you right-click a message",
       default = true
    )]
    pub edit_and_delete: bool,
@@ -88,7 +94,7 @@ pub struct ExpressionManagerSettings {
    #[setting(
       key = "stickerCopyAndOpen",
       label = "Sticker Copy And Open",
-      description = "Add \"Copy Sticker Link\" and \"Open Sticker Link\" options to the sticker context menu",
+      description = "Offer to copy the link of a sticker and open its picture when you right-click a message",
       default = true
    )]
    pub sticker_copy_and_open: bool,
@@ -96,7 +102,7 @@ pub struct ExpressionManagerSettings {
    #[setting(
       key = "cloneGuildId",
       label = "Clone Guild ID",
-      description = "Optional server ID to clone emojis into (defaults to the active server)",
+      description = "ID of the server that gets cloned emoji. Empty means the server you have open.",
       default = "",
       placeholder = "123456789012345678"
    )]
@@ -105,7 +111,7 @@ pub struct ExpressionManagerSettings {
    #[setting(
       key = "cloneEmojiName",
       label = "Clone Emoji Name",
-      description = "Optional name (A-Za-z0-9_, 2-32 chars) for cloned emojis",
+      description = "Name for cloned emoji, 2 to 32 letters, numbers or underscores. Empty keeps the old name.",
       default = "",
       placeholder = "my_emoji"
    )]
@@ -114,7 +120,7 @@ pub struct ExpressionManagerSettings {
    #[setting(
       key = "renameValue",
       label = "Rename Value",
-      description = "New name used by Rename Guild Emoji (2-32 ASCII chars) and Rename Guild Sticker (2-30 chars)",
+      description = "New name for an emoji or sticker that you rename from the right-click menu, at least 2 characters",
       default = "",
       placeholder = "new_name"
    )]
@@ -123,7 +129,7 @@ pub struct ExpressionManagerSettings {
    #[setting(
       key = "stickerTagsValue",
       label = "Sticker Tags Value",
-      description = "Emoji or tags used by Rename Guild Sticker (falls back to cached sticker tags)",
+      description = "Emoji or words that help find a sticker, set when you rename it. Empty keeps the old ones.",
       default = "",
       placeholder = "😀"
    )]
@@ -146,13 +152,13 @@ impl Default for ExpressionManagerSettings {
 #[phencord_sdk::plugin_v2(
     id = "expressionManager",
     name = "ExpressionManager",
-    description = "Clone emojis and rename or delete guild emojis & stickers. Adds Copy, Open, and Download options for emojis and stickers",
+    description = "Adds options to the right-click menu of a message that clone its emoji to your server and save, rename or delete its emoji and stickers",
     authors = ["aerosstube"],
     tags = ["Emotes", "Servers"],
     default_enabled = false,
     requires_restart = false,
     deps = [],
-    needs = [Gateway, Notifications, Time],
+    needs = [Gateway, IncomingMessage, Notifications, Time],
     needs_v2 = [
         ContextMenus,
         OpenUrl,
@@ -165,7 +171,7 @@ impl Default for ExpressionManagerSettings {
         DiscordStoreRead,
     ],
     gateway_events = ["READY", "GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"],
-    hooks = [GatewayEvent, MenuContributor, AsyncCallbacks, Keybind],
+    hooks = [GatewayEvent, IncomingMessage, MenuContributor, AsyncCallbacks, Keybind],
 )]
 #[derive(Debug, Default)]
 pub struct ExpressionManager {
@@ -182,6 +188,7 @@ pub struct ExpressionManager {
    pub(crate) pending_clone:         Option<(String, String)>,
    pub(crate) pending_delete:        Option<PendingDelete>,
    pub(crate) cache:                 ExpressionCache,
+   pub(crate) messages:              MessageCache,
 }
 
 impl ExpressionManager {
@@ -229,7 +236,7 @@ impl PluginV2 for ExpressionManager {
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       cx.ui_tap()
-         .register_menu_contributor(&[MenuKind::ExpressionPicker])?;
+         .register_menu_contributor(&[MenuKind::Message, MenuKind::ExpressionPicker])?;
       let s = cx.settings().clone();
       self.sticker_copy_and_open = s.sticker_copy_and_open;
       self.edit_and_delete = s.edit_and_delete;
@@ -243,6 +250,7 @@ impl PluginV2 for ExpressionManager {
       self.pending_clone = None;
       self.pending_delete = None;
       self.cache.clear();
+      self.messages.clear();
       self.enabled = true;
       Ok(())
    }
@@ -253,6 +261,7 @@ impl PluginV2 for ExpressionManager {
       self.clear_pending_clone(cx);
       self.pending_delete = None;
       self.cache.clear();
+      self.messages.clear();
       let _ = cx.keybinds().set_keybinds(&[]);
       let _ = cx.ui_tap().unregister_menu_contributors();
    }
@@ -306,6 +315,19 @@ impl PluginV2 for ExpressionManager {
          },
          _ => {},
       }
+   }
+
+   fn on_incoming_message_v2(
+      &mut self,
+      _cx: &mut CxV2<'_, Self::Settings>,
+      payload_json: &str,
+   ) -> Verdict {
+      if self.enabled {
+         if let Ok(msg) = serde_json::from_str::<MessagePayload>(payload_json) {
+            self.messages.record(&msg);
+         }
+      }
+      Verdict::Pass
    }
 
    fn on_visible_channel(
@@ -430,3 +452,4 @@ impl PluginV2 for ExpressionManager {
 }
 
 #[cfg(test)] mod tests;
+#[cfg(test)] mod tests_messages;

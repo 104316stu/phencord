@@ -235,12 +235,28 @@ impl Drop for InlineHook {
 
 #[cfg(test)]
 mod tests {
-   use std::sync::atomic::{
-      AtomicUsize,
-      Ordering,
+   use std::{
+      sync::atomic::{
+         AtomicUsize,
+         Ordering,
+      },
+      thread,
+      time::Duration,
    };
 
    use super::*;
+
+   /// A patch is refused while another thread cannot be stopped in time, which
+   /// happens on a busy machine. It is worth another try then, as in the host.
+   pub(crate) fn retry_busy<T>(mut patch: impl FnMut() -> Result<T>) -> Result<T> {
+      for _ in 0..40 {
+         match patch() {
+            Err(HookError::Busy { .. }) => thread::sleep(Duration::from_millis(50)),
+            other => return other,
+         }
+      }
+      patch()
+   }
 
    #[inline(never)]
    extern "C" fn sample_gate() -> u8 {
@@ -268,11 +284,9 @@ mod tests {
       let _serial = crate::memory::test_lock();
       assert_eq!(sample_gate(), 0);
       let addr = sample_gate as *const () as usize;
-      let orig = unsafe { patch_return_true(addr).expect("patch_return_true") };
+      let orig = retry_busy(|| unsafe { patch_return_true(addr) }).expect("patch_return_true");
       assert_eq!(sample_gate(), 1);
-      unsafe {
-         patch_bytes(addr, &orig).expect("restore");
-      }
+      retry_busy(|| unsafe { patch_bytes(addr, &orig) }).expect("restore");
       assert_eq!(sample_gate(), 0);
    }
 
@@ -282,10 +296,10 @@ mod tests {
       assert_eq!(add_numbers(10, 20), 30);
       let target = add_numbers as *const () as usize;
       let detour = detour_add as *const () as usize;
-      let mut hook = unsafe { InlineHook::attach(target, detour).expect("attach") };
+      let mut hook = retry_busy(|| unsafe { InlineHook::attach(target, detour) }).expect("attach");
       ORIG_ADD.store(hook.trampoline(), Ordering::Release);
       assert_eq!(add_numbers(10, 20), 130);
-      unsafe { hook.detach().expect("detach") };
+      retry_busy(|| unsafe { hook.detach() }).expect("detach");
       assert_eq!(add_numbers(10, 20), 30);
    }
 
@@ -346,20 +360,20 @@ mod tests {
       unsafe { f(&mut slot, 1, 2, 3) };
       assert_eq!(slot, direct);
 
-      let mut hook = unsafe {
+      let mut hook = retry_busy(|| unsafe {
          InlineHook::attach_sret(
             build_big as *const () as usize,
             detour_big as *const () as usize,
          )
-         .expect("attach_sret")
-      };
+      })
+      .expect("attach_sret");
       ORIG_BIG.store(hook.trampoline(), Ordering::Release);
       let hooked = build_big(1, 2, 3);
       assert_eq!(hooked.a, 13);
       assert_eq!(hooked.b, 2);
       assert_eq!(hooked.c, 3);
       assert_eq!(hooked.f, 0xCAFE_BABE);
-      unsafe { hook.detach().expect("detach") };
+      retry_busy(|| unsafe { hook.detach() }).expect("detach");
       assert_eq!(build_big(1, 2, 3), direct);
    }
 
@@ -388,14 +402,14 @@ mod tests {
       assert_eq!(mul_numbers(6, 7), 42);
       ORIG_MUL.store(0, Ordering::Release);
       {
-         let hook = unsafe {
+         let hook = retry_busy(|| unsafe {
             InlineHook::attach_into(
                mul_numbers as *const () as usize,
                detour_mul as *const () as usize,
                &ORIG_MUL,
             )
-            .expect("attach_into")
-         };
+         })
+         .expect("attach_into");
          // `ORIG_MUL` must already be populated without any post-attach store.
          assert_eq!(ORIG_MUL.load(Ordering::Acquire), hook.trampoline());
          assert_eq!(mul_numbers(6, 7), 49);

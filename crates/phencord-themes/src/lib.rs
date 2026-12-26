@@ -3,6 +3,7 @@
 //! Phoenix `ManaTheme` / `SemanticColors` engine.
 
 #[forbid(unsafe_code)] pub mod aliases;
+#[forbid(unsafe_code)] pub mod built_in;
 #[forbid(unsafe_code)] pub mod color;
 #[forbid(unsafe_code)] pub mod css;
 #[forbid(unsafe_code)] pub mod elements;
@@ -11,6 +12,7 @@ pub mod fonts;
 pub mod highlight;
 #[forbid(unsafe_code)] pub mod params;
 #[forbid(unsafe_code)] mod read;
+#[forbid(unsafe_code)] pub mod shipped;
 
 pub use color::Color;
 pub use css::{
@@ -38,12 +40,17 @@ pub use elements::{
    JustifyVal,
    LengthVal,
    MatchedDivStyles,
+   ObjectFitVal,
    OverflowVal,
    PathNode,
    PositionVal,
+   PseudoEffect,
    RuleTarget,
+   resolve_pseudo_image_path,
+   validate_pseudo_image_rel,
 };
 pub use engine::{
+   BACKDROP_MARKS,
    ThemeEngine,
    ThemeStateSnapshot,
 };

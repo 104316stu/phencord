@@ -2,9 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::{
-   Arc,
-   PoisonError,
+use std::{
+   borrow::Cow,
+   sync::{
+      Arc,
+      PoisonError,
+   },
 };
 
 use phencord_sdk::{
@@ -40,6 +43,7 @@ use crate::{
    session::{
       LongEvent,
       MAX_PART_BYTES,
+      without_tokens,
    },
 };
 
@@ -95,7 +99,10 @@ impl LivePlugins {
    ///
    /// ABI v2 plugins receive only events listed in `gateway_events`. A long
    /// `READY`, `READY_SUPPLEMENTAL` or `GUILD_CREATE` reaches plugins in parts.
-   pub fn queue_gateway_event(&self, event: GatewayEvent) -> bool {
+   pub fn queue_gateway_event(&self, mut event: GatewayEvent) -> bool {
+      if let Cow::Owned(clean) = without_tokens(&event.payload_json) {
+         event.payload_json = clean;
+      }
       let event = LongEvent::new(event).map(Arc::new).map_err(Arc::new);
       let name = match &event {
          Ok(long) => long.whole().name.as_str(),
@@ -579,5 +586,56 @@ mod tests {
       assert!(host.should_warn_oversized_gateway("GUILD_CREATE"));
       backend.set_now_ms(1_000 + OVERSIZED_GATEWAY_WARN_INTERVAL_MS);
       assert!(host.should_warn_oversized_gateway("READY"));
+   }
+
+   /// A short event reaches a plugin in one piece, a long one in parts.
+   #[test]
+   fn plugins_never_hear_a_token() {
+      use phencord_sdk::{
+         types::PluginManifest,
+         types_v2::PluginManifestV2,
+      };
+      use serde_json::json;
+
+      let mut host = crate::WasmPluginHost::new(Arc::new(crate::MockHostBackend::new()));
+      host.register_v2_slot_for_tests(PluginManifestV2 {
+         base:           PluginManifest {
+            needs: vec![Grant::Gateway],
+            ..crate::tests::sample_manifest("listener")
+         },
+         needs_v2:       vec![],
+         gateway_events: ["READY", "GUILD_CREATE"].map(str::to_owned).to_vec(),
+         hooks:          ImplementedHooks::GATEWAY_EVENT,
+      });
+      // It has no code, but takes events while it waits for its restart.
+      host.record_trap_for_test("listener", 1_000);
+      let slot = host.slot("listener").unwrap();
+
+      for (filler, pieces) in [(0, 1), (crate::MAX_GATEWAY_LARGE_PAYLOAD_BYTES, 2)] {
+         let ready = json!({
+            "auth_token": "SECRET",
+            "user": { "id": "1", "username": "me" },
+            "connected_accounts": [{ "type": "spotify", "access_token": "SECRET" }],
+            "guilds": [{ "id": "10", "token": "SECRET", "description": "x".repeat(filler) }]
+         });
+         host.queue_gateway_event(GatewayEvent {
+            name:            "READY".to_owned(),
+            payload_json:    ready.to_string(),
+            current_user_id: None,
+         });
+         let mut heard = Vec::new();
+         while let Some(message) = slot.next_message() {
+            match message {
+               Message::Event(event) => heard.push(event),
+               Message::Long(long) => {
+                  heard.extend_from_slice(long.parts(|whole| host.parts_of(whole)));
+               },
+               _ => unreachable!("only READY was sent"),
+            }
+         }
+         assert_eq!(heard.len(), pieces);
+         let is_clean = |event: &Arc<GatewayEvent>| !event.payload_json.contains("SECRET");
+         assert!(heard.iter().all(is_clean), "{filler}");
+      }
    }
 }

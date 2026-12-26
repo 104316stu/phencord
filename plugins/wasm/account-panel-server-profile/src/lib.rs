@@ -58,8 +58,6 @@ use phencord_sdk::{
 pub use types::{
    ACTION_ALT_CLICK,
    ACTION_PRIMARY_CLICK,
-   ANCHOR_ACCOUNT_ROW,
-   ANCHOR_ACCOUNT_TARGET,
    ANCHOR_ACCOUNT_TRIGGER,
    AccountPanelServerProfileSettings,
    ITEM_VIEW_MAIN_PROFILE,
@@ -80,7 +78,7 @@ use types::{
 #[phencord_sdk::plugin_v2(
     id = "accountPanelServerProfile",
     name = "AccountPanelServerProfile",
-    description = "Right click your account panel in the bottom left to view your profile in the current server",
+    description = "Opens your profile for the current server when you right-click your name at the bottom left",
     authors = ["aerosstube"],
     tags = ["Appearance", "Servers"],
     default_enabled = false,
@@ -146,16 +144,10 @@ impl AccountPanelServerProfile {
       self.profiles.get(guild_id)
    }
 
-   fn account_targets() -> [UiTarget; 3] {
-      [
-         UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-            ANCHOR_ACCOUNT_TRIGGER.to_owned(),
-         )),
-         UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-            ANCHOR_ACCOUNT_TARGET.to_owned(),
-         )),
-         UiTarget::Leaf(UiLeafTarget::IdOrAutomation(ANCHOR_ACCOUNT_ROW.to_owned())),
-      ]
+   fn account_targets() -> [UiTarget; 1] {
+      [UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
+         ANCHOR_ACCOUNT_TRIGGER.to_owned(),
+      ))]
    }
 
    fn toast(cx: &mut CxV2<'_, AccountPanelServerProfileSettings>, body: &str, kind: ToastKind) {

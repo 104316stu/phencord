@@ -75,6 +75,7 @@ pub struct ThemeBackdropOverride {
    pub dim:     Option<f32>,
    pub blur:    Option<f32>,
    pub fit:     Option<BackdropFit>,
+   pub snow:    Option<bool>,
 }
 
 /// Single-mode parsed view of a `.theme.css` file (tokens, vars, backdrop, and

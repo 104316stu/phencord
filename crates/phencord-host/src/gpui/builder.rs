@@ -12,7 +12,6 @@ use super::{
       ACTION_MD_VTBL,
       BACKDROP_MD_VTBL,
       LEFT_MD_VTBL,
-      RESTART_MD_VTBL,
       RIGHT_MD_VTBL,
    },
    press::{
@@ -39,7 +38,10 @@ use super::{
       gpui_frac,
       gpui_px,
    },
-   symbols::GpuiSymbols,
+   symbols::{
+      DivChildImgFn,
+      GpuiSymbols,
+   },
 };
 use crate::theme_hook::LivePalette;
 
@@ -51,6 +53,9 @@ pub(super) struct Builder {
 /// Static element ID literal passed to `img_into_element` (writes
 /// `SharedString::Static`, so it must never reference a transient buffer).
 pub(super) const UI_IMG_ELEMENT_ID: &str = "phencord-ui-img";
+/// Static element ID literal for theme `::before` / `::after` `content: url()`
+/// images (prefixed with `THEME_PSEUDO_ID_PREFIX`).
+pub(super) const THEME_PSEUDO_IMG_ID: &str = "phencord-theme-pseudo-img";
 
 /// Clamps image dimensions into `4.0..=512.0` (non-finite -> `16.0`) and corner
 /// radius into `0.0..=size * 0.5` (non-finite -> `0.0`).
@@ -317,10 +322,6 @@ impl Builder {
       self.on_mouse_down_vtable(d, &BACKDROP_MD_VTBL)
    }
 
-   pub(super) fn on_mouse_down_restart(&self, d: RawDiv) -> RawDiv {
-      self.on_mouse_down_vtable(d, &RESTART_MD_VTBL)
-   }
-
    /// Validates URL/symbols and constructs the native `RawImg` handle strictly
    /// before allocating a `RawDiv` so failure never leaks Discord-heap state.
    /// Without a size it is as wide as what it is in.
@@ -430,6 +431,145 @@ impl Builder {
       let (child_img, mut raw_img) = self.prepare_img(id, url, Some([size_px; 2]), radius_px)?;
       let mut out = RawDiv::zeroed();
       unsafe { child_img(&raw mut out, &raw mut parent, &raw mut raw_img) };
+      Some(out)
+   }
+
+   /// Prepares a local-file `RawImg` for a theme `::before` / `::after`
+   /// `content: url(...)` rule before allocating its outer `RawDiv`.
+   pub(super) fn prepare_pseudo_file_img(
+      &self,
+      path: &str,
+      style: &phencord_themes::ElementStyle,
+   ) -> Option<(DivChildImgFn, RawImg)> {
+      self.prepare_pseudo_file_img_with(path, style, |img_style| {
+         img_style.size(gpui_frac(1.0), gpui_frac(1.0));
+         if !style.corner_radii.is_empty() {
+            img_style.write_corner_radii(&style.corner_radii);
+         }
+         img_style.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
+      })
+   }
+
+   /// Prepares a local-file `RawImg` for a theme `::before` / `::after` rule
+   /// with custom inline `StyleRefinement` configuration (used by lying snow
+   /// stretches).
+   ///
+   /// Applies `object-fit` (defaulting to CSS `fill`) strictly when sigscan
+   /// proved the handle field offset and discriminants on this Discord build;
+   /// otherwise silently leaves Discord's default fit untouched.
+   pub(super) fn prepare_pseudo_file_img_with(
+      &self,
+      path: &str,
+      style: &phencord_themes::ElementStyle,
+      configure_img: impl FnOnce(&mut StyleMut<'_>),
+   ) -> Option<(DivChildImgFn, RawImg)> {
+      if !super::file_img::can_convert(path) {
+         return None;
+      }
+      let (Some(from_url), Some(into_elem), Some(child_img), Some(st), Some(kind)) = (
+         self.sym.img_from_url,
+         self.sym.img_into_element,
+         self.sym.div_child_img,
+         self.sym.style,
+         self.sym.img_file_kind,
+      ) else {
+         return None;
+      };
+      // SAFETY: `path` stays alive for the call; `img_from_url` copies it into
+      // a fresh counted handle.
+      let handle = unsafe { from_url(path.as_ptr(), path.len()) };
+      // SAFETY: `handle` is freshly allocated and exclusively owned;
+      // `address_to_file` validates strong==1, weak==1, alignment, and text
+      // before mutating it in place.
+      if handle.is_null() || !unsafe { super::file_img::address_to_file(handle, path, kind) } {
+         return None;
+      }
+      if let Some(fit) = self.sym.img_object_fit {
+         let byte = match style
+            .object_fit
+            .unwrap_or(phencord_themes::ObjectFitVal::Fill)
+         {
+            phencord_themes::ObjectFitVal::Fill => fit.fill,
+            phencord_themes::ObjectFitVal::Contain => fit.contain,
+            phencord_themes::ObjectFitVal::Cover => fit.cover,
+         };
+         // SAFETY: `address_to_file` verified unique ownership (`strong == 1 &&
+         // weak == 1`) of `handle`, and `fit.handle_off` was proved by sigscan
+         // against this Discord binary.
+         unsafe { *handle.cast::<u8>().add(fit.handle_off) = byte };
+      }
+      let mut raw_img = RawImg::zeroed();
+      // SAFETY: `raw_img` starts with `StyleRefinement` at offset 0 and
+      // `THEME_PSEUDO_IMG_ID` is `'static`.
+      unsafe {
+         into_elem(
+            &raw mut raw_img,
+            handle,
+            THEME_PSEUDO_IMG_ID.as_ptr(),
+            THEME_PSEUDO_IMG_ID.len(),
+         );
+         let mut img_style = StyleMut::new(raw_img.as_mut_ptr(), st);
+         configure_img(&mut img_style);
+      }
+      Some((child_img, raw_img))
+   }
+
+   /// A picture from a file on this computer, `None` when this build of Discord
+   /// has no way to show one.
+   pub(super) fn file_img(&self, id: &'static str, path: &str, size: [f32; 2]) -> Option<RawDiv> {
+      self.file_img_of(id, path, size.map(gpui_px), false)
+   }
+
+   /// The same as wide as its place, the picture is stretched to it.
+   pub(super) fn wide_file_img(&self, id: &'static str, path: &str, height: f32) -> Option<RawDiv> {
+      self.file_img_of(id, path, [gpui_frac(1.0), gpui_px(height)], true)
+   }
+
+   fn file_img_of(
+      &self,
+      id: &'static str,
+      path: &str,
+      size: [u64; 2],
+      stretch: bool,
+   ) -> Option<RawDiv> {
+      if !super::file_img::can_convert(path) {
+         return None;
+      }
+      let (Some(from_url), Some(into_elem), Some(child_img), Some(st), Some(kind)) = (
+         self.sym.img_from_url,
+         self.sym.img_into_element,
+         self.sym.div_child_img,
+         self.sym.style,
+         self.sym.img_file_kind,
+      ) else {
+         return None;
+      };
+      // Discord's constructor copies the text into a counted string and says it
+      // is an address.
+      // SAFETY: `path` is alive for the call, the constructor copies it.
+      let handle = unsafe { from_url(path.as_ptr(), path.len()) };
+      // SAFETY: `handle` is new, nobody else has seen it.
+      if handle.is_null() || !unsafe { super::file_img::address_to_file(handle, path, kind) } {
+         return None;
+      }
+      if let Some(fit) = self.sym.img_object_fit.filter(|_| stretch) {
+         // SAFETY: `address_to_file` has seen that the handle is ours alone,
+         // and the scanner has proved where it keeps its fit.
+         unsafe { *handle.cast::<u8>().add(fit.handle_off) = fit.fill };
+      }
+      let mut raw_img = RawImg::zeroed();
+      let mut parent = self.raw_div();
+      if stretch {
+         parent = self.style_div(parent, |s| s.width(gpui_frac(1.0)));
+      }
+      let mut out = RawDiv::zeroed();
+      // SAFETY: the same calls as in `prepare_img`.
+      unsafe {
+         into_elem(&raw mut raw_img, handle, id.as_ptr(), id.len());
+         let mut style = StyleMut::new(raw_img.as_mut_ptr(), st);
+         style.size(size[0], size[1]);
+         child_img(&raw mut out, &raw mut parent, &raw mut raw_img);
+      }
       Some(out)
    }
 

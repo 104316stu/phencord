@@ -11,6 +11,7 @@ mod resize;
 #[cfg(test)] mod tests_ui_tap;
 pub mod typing;
 pub mod ui_tap;
+pub mod upload_shortcut;
 
 use std::{
    cell::Cell,
@@ -43,7 +44,9 @@ use super::{
       KeyEdit,
       apply_edit,
       blur,
+      blur_if_unchanged,
       ensure_settings_open_for_key_event,
+      focus_gen,
       has_any_focus,
    },
    text::decode_win_utf16_unit,
@@ -61,13 +64,20 @@ use super::{
 const SUBCLASS_ID: usize = 0x5048_454E; // "PHEN"
 const WM_KILLFOCUS: u32 = 0x0008;
 const WM_NCDESTROY: u32 = 0x0082;
+const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+const WM_NCRBUTTONDOWN: u32 = 0x00A4;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_KEYUP: u32 = 0x0101;
 const WM_CHAR: u32 = 0x0102;
 const WM_DEADCHAR: u32 = 0x0103;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_SYSKEYUP: u32 = 0x0105;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_MBUTTONDOWN: u32 = 0x0207;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMRESUMESUSPEND: usize = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 const WM_IME_CHAR: u32 = 0x0286;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_PHENCORD_REFRESH: u32 = 0x8000 + 0x0417; // WM_APP + 0x417
@@ -269,6 +279,7 @@ unsafe extern "system" fn subclass_proc(
       let cur = hwnd as usize;
       let _ = ATTACHED_HWND.compare_exchange(cur, 0, Ordering::AcqRel, Ordering::Acquire);
       PENDING_HIGH_SURROGATE.with(|c| c.set(0));
+      upload_shortcut::let_go();
       keybinds::clear_all_held_keys();
       blur();
       crate::ui_tap::input_window_destroyed();
@@ -286,6 +297,10 @@ unsafe extern "system" fn subclass_proc(
    }
    if msg == WM_PHENCORD_SYNC_NO_F1 {
       let _ = std::panic::catch_unwind(no_f1::sync);
+      return 0;
+   }
+   if msg == upload_shortcut::WM_PHENCORD_KEYS_UP {
+      upload_shortcut::let_go();
       return 0;
    }
    if hwnd as usize != actions::actions_hwnd() {
@@ -316,9 +331,24 @@ unsafe extern "system" fn subclass_proc(
    if handled {
       0
    } else {
+      let blur_check_gen = if matches!(
+         msg,
+         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN
+      ) && has_any_focus()
+      {
+         Some(focus_gen())
+      } else {
+         None
+      };
       // SAFETY: Forwarding unhandled window message to the next
       // subclass/default window procedure.
-      unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+      let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+      if let Some(gen) = blur_check_gen {
+         if blur_if_unchanged(gen) {
+            let _ = std::panic::catch_unwind(crate::settings::refresh_cached_ui);
+         }
+      }
+      res
    }
 }
 
@@ -336,6 +366,12 @@ unsafe fn handle_key(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) 
    // SAFETY: All Win32 calls use the live `hwnd`.
    unsafe {
       match msg {
+         WM_POWERBROADCAST => {
+            if matches!(wparam, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC) {
+               crate::self_update::on_system_wake();
+            }
+            false
+         },
          WM_KILLFOCUS => {
             keybinds::clear_all_held_keys();
             if super::is_focused(super::InputField::HistorySearch) {
@@ -493,6 +529,7 @@ pub fn ensure_attached_on_ui_thread() {
             }
             let _ = RemoveWindowSubclass(prev as *mut c_void, subclass_proc, SUBCLASS_ID);
          }
+         upload_shortcut::let_go();
          keybinds::clear_all_held_keys();
       }
       if SetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, 0) != 0 {

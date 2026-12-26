@@ -48,7 +48,7 @@ pub(super) fn notify_theme_changed() {
    #[cfg(test)]
    THEME_NOTIFY_COUNT.fetch_add(1, Ordering::AcqRel);
    #[cfg(not(test))]
-   crate::bootstrap::notify_effective_backdrop_to_theme_hook();
+   crate::wallpaper::tell_theme_hook();
 }
 
 /// Namespaces WASM plugin theme overrides so they never collide with native

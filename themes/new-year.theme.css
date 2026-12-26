@@ -1,0 +1,191 @@
+/**
+ * @name New Year
+ * @author aerosstube
+ * @description A knitted sweater, a garland of pompoms, and snow you can sweep away
+ * @version 1.0.0
+ */
+:root {
+  --phencord-bg-image: "backgrounds/new-year.webp";
+  --phencord-bg-fit: "cover";
+  --phencord-bg-blur: 0;
+  --phencord-bg-snow: 1;
+}
+
+/* What hangs and lies on Discord itself. The pictures are twice as large as
+   they are shown. The edge that the snow lies on goes 16, 18 and 10 points
+   under their upper side. */
+
+/* A garland of pompoms under the header. */
+#workspace::after {
+  content: url("backgrounds/new-year/garland.webp");
+  position: absolute;
+  left: 72px;
+  top: 82px;
+  width: 1920px;
+  height: 24px;
+}
+
+/* Snow on the card with your name and on the message box. */
+#user-panels::after {
+  content: url("backgrounds/new-year/snow-card.webp");
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: -16px;
+  height: 30px;
+  -phencord-effect: snow;
+}
+
+#composer-scroller::before {
+  content: url("backgrounds/new-year/snow-bar.webp");
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: -18px;
+  height: 33px;
+  -phencord-effect: snow;
+}
+
+/* The snowman stands on the message box. */
+#composer-scroller::after {
+  content: url("backgrounds/new-year/snowman.webp");
+  position: absolute;
+  right: 11px;
+  top: -66px;
+  width: 46px;
+  height: 63px;
+}
+
+/* Discord's own button wears a hat, the list moves down to make room. */
+#rail-nav > * > * > * {
+  position: relative;
+  top: 12px;
+}
+
+#home-face::after {
+  content: url("backgrounds/new-year/hat.webp");
+  position: absolute;
+  left: 3px;
+  top: -12px;
+  width: 27px;
+  height: 28px;
+}
+
+/* A cap on every server and every friend above them. */
+#guild::after {
+  content: url("backgrounds/new-year/snow-icon-a.webp");
+  -phencord-pick: url("backgrounds/new-year/snow-icon-a.webp"), url("backgrounds/new-year/snow-icon-b.webp"), url("backgrounds/new-year/snow-icon-c.webp");
+  position: absolute;
+  left: 13px;
+  top: -10px;
+  width: 46px;
+  height: 22px;
+  -phencord-effect: snow;
+}
+
+#folder::after {
+  content: url("backgrounds/new-year/snow-icon-b.webp");
+  position: absolute;
+  left: 13px;
+  top: -10px;
+  width: 46px;
+  height: 22px;
+  -phencord-effect: snow;
+}
+
+#udm::after {
+  content: url("backgrounds/new-year/snow-avatar.webp");
+  position: absolute;
+  left: 13px;
+  top: -10px;
+  width: 46px;
+  height: 21px;
+  -phencord-effect: snow;
+}
+
+.theme-dark {
+  --background-tertiary: #05161b;
+  --background-secondary: #081f26;
+  --background-primary: #0e2e37;
+  --background-floating: #123842;
+  --background-modifier-hover: rgba(236, 226, 205, 0.09);
+  --background-modifier-selected: rgba(236, 226, 205, 0.17);
+  --ui-border-color: rgba(236, 226, 205, 0.15);
+
+  --text-1: #fcf7ec;
+  --text-2: #e6e0d3;
+  --text-3: #b4c3bf;
+  --text-4: #859a9b;
+  --interactive-normal: #cdd3cb;
+  --interactive-hover: #fcf7ec;
+
+  --accent: #f2b84b;
+  --text-link: #9edccf;
+  --text-brand: #f2b84b;
+
+  --phencord-bg-opacity: 0.64;
+  --phencord-bg-dim: 0;
+
+  /* The snow needs an edge to lie on. */
+  #user-panels,
+  #composer-scroller {
+    background-color: rgba(7, 28, 34, 0.78);
+    border-radius: 8px;
+  }
+}
+
+.theme-light {
+  --background-tertiary: #cddfe7;
+  --background-secondary: #e6f0f4;
+  --background-primary: #f7fafb;
+  --background-floating: #ffffff;
+  --background-modifier-hover: rgba(18, 58, 74, 0.09);
+  --background-modifier-selected: rgba(18, 58, 74, 0.16);
+  --ui-border-color: rgba(18, 58, 74, 0.15);
+
+  --text-1: #0c232b;
+  --text-2: #243f48;
+  --text-3: #465e67;
+  --text-4: #8fa4ab;
+  --interactive-normal: #3b545d;
+  --interactive-hover: #0c232b;
+
+  --accent: #bd352a;
+  --text-link: #1a6551;
+  --text-brand: #bd352a;
+
+  --phencord-bg-image: "backgrounds/new-year/light.webp";
+  --phencord-bg-opacity: 0.68;
+  --phencord-bg-dim: 0;
+
+  #user-panels,
+  #composer-scroller {
+    background-color: rgba(252, 254, 255, 0.78);
+    border-radius: 8px;
+  }
+
+  #workspace::after {
+    content: url("backgrounds/new-year/garland-light.webp");
+  }
+  #user-panels::after {
+    content: url("backgrounds/new-year/snow-card-light.webp");
+    -phencord-effect: snow;
+  }
+  #composer-scroller::before {
+    content: url("backgrounds/new-year/snow-bar-light.webp");
+    -phencord-effect: snow;
+  }
+  #guild::after {
+    content: url("backgrounds/new-year/snow-icon-a-light.webp");
+    -phencord-pick: url("backgrounds/new-year/snow-icon-a-light.webp"), url("backgrounds/new-year/snow-icon-b-light.webp"), url("backgrounds/new-year/snow-icon-c-light.webp");
+    -phencord-effect: snow;
+  }
+  #folder::after {
+    content: url("backgrounds/new-year/snow-icon-b-light.webp");
+    -phencord-effect: snow;
+  }
+  #udm::after {
+    content: url("backgrounds/new-year/snow-avatar-light.webp");
+    -phencord-effect: snow;
+  }
+}

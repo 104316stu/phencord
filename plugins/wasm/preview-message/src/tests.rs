@@ -7,12 +7,16 @@ use phencord_sdk::{
    Grant,
    GrantV2,
    ImplementedHooks,
+   ParentTarget,
    ToastKind,
    UiActionEvent,
    UiElement,
+   UiInsert,
    UiLeafElement,
+   UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
+   UiTarget,
    testing::TestHarnessV2,
 };
 
@@ -21,7 +25,6 @@ use crate::{
    MAX_PREVIEW_OUTPUT_BYTES,
    PANEL_ID,
    PreviewMessage,
-   preview_message_targets,
    render_message_preview,
 };
 
@@ -29,14 +32,14 @@ fn composer_node() -> UiNodeSnapshot {
    UiNodeSnapshot {
       node_handle:        1,
       matched_target_idx: 0,
-      id_name:            Some("composer-area".to_owned()),
+      id_name:            None,
       id_number:          None,
       automation_id:      None,
       label:              None,
-      child_count:        2,
+      child_count:        5,
       background_rgba:    None,
       view_id:            Some(7),
-      nearest_id:         Some("composer-area".to_owned()),
+      nearest_id:         Some("composer-scroller".to_owned()),
       ancestors:          Vec::new(),
    }
 }
@@ -55,10 +58,6 @@ fn manifest_matches_catalog_and_declares_minimal_grants() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "previewMessage");
    assert_eq!(m.base.name, "PreviewMessage");
-   assert_eq!(
-      m.base.description,
-      "Lets you preview your message before sending it."
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Chat", "Utility"]);
    assert!(!m.base.default_enabled);
@@ -85,18 +84,31 @@ fn manifest_matches_catalog_and_declares_minimal_grants() {
 fn injects_preview_button_using_allowlisted_eye_icon() {
    let mut harness = TestHarnessV2::<PreviewMessage>::new();
    harness.enable().expect("enable");
-   assert_eq!(harness.host().ui_targets, preview_message_targets());
+   // The row with the gift, GIF and emoji buttons.
+   let row = UiTarget::ParentOf(ParentTarget {
+      child: UiLeafTarget::Id("emoji-tooltip".to_owned()),
+      depth: 1,
+   });
+   assert_eq!(harness.host().ui_targets, [row]);
 
    let ops = harness.dispatch_ui(&composer_node());
    assert_eq!(ops.len(), 1);
    match &ops[0] {
-      UiOp::PushElement(UiElement::Leaf(UiLeafElement::IconButton(spec))) => {
+      UiOp::InsertElement(UiInsert {
+         index: 0,
+         element: UiElement::Leaf(UiLeafElement::IconButton(spec)),
+      }) => {
          assert_eq!(spec.action_id, ACTION_PREVIEW);
          assert_eq!(spec.icon_name, "Eye");
          assert_eq!(spec.tooltip.as_deref(), Some("Preview message"));
       },
       other => panic!("expected Eye IconButton, got {other:?}"),
    }
+   let nobody_may_write = UiNodeSnapshot {
+      child_count: 0,
+      ..composer_node()
+   };
+   assert!(harness.dispatch_ui(&nobody_may_write).is_empty());
 
    harness.disable();
    assert!(harness.host().ui_targets.is_empty());

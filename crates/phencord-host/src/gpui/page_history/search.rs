@@ -8,15 +8,14 @@ use crate::{
    gpui::{
       actions::Action,
       builder::Builder,
+      builder_page::faded,
       raw_div::RawDiv,
       style::{
          ALIGN_CENTER,
          CURSOR_IBEAM,
          CURSOR_POINTER,
-         FOCUS_RING_BLUE,
          JUSTIFY_CENTER,
          OVERFLOW_HIDDEN,
-         SELECT_HIGHLIGHT_BG,
          gpui_px,
       },
    },
@@ -50,7 +49,7 @@ pub(super) fn field(b: &Builder) -> RawDiv {
       let all = b.text_line(end_of(&query), 14.0, None, b.pal.text_strong);
       b.style_div(all, |s| {
          s.corner_radii(3.0, 3.0, 3.0, 3.0);
-         s.bg(SELECT_HIGHLIGHT_BG);
+         s.bg(faded(b.pal.accent, 0.28));
       })
    } else {
       let text = b.text_line(end_of(&query), 14.0, None, b.pal.text_strong);
@@ -88,7 +87,7 @@ pub(super) fn field(b: &Builder) -> RawDiv {
       s.corner_radii(8.0, 8.0, 8.0, 8.0);
       s.border_widths(1.0, 1.0, 1.0, 1.0);
       s.border_color(if focused {
-         FOCUS_RING_BLUE
+         b.pal.accent
       } else {
          b.pal.input_border
       });

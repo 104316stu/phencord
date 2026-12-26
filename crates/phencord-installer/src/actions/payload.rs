@@ -34,7 +34,7 @@ use sha2::{
 };
 
 #[cfg(phencord_embedded_payload)] use super::launcher_name;
-use super::loader_name;
+#[cfg(phencord_embedded_payload)] use super::loader_name;
 
 #[cfg(any(phencord_embedded_payload, test))]
 static PAYLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -163,10 +163,6 @@ fn extract_embedded_binary(filename: &str) -> Option<PathBuf> {
 #[cfg(not(phencord_embedded_payload))]
 fn extract_embedded_binary(_filename: &str) -> Option<PathBuf> {
    None
-}
-
-pub fn has_bundled_loader() -> bool {
-   cfg!(phencord_embedded_payload) || find_sibling_binary(loader_name()).is_some()
 }
 
 /// Resolves a companion binary (`libphencord`/`phencord.dll` or

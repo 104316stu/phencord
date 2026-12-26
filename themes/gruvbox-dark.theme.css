@@ -1,0 +1,27 @@
+/**
+ * @name Gruvbox Dark
+ * @author morhetz
+ * @description Warm browns with muted yellow and green
+ * @version 1.0.0
+ */
+/* Colors from github.com/morhetz/gruvbox, MIT/X11 License, by Pavel Pertsev */
+:root {
+  --background-tertiary: #1d2021;
+  --background-secondary: #282828;
+  --background-primary: #32302f;
+  --background-floating: #32302f;
+  --background-modifier-hover: rgba(235, 219, 178, 0.07);
+  --background-modifier-selected: rgba(235, 219, 178, 0.13);
+  --ui-border-color: rgba(235, 219, 178, 0.12);
+
+  --text-1: #fbf1c7;
+  --text-2: #ebdbb2;
+  --text-3: #a89984;
+  --text-4: #7c6f64;
+  --interactive-normal: #d5c4a1;
+  --interactive-hover: #fbf1c7;
+
+  --accent: #fabd2f;
+  --text-link: #83a598;
+  --text-brand: #fabd2f;
+}

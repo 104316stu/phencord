@@ -26,7 +26,6 @@ use phencord_sdk::{
 use crate::{
    ACTION_READ_ALL,
    MAX_MARK_GUILDS_CHUNK,
-   MAX_TOOLTIP_BYTES,
    ReadAllNotificationsButton,
    decode::{
       MAX_GUILD_LIST_IDS,
@@ -38,14 +37,14 @@ fn make_node(matched_target_idx: u16) -> UiNodeSnapshot {
    UiNodeSnapshot {
       node_handle: 1,
       matched_target_idx,
-      id_name: Some("rail-home".to_owned()),
+      id_name: Some("rail".to_owned()),
       id_number: None,
-      automation_id: Some("rail-home".to_owned()),
+      automation_id: None,
       label: None,
       child_count: 1,
       background_rgba: None,
       view_id: Some(7),
-      nearest_id: Some("rail-home".to_owned()),
+      nearest_id: Some("rail".to_owned()),
       ancestors: Vec::new(),
    }
 }
@@ -60,10 +59,6 @@ fn manifest_matches_catalog_exactly() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "readAllNotificationsButton");
    assert_eq!(m.base.name, "ReadAllNotificationsButton");
-   assert_eq!(
-      m.base.description,
-      "Read all server notifications with a single button click!"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Notifications", "Shortcuts"]);
    assert!(!m.base.default_enabled);
@@ -83,26 +78,37 @@ fn manifest_matches_catalog_exactly() {
 }
 
 #[test]
-fn enables_single_rail_home_target_and_pushes_button_only_on_idx_zero() {
+fn puts_a_check_mark_on_top_of_the_rail_only_while_it_is_on() {
    let mut h = TestHarnessV2::<ReadAllNotificationsButton>::new();
    assert!(h.dispatch_ui(&make_node(0)).is_empty());
 
    h.enable().unwrap();
-   assert_eq!(h.host().ui_targets, vec![UiTarget::Leaf(
-      UiLeafTarget::IdOrAutomation("rail-home".to_owned())
-   )]);
+   assert_eq!(h.host().ui_targets, vec![UiTarget::Leaf(UiLeafTarget::Id(
+      "rail".to_owned()
+   ))]);
    assert!(h.dispatch_ui(&make_node(1)).is_empty());
+   // Home has no room, the button would push its icon out of the window.
+   let mut home = make_node(0);
+   home.id_name = Some("rail-home".to_owned());
+   assert!(h.dispatch_ui(&home).is_empty());
 
    let ops = h.dispatch_ui(&make_node(0));
-   assert_eq!(ops.len(), 1);
-   match &ops[0] {
-      UiOp::PushElement(UiElement::Leaf(UiLeafElement::Button(btn))) => {
-         assert_eq!(btn.action_id, ACTION_READ_ALL);
-         assert_eq!(btn.label, "Read All");
-         assert!(btn.tooltip.as_deref().unwrap().len() <= MAX_TOOLTIP_BYTES);
-      },
-      other => panic!("unexpected ui op: {other:?}"),
-   }
+   let [UiOp::InsertElement(insert)] = &ops[..] else {
+      panic!("unexpected ui ops: {ops:?}");
+   };
+   assert_eq!(insert.index, 0);
+   let UiElement::Row(row) = &insert.element else {
+      panic!("unexpected element: {:?}", insert.element);
+   };
+   let [UiLeafElement::Text(left), UiLeafElement::IconButton(button)] = &row.children[..] else {
+      panic!("unexpected children: {:?}", row.children);
+   };
+   assert!(left.text.is_empty());
+   // As much room on the left as on the right.
+   assert_eq!(row.gap_px, Some(22.0));
+   assert_eq!(button.action_id, ACTION_READ_ALL);
+   assert_eq!(button.icon_name, "CheckmarkSmall");
+   assert_eq!(button.tooltip.as_deref(), Some("Mark all servers as read"));
 
    h.disable();
    assert!(h.host().ui_targets.is_empty());

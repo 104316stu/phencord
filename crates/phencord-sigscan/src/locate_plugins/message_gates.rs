@@ -239,7 +239,7 @@ pub(crate) fn locate_message_gates(
       && img.arch == crate::image::Arch::X64
       && !anchors.upload_orig_ct_vas.is_empty()
    {
-      for site_va in find_x64_xmm_rip_refs(img, &anchors.upload_orig_ct_vas) {
+      for site_va in crate::index::x64_xmm_rip_refs(img, &anchors.upload_orig_ct_vas) {
          if let Some(range) = img.find_function(site_va) {
             *upload_hits.entry(range.start).or_insert(0) |= 1;
          }
@@ -460,21 +460,4 @@ fn locate_forum_post_to_value(
       }
    }
    None
-}
-
-fn find_x64_xmm_rip_refs(img: &BinaryImage<'_>, targets: &HashSet<u64>) -> Vec<u64> {
-   let mut out = Vec::new();
-   let bytes = img.text.bytes;
-   let base = img.text.va;
-   for i in 0..bytes.len().saturating_sub(7) {
-      if bytes[i] == 0x0F && bytes[i + 1] == 0x10 && (bytes[i + 2] & 0xC7) == 0x05 {
-         let disp = i32::from_le_bytes(bytes[i + 3..i + 7].try_into().unwrap_or([0; 4]));
-         let site = base + i as u64;
-         let dst = (site + 7).wrapping_add(disp as i64 as u64);
-         if targets.contains(&dst) {
-            out.push(site);
-         }
-      }
-   }
-   out
 }

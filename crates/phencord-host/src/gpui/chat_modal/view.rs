@@ -31,6 +31,7 @@ use crate::{
    gpui::{
       actions::Action,
       builder::Builder,
+      builder_page::faded,
       cache::cached_config,
       raw_div::{
          RawAnyElement,
@@ -43,12 +44,10 @@ use crate::{
          BtnVariant,
          CURSOR_IBEAM,
          CURSOR_POINTER,
-         FOCUS_RING_BLUE,
          JUSTIFY_CENTER,
          JUSTIFY_END,
          POSITION_ABSOLUTE,
          POSITION_RELATIVE,
-         SELECT_HIGHLIGHT_BG,
          fg_icon,
          gpui_frac,
          gpui_px,
@@ -250,12 +249,12 @@ fn auto_translate_on(b: &Builder, config: &PhencordConfig) -> RawDiv {
       s.corner_radii(4.0, 4.0, 4.0, 4.0);
       s.border_widths(1.0, 1.0, 1.0, 1.0);
       s.border_color(if checked {
-         FOCUS_RING_BLUE
+         b.pal.accent
       } else {
          b.pal.card_border
       });
       s.bg(if checked {
-         FOCUS_RING_BLUE
+         b.pal.accent
       } else {
          b.pal.input_border
       });
@@ -366,7 +365,7 @@ fn input(b: &Builder, picker: &Picker) -> Option<RawDiv> {
          s.corner_radii(2.0, 2.0, 2.0, 2.0);
          s.cursor(CURSOR_IBEAM);
          if on {
-            s.bg(SELECT_HIGHLIGHT_BG);
+            s.bg(faded(b.pal.accent, 0.28));
          }
       });
       let text = b.push_owned_str(text, &picker.field.text(part))?;
@@ -390,7 +389,7 @@ fn input(b: &Builder, picker: &Picker) -> Option<RawDiv> {
       s.corner_radii(4.0, 4.0, 4.0, 4.0);
       s.border_widths(1.0, 1.0, 1.0, 1.0);
       s.border_color(if focused.is_some() {
-         FOCUS_RING_BLUE
+         b.pal.accent
       } else {
          b.pal.input_border
       });
@@ -484,7 +483,7 @@ fn calendar(b: &Builder, picker: &Picker) -> Option<RawDiv> {
          let cell = b.style_div(place(b.raw_div()), |s| {
             s.cursor(CURSOR_POINTER);
             if on {
-               s.bg(FOCUS_RING_BLUE);
+               s.bg(b.pal.accent);
             }
          });
          let cell = b.push_div(cell, number);

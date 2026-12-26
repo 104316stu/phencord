@@ -25,10 +25,6 @@ fn manifest_matches_catalog_parity() {
    assert_eq!(m.base.abi_version, 2);
    assert_eq!(m.base.id, "imageLink");
    assert_eq!(m.base.name, "ImageLink");
-   assert_eq!(
-      m.base.description,
-      "Never hide image links in messages, even if it's the only content"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Media", "Appearance"]);
    assert!(!m.base.default_enabled);

@@ -1,5 +1,5 @@
-//! Bounded caches, negative TTL tracking, deduped REST state, and typed serde
-//! DTOs for `ValidReply`.
+//! Messages Discord has read, replies whose original is missing, and requests
+//! for those originals.
 
 #![forbid(unsafe_code)]
 
@@ -9,47 +9,37 @@ use std::{
       HashMap,
       VecDeque,
    },
-   fmt,
    hash::Hash,
 };
 
-use phencord_sdk::{
-   UiAncestorInfo,
-   UiNodeSnapshot,
-   deserialize_opt_id,
-};
-use serde::{
-   Deserialize,
-   de::{
-      Deserializer,
-      IgnoredAny,
-      SeqAccess,
-      Visitor,
-   },
-};
+use serde_json::Value;
 
 pub const MAX_CACHED_MESSAGES: usize = 1_024;
+/// Longer messages are kept without their JSON.
+pub const MAX_JSON_BYTES: usize = 8 * 1_024;
 pub const MAX_MISSING_REFS: usize = 512;
 pub const MAX_NEGATIVE_ENTRIES: usize = 512;
 pub const MAX_IN_FLIGHT: usize = 4;
 pub const MAX_PENDING_REQUESTS: usize = 8;
-pub const MAX_INTERCEPT_MESSAGES: usize = 100;
 pub const MAX_AUTHOR_BYTES: usize = 64;
-pub const MAX_SNIPPET_BYTES: usize = 120;
+pub const MAX_SNIPPET_BYTES: usize = 160;
 pub const NEGATIVE_TTL_MS: u64 = 60_000;
 pub const ERROR_TTL_MS: u64 = 15_000;
 pub const RATE_LIMIT_BACKOFF_MS: u64 = 30_000;
 
-/// Cached summary of a single Discord message sufficient for reply-bar
-/// previews.
+/// The type of a message that replies to another one.
+const REPLY: u64 = 19;
+
+/// What is known about a message somebody may have replied to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachedMessage {
-   pub channel_id:  Option<String>,
    pub author_name: String,
    pub snippet:     String,
+   /// The message as Discord reads it, for a reply that comes later.
+   pub json:        Option<String>,
 }
 
-/// Recorded reply link whose target message was missing when the reply arrived.
+/// A reply that came without the message it answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokenRef {
    pub channel_id:        String,
@@ -108,6 +98,16 @@ impl<K: Eq + Hash + Clone, V> BoundedMap<K, V> {
       Some(removed)
    }
 
+   pub fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) -> bool {
+      let before = self.map.len();
+      self.map.retain(|k, v| keep(k, v));
+      let changed = self.map.len() != before;
+      if changed {
+         self.order.retain(|k| self.map.contains_key(k));
+      }
+      changed
+   }
+
    pub fn len(&self) -> usize {
       self.map.len()
    }
@@ -125,8 +125,8 @@ impl<K: Eq + Hash + Clone, V> BoundedMap<K, V> {
 /// Full bounded state owned by `ValidReply`.
 #[derive(Debug)]
 pub struct ReplyCache {
-   pub messages:         BoundedMap<String, CachedMessage>,
-   pub missing_refs:     BoundedMap<String, BrokenRef>,
+   pub messages:         BoundedMap<u64, CachedMessage>,
+   pub missing_refs:     BoundedMap<u64, BrokenRef>,
    pub negative:         BoundedMap<(String, String), u64>,
    pub in_flight:        BTreeSet<(String, String)>,
    pub pending:          HashMap<u64, PendingFetch>,
@@ -183,92 +183,145 @@ impl ReplyCache {
       !self.is_negatively_cached(key, now_ms)
    }
 
-   pub fn ingest_message(&mut self, msg: &WireMessage, fallback_channel_id: Option<&str>) {
-      let Some(msg_id) = msg.id.as_deref().filter(|id| is_valid_snowflake(id)) else {
-         return;
-      };
-      let channel_id = msg
-         .channel_id
-         .as_deref()
-         .filter(|id| is_valid_snowflake(id))
-         .or_else(|| fallback_channel_id.filter(|id| is_valid_snowflake(id)));
-
-      self.messages.insert(msg_id.to_owned(), CachedMessage {
-         channel_id:  channel_id.map(str::to_owned),
-         author_name: extract_author_name(msg.author.as_ref(), msg.member.as_ref()),
-         snippet:     normalize_snippet(
-            msg.content.as_deref(),
-            msg.attachment_count,
-            msg.embed_count,
-         ),
-      });
-      if let Some(cid) = channel_id {
-         self.negative.remove(&(cid.to_owned(), msg_id.to_owned()));
-      }
-
-      if let Some(ref_msg) = msg.referenced_message.as_deref() {
-         self.ingest_ref_message(ref_msg, channel_id);
-         self.missing_refs.remove(&msg_id.to_owned());
-         return;
-      }
-
-      if let Some(mref) = msg.message_reference.as_ref() {
-         let Some(target_msg_id) = mref
-            .message_id
-            .as_deref()
-            .filter(|id| is_valid_snowflake(id))
-         else {
-            return;
-         };
-         let Some(ref_channel_id) = mref
-            .channel_id
-            .as_deref()
-            .filter(|id| is_valid_snowflake(id))
-            .or(channel_id)
-         else {
-            return;
-         };
-         // Record the broken reply link even when the target is already cached
-         // so `on_ui` can render the cached author/snippet for Discord's
-         // unloaded reply bar.
-         self.missing_refs.insert(msg_id.to_owned(), BrokenRef {
-            channel_id:        ref_channel_id.to_owned(),
-            target_message_id: target_msg_id.to_owned(),
-         });
-      }
-   }
-
-   pub fn ingest_ref_message(&mut self, msg: &WireRefMessage, fallback_channel_id: Option<&str>) {
-      let Some(msg_id) = msg.id.as_deref().filter(|id| is_valid_snowflake(id)) else {
-         return;
-      };
-      let channel_id = msg
-         .channel_id
-         .as_deref()
-         .filter(|id| is_valid_snowflake(id))
-         .or_else(|| fallback_channel_id.filter(|id| is_valid_snowflake(id)));
-      self.messages.insert(msg_id.to_owned(), CachedMessage {
-         channel_id:  channel_id.map(str::to_owned),
-         author_name: extract_author_name(msg.author.as_ref(), msg.member.as_ref()),
-         snippet:     normalize_snippet(
-            msg.content.as_deref(),
-            msg.attachment_count,
-            msg.embed_count,
-         ),
-      });
-      if let Some(cid) = channel_id {
-         self.negative.remove(&(cid.to_owned(), msg_id.to_owned()));
-      }
-   }
-
-   pub fn remove_message(&mut self, msg_id: &str) {
-      if let Some(removed) = self.messages.remove(&msg_id.to_owned()) {
-         if let Some(cid) = removed.channel_id {
-            self.negative.remove(&(cid, msg_id.to_owned()));
+   fn merge_existing(&self, id: u64, msg: &Value) -> Option<CachedMessage> {
+      let existing = self.messages.get(&id)?;
+      if let (Some(prev), Some(patch)) = (existing.json.as_deref(), msg.as_object()) {
+         if let Ok(Value::Object(mut base)) = serde_json::from_str::<Value>(prev) {
+            for (key, value) in patch {
+               if key != "referenced_message" {
+                  base.insert(key.clone(), value.clone());
+               }
+            }
+            let merged = Value::Object(base);
+            let serialized = merged.to_string();
+            return Some(CachedMessage {
+               author_name: author_name(&merged),
+               snippet:     snippet(&merged),
+               json:        (serialized.len() <= MAX_JSON_BYTES).then_some(serialized),
+            });
          }
       }
-      self.missing_refs.remove(&msg_id.to_owned());
+      let next_author = if msg.get("author").is_some() || msg.get("member").is_some() {
+         author_name(msg)
+      } else {
+         existing.author_name.clone()
+      };
+      let next_snippet = if msg.get("content").is_some() {
+         snippet(msg)
+      } else {
+         existing.snippet.clone()
+      };
+      Some(CachedMessage {
+         author_name: next_author,
+         snippet:     next_snippet,
+         json:        existing.json.clone(),
+      })
    }
+
+   /// Learns `msg`, and the message it answers when that came along.
+   pub fn learn(&mut self, msg: &Value, json: Option<&str>) {
+      let Some(id) = id_of(msg) else {
+         return;
+      };
+      let original = msg.get("referenced_message").filter(|m| m.is_object());
+      if let Some(original) = original {
+         self.learn(original, None);
+      }
+      if let Some(merged) = self.merge_existing(id, msg) {
+         self.messages.insert(id, merged);
+         return;
+      }
+      let json = match json {
+         Some(json) if original.is_none() => Some(json.to_owned()),
+         _ => {
+            let mut alone = msg.clone();
+            if let Some(fields) = alone.as_object_mut() {
+               fields.remove("referenced_message");
+            }
+            Some(alone.to_string())
+         },
+      };
+      self.messages.insert(id, CachedMessage {
+         author_name: author_name(msg),
+         snippet:     snippet(msg),
+         json:        json.filter(|json| json.len() <= MAX_JSON_BYTES),
+      });
+   }
+
+   /// Notes an unloaded reply that Discord already rendered before the plugin
+   /// was enabled so `on_ui` can replace its placeholder.
+   pub fn remember_missing(&mut self, msg: &Value) {
+      let Some(id) = id_of(msg) else {
+         return;
+      };
+      match broken_ref(msg) {
+         Some(broken) => self.missing_refs.insert(id, broken),
+         None if msg.get("referenced_message").is_some() => {
+            self.missing_refs.remove(&id);
+         },
+         None => {},
+      }
+   }
+
+   /// The original for a reply that came without it, or a note that it is
+   /// missing.
+   pub fn original_for(&mut self, msg: &Value) -> Option<Value> {
+      let id = id_of(msg)?;
+      let Some(broken) = broken_ref(msg) else {
+         if msg.get("referenced_message").is_some() {
+            self.missing_refs.remove(&id);
+         }
+         return None;
+      };
+      let known = broken
+         .target_message_id
+         .parse()
+         .ok()
+         .and_then(|target| self.messages.get(&target))
+         .and_then(|original| serde_json::from_str(original.json.as_deref()?).ok());
+      if known.is_some() {
+         self.missing_refs.remove(&id);
+      } else {
+         self.missing_refs.insert(id, broken);
+      }
+      known
+   }
+
+   /// Returns `true` if any reply referencing `id` was pruned from
+   /// `missing_refs`.
+   pub fn remove_message(&mut self, id: u64) -> bool {
+      self.messages.remove(&id);
+      self.missing_refs.remove(&id);
+      let target = id.to_string();
+      self
+         .missing_refs
+         .retain(|_, broken| broken.target_message_id != target)
+   }
+}
+
+/// What `msg` answers, if it is a reply without the original. Discord sends
+/// `null` for an original that has been deleted, and forwards refer to a
+/// message too.
+fn broken_ref(msg: &Value) -> Option<BrokenRef> {
+   let reference = msg.get("message_reference")?;
+   if msg.get("type").and_then(Value::as_u64) != Some(REPLY)
+      || msg.get("referenced_message").is_some()
+      || reference.get("type").and_then(Value::as_u64).unwrap_or(0) != 0
+   {
+      return None;
+   }
+   let id = |from: &Value, key: &str| {
+      let id = from.get(key)?.as_str()?;
+      is_valid_snowflake(id).then(|| id.to_owned())
+   };
+   Some(BrokenRef {
+      channel_id:        id(reference, "channel_id").or_else(|| id(msg, "channel_id"))?,
+      target_message_id: id(reference, "message_id")?,
+   })
+}
+
+pub fn id_of(msg: &Value) -> Option<u64> {
+   msg.get("id")?.as_str()?.parse().ok().filter(|&id| id > 0)
 }
 
 /// Validates a Discord numeric snowflake (`17..=22` ASCII digits, non-zero
@@ -291,248 +344,87 @@ pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
    &s[..end]
 }
 
-pub fn extract_author_name(author: Option<&WireUser>, member: Option<&WireMember>) -> String {
-   let chosen = member
-      .and_then(|m| m.nick.as_deref())
-      .map(str::trim)
-      .filter(|s| !s.is_empty())
-      .or_else(|| {
-         author
-            .and_then(|a| a.global_name.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-      })
-      .or_else(|| {
-         author
-            .and_then(|a| a.username.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-      })
+fn author_name(msg: &Value) -> String {
+   let name = |from: &str, key: &str| {
+      let name = msg.get(from)?.get(key)?.as_str()?.trim();
+      (!name.is_empty()).then_some(name)
+   };
+   let chosen = name("member", "nick")
+      .or_else(|| name("author", "global_name"))
+      .or_else(|| name("author", "username"))
       .unwrap_or("Unknown user");
    truncate_utf8(chosen, MAX_AUTHOR_BYTES).to_owned()
 }
 
-pub fn normalize_snippet(
-   content: Option<&str>,
-   attachment_count: usize,
-   embed_count: usize,
-) -> String {
-   let collapsed = content
-      .map(|raw| raw.split_whitespace().collect::<Vec<_>>().join(" "))
-      .unwrap_or_default();
-   if !collapsed.is_empty() {
-      return if collapsed.len() <= MAX_SNIPPET_BYTES {
-         collapsed
+/// The beginning of the text of `msg` in one line, or what it has instead.
+fn snippet(msg: &Value) -> String {
+   let has = |key: &str| {
+      msg.get(key)
+         .and_then(Value::as_array)
+         .is_some_and(|all| !all.is_empty())
+   };
+   let text = plain_text(msg);
+   if !text.is_empty() {
+      return if text.len() <= MAX_SNIPPET_BYTES {
+         text
       } else {
-         let cut = truncate_utf8(&collapsed, MAX_SNIPPET_BYTES.saturating_sub(3));
-         format!("{cut}...")
+         format!("{}...", truncate_utf8(&text, MAX_SNIPPET_BYTES - 3))
       };
    }
-   if attachment_count > 0 {
+   if has("sticker_items") {
+      "[sticker]".to_owned()
+   } else if has("attachments") {
       "[attachment]".to_owned()
-   } else if embed_count > 0 {
+   } else if has("embeds") {
       "[embed]".to_owned()
    } else {
       "[message]".to_owned()
    }
 }
 
-fn parse_prefixed_snowflake(s: &str, prefix: &str) -> Option<String> {
-   let rest = s.strip_prefix(prefix)?;
-   let head = rest.split(['-', '.']).next()?;
-   is_valid_snowflake(head).then(|| head.to_owned())
-}
-
-fn ancestor_message_id(ancestors: &[UiAncestorInfo]) -> Option<String> {
-   const PREFIXES: &[&str] = &["message-row-", "message-header-", "chat-row-"];
-   for anc in ancestors {
-      if anc.id_name.as_deref() == Some("msg") {
-         if let Some(num) = anc.id_number.filter(|&n| n > 0) {
-            let id = num.to_string();
-            if is_valid_snowflake(&id) {
-               return Some(id);
-            }
-         }
+/// The text of `msg` with names in place of the ids in mentions and emoji.
+fn plain_text(msg: &Value) -> String {
+   let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
+   let mut out = String::new();
+   let mut rest = content;
+   while let Some(start) = rest.find('<') {
+      out.push_str(&rest[..start]);
+      rest = &rest[start..];
+      let tag = rest.find('>').map(|end| &rest[1..end]);
+      match tag.and_then(|tag| Some((tag, readable_tag(msg, tag)?))) {
+         Some((tag, name)) => {
+            out.push_str(&name);
+            rest = &rest[tag.len() + 2..];
+         },
+         None => {
+            out.push('<');
+            rest = &rest[1..];
+         },
       }
-      for slot in [anc.id_name.as_deref(), anc.automation_id.as_deref()]
-         .into_iter()
-         .flatten()
-      {
-         for prefix in PREFIXES {
-            if let Some(id) = parse_prefixed_snowflake(slot, prefix) {
-               return Some(id);
-            }
-         }
+      if out.len() > MAX_SNIPPET_BYTES * 2 {
+         break;
       }
    }
-   None
+   out.push_str(rest);
+   out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Extracts the reply message snowflake from a `reply-bar-*` snapshot or its
-/// ancestors.
-pub fn parse_reply_bar_message_id(node: &UiNodeSnapshot) -> Option<String> {
-   for slot in [node.id_name.as_deref(), node.automation_id.as_deref()]
-      .into_iter()
-      .flatten()
-   {
-      if let Some(id) = parse_prefixed_snowflake(slot, "reply-bar-") {
-         return Some(id);
-      }
+fn readable_tag(msg: &Value, tag: &str) -> Option<String> {
+   if let Some(id) = tag.strip_prefix('@') {
+      let id = id.trim_start_matches('!');
+      let user = msg
+         .get("mentions")?
+         .as_array()?
+         .iter()
+         .find(|user| user.get("id").and_then(Value::as_str) == Some(id))?;
+      return Some(format!(
+         "@{}",
+         author_name(&serde_json::json!({ "author": user }))
+      ));
    }
-   ancestor_message_id(&node.ancestors)
-}
-
-/// Counts array elements in O(1) memory without materializing attachment/embed
-/// DOM nodes.
-fn deserialize_seq_len<'de, D>(deserializer: D) -> Result<usize, D::Error>
-where
-   D: Deserializer<'de>,
-{
-   struct SeqLenVisitor;
-
-   impl<'de> Visitor<'de> for SeqLenVisitor {
-      type Value = usize;
-
-      fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-         f.write_str("a sequence or null")
-      }
-
-      fn visit_none<E>(self) -> Result<Self::Value, E> {
-         Ok(0)
-      }
-
-      fn visit_unit<E>(self) -> Result<Self::Value, E> {
-         Ok(0)
-      }
-
-      fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-         d.deserialize_any(self)
-      }
-
-      fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-         let mut count = 0usize;
-         while seq.next_element::<IgnoredAny>()?.is_some() {
-            count = count.saturating_add(1);
-         }
-         Ok(count)
-      }
-   }
-
-   deserializer.deserialize_any(SeqLenVisitor)
-}
-
-/// Parses up to `MAX_INTERCEPT_MESSAGES` entries from a REST messages JSON
-/// array, discarding any trailing elements without buffering them.
-pub fn parse_bounded_messages(body_json: &str) -> Vec<WireMessage> {
-   struct BoundedMessages(Vec<WireMessage>);
-
-   impl<'de> Deserialize<'de> for BoundedMessages {
-      fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-         struct BoundedVisitor;
-
-         impl<'de> Visitor<'de> for BoundedVisitor {
-            type Value = BoundedMessages;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-               f.write_str("an array of message objects")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-               let mut out = Vec::new();
-               while out.len() < MAX_INTERCEPT_MESSAGES {
-                  match seq.next_element::<WireMessage>()? {
-                     Some(msg) => out.push(msg),
-                     None => return Ok(BoundedMessages(out)),
-                  }
-               }
-               while seq.next_element::<IgnoredAny>()?.is_some() {}
-               Ok(BoundedMessages(out))
-            }
-         }
-
-         deserializer.deserialize_seq(BoundedVisitor)
-      }
-   }
-
-   serde_json::from_str::<BoundedMessages>(body_json)
-      .map(|b| b.0)
-      .unwrap_or_default()
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct WireUser {
-   #[serde(default)]
-   pub username:    Option<String>,
-   #[serde(default)]
-   pub global_name: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct WireMember {
-   #[serde(default)]
-   pub nick: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct WireMessageRef {
-   #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub channel_id: Option<String>,
-   #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub message_id: Option<String>,
-}
-
-/// Non-recursive referenced message payload keeping JSON nesting depth bounded
-/// to O(1).
-#[derive(Debug, Default, Deserialize)]
-pub struct WireRefMessage {
-   #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub id:               Option<String>,
-   #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub channel_id:       Option<String>,
-   #[serde(default)]
-   pub author:           Option<WireUser>,
-   #[serde(default)]
-   pub member:           Option<WireMember>,
-   #[serde(default)]
-   pub content:          Option<String>,
-   #[serde(
-      default,
-      rename = "attachments",
-      deserialize_with = "deserialize_seq_len"
-   )]
-   pub attachment_count: usize,
-   #[serde(default, rename = "embeds", deserialize_with = "deserialize_seq_len")]
-   pub embed_count:      usize,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct WireMessage {
-   #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub id:                 Option<String>,
-   #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub channel_id:         Option<String>,
-   #[serde(default)]
-   pub author:             Option<WireUser>,
-   #[serde(default)]
-   pub member:             Option<WireMember>,
-   #[serde(default)]
-   pub content:            Option<String>,
-   #[serde(default)]
-   pub message_reference:  Option<WireMessageRef>,
-   #[serde(default)]
-   pub referenced_message: Option<Box<WireRefMessage>>,
-   #[serde(
-      default,
-      rename = "attachments",
-      deserialize_with = "deserialize_seq_len"
-   )]
-   pub attachment_count:   usize,
-   #[serde(default, rename = "embeds", deserialize_with = "deserialize_seq_len")]
-   pub embed_count:        usize,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct WireMessageDelete {
-   #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub id: Option<String>,
+   let (name, id) = tag
+      .strip_prefix("a:")
+      .or_else(|| tag.strip_prefix(':'))?
+      .split_once(':')?;
+   is_valid_snowflake(id).then(|| format!(":{name}:"))
 }

@@ -10,6 +10,8 @@ use phencord_sdk::{
    ImplementedHooks,
    PluginV2,
    SettingValue,
+   StoreQuery,
+   StoreSnapshotEntry,
    UiActionEvent,
    UiAncestorInfo,
    UiElement,
@@ -27,6 +29,7 @@ use crate::{
       MAX_TOOLTIP_BYTES,
       ReviewDbSettings,
       clamp_tooltip,
+      format_day,
       parse_reviews_response,
    },
 };
@@ -164,7 +167,7 @@ fn ready_notify_profile_widget_filters_and_open_url() {
    assert!(
       texts
          .iter()
-         .any(|t| t.contains("1700000000") && t.contains("Great friend"))
+         .any(|t| t.contains("Nov 14, 2023") && t.contains("Great friend"))
    );
    assert!(texts.iter().all(|t| !t.contains("BlockedUser")));
 
@@ -391,7 +394,7 @@ fn reviews_parser_stays_aligned_on_wrong_types() {
        ]
    });
    let parsed = parse_reviews_response(weird.to_string().as_bytes()).unwrap();
-   assert_eq!(parsed.review_count, 2);
+   assert_eq!(parsed.review_count, 1);
    assert_eq!(parsed.reviews.len(), 2);
    assert_eq!(parsed.reviews[0].sender_id, None);
    assert_eq!(parsed.reviews[0].comment, "");
@@ -404,4 +407,266 @@ fn reviews_parser_stays_aligned_on_wrong_types() {
    assert!(parsed.reviews[1].is_blocked);
    assert!(parsed.reviews[1].is_system);
    assert_eq!(parsed.reviews[1].timestamp, Some(1700000010));
+}
+
+#[test]
+fn reviews_of_people_blocked_in_discord_are_hidden() {
+   let (alice, bob) = ("110000000000000002", "110000000000000003");
+   let owner = "110000000000000004";
+   let mut h = TestHarnessV2::<ReviewDb>::new();
+   h.enable().unwrap();
+   h.dispatch_ui(&profile_node(owner));
+   let review = |id: &str, comment: &str| json!({ "sender": { "discordID": id, "username": "x" }, "comment": comment });
+   let (request, _) = h.host().http_requests[0].clone();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id:  request,
+      status:  200,
+      headers: Vec::new(),
+      body:    json!({
+          "reviewCount": 3,
+          "reviews": [review(alice, "kind"), review(bob, "rude"), review(alice, "again")]
+      })
+      .to_string()
+      .into_bytes(),
+      error:   None,
+   });
+   let (read, queries) = h.host().store_reads[0].clone();
+   assert_eq!(
+      queries,
+      [alice, bob].map(|id| StoreQuery::Relationship(id.to_owned()))
+   );
+   let kind = |query_index: u16, id: &str, kind: u8| {
+      StoreSnapshotEntry {
+         query_index,
+         found: true,
+         snapshot_json: Some(json!({ "user_id": id, "kind": kind }).to_string()),
+      }
+   };
+   h.dispatch_store_response(read, Ok(&[kind(0, alice, 1), kind(1, bob, 2)]));
+
+   let shown = |h: &mut TestHarnessV2<ReviewDb>| -> Vec<bool> {
+      let ops = h.dispatch_ui(&profile_node(owner));
+      let UiOp::PushElement(UiElement::Column(column)) = &ops[0] else {
+         panic!("{ops:?}");
+      };
+      ["kind", "rude", "again"]
+         .map(|comment| {
+            column
+               .children
+               .iter()
+               .any(|c| matches!(c, UiLeafElement::Text(t) if t.text.contains(comment)))
+         })
+         .to_vec()
+   };
+   assert_eq!(shown(&mut h), [true, false, true]);
+   h.set_setting("hideBlockedUsers", SettingValue::Bool(false));
+   assert_eq!(shown(&mut h), [true, true, true]);
+   h.set_setting("hideBlockedUsers", SettingValue::Bool(true));
+
+   for (name, id, kind, now) in [
+      ("RELATIONSHIP_REMOVE", bob, 2, [true, true, true]),
+      ("RELATIONSHIP_ADD", alice, 2, [false, true, false]),
+      ("RELATIONSHIP_ADD", alice, 1, [true, true, true]),
+   ] {
+      h.dispatch_gateway(&GatewayEvent {
+         name:            name.to_owned(),
+         payload_json:    json!({ "id": id, "user_id": id, "type": kind }).to_string(),
+         current_user_id: None,
+      });
+      assert_eq!(shown(&mut h), now, "{name} {kind}");
+   }
+}
+
+#[test]
+fn reviews_say_their_day_and_leave_out_the_warning_of_reviewdb() {
+   for (secs, day) in [
+      (0, "Jan 1, 1970"),
+      (951_782_400, "Feb 29, 2000"),
+      (1_796_169_599, "Dec 1, 2026"),
+      (1_798_761_600, "Jan 1, 2027"),
+   ] {
+      assert_eq!(format_day(secs), day);
+   }
+   let owner = "110000000000000004";
+   let mut h = TestHarnessV2::<ReviewDb>::new();
+   h.enable().unwrap();
+   h.set_setting("showWarning", SettingValue::Bool(false));
+   h.dispatch_ui(&profile_node(owner));
+   let (request, _) = h.host().http_requests[0].clone();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id:  request,
+      status:  200,
+      headers: Vec::new(),
+      body:    json!({
+          "reviewCount": 1,
+          "reviews": [
+              { "sender": { "username": "Warning" }, "type": 3, "comment": "Be nice", "timestamp": 0 },
+              { "sender": { "username": "Mia" }, "type": 0, "comment": "Fun", "timestamp": 951_782_400 }
+          ]
+      })
+      .to_string()
+      .into_bytes(),
+      error:   None,
+   });
+   let ops = h.dispatch_ui(&profile_node(owner));
+   let UiOp::PushElement(UiElement::Column(column)) = &ops[0] else {
+      panic!("{ops:?}");
+   };
+   let texts: Vec<&str> = column
+      .children
+      .iter()
+      .filter_map(|c| {
+         match c {
+            UiLeafElement::Text(t) => Some(t.text.as_str()),
+            _ => None,
+         }
+      })
+      .collect();
+   assert_eq!(texts, ["ReviewDB • 1 review", "Mia, Feb 29, 2000: Fun"]);
+}
+
+#[test]
+fn a_nameless_element_is_not_taken_for_the_person() {
+   let owner = "110000000000000004";
+   let around = |id_name: &str, id_number| {
+      UiAncestorInfo {
+         id_name: Some(id_name.to_owned()),
+         id_number,
+         automation_id: None,
+         label: None,
+      }
+   };
+   let mut h = TestHarnessV2::<ReviewDb>::new();
+   h.enable().unwrap();
+   // As Discord 2.0.102043 nests a profile.
+   let mut body = profile_node(owner);
+   body.ancestors = vec![
+      around("el", Some(17_180_508_343_642_240_374)),
+      around("profile-popout", None),
+      around("profile-loading", owner.parse().ok()),
+   ];
+   h.dispatch_ui(&body);
+   let (_, request) = &h.host().http_requests[0];
+   assert!(request.url.contains(owner), "{}", request.url);
+}
+
+#[test]
+fn many_authors_are_asked_about_in_questions_the_host_takes() {
+   let owner = "110000000000000004";
+   let mut h = TestHarnessV2::<ReviewDb>::new();
+   h.enable().unwrap();
+   h.dispatch_ui(&profile_node(owner));
+   let reviews: Vec<_> = (0..MAX_REVIEWS_STORED)
+      .map(|n| json!({ "sender": { "discordID": format!("1200000000000000{n:02}"), "username": "x" }, "comment": "hi" }))
+      .collect();
+   let (req_id, _) = h.host().http_requests[0].clone();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id,
+      status: 200,
+      headers: Vec::new(),
+      body: json!({ "reviewCount": reviews.len(), "reviews": reviews })
+         .to_string()
+         .into_bytes(),
+      error: None,
+   });
+   let asked: Vec<usize> = h
+      .host()
+      .store_reads
+      .iter()
+      .map(|(_, about)| about.len())
+      .collect();
+   assert_eq!(asked, [16, 4]);
+}
+
+#[test]
+fn system_warning_without_review_count_is_not_counted_as_a_review() {
+   let owner = "110000000000000004";
+   let mut h = TestHarnessV2::<ReviewDb>::new();
+   h.host_mut().v1.current_user_id = Some(owner.to_owned());
+   h.enable().unwrap();
+   h.set_setting("showWarning", SettingValue::Bool(false));
+
+   // Standard ReviewDB v1 response without reviewCount, containing only the
+   // type=3 system warning: no self-notify toast, 0 reviews on profile, and
+   // View Reviews says "no reviews yet".
+   h.dispatch_gateway(&GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    "{}".to_owned(),
+      current_user_id: Some(owner.to_owned()),
+   });
+   let (req_id, _) = h.host().http_requests[0].clone();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id,
+      status: 200,
+      headers: Vec::new(),
+      body: json!({
+         "reviews": [
+            { "sender": { "username": "ReviewDB" }, "type": 3, "comment": "Be nice", "timestamp": 0 }
+         ]
+      })
+      .to_string()
+      .into_bytes(),
+      error: None,
+   });
+   assert!(h.host().typed_toasts.is_empty());
+
+   let ops = h.dispatch_ui(&profile_node(owner));
+   let UiOp::PushElement(UiElement::Column(column)) = &ops[0] else {
+      panic!("{ops:?}");
+   };
+   let texts: Vec<&str> = column
+      .children
+      .iter()
+      .filter_map(|c| {
+         match c {
+            UiLeafElement::Text(t) => Some(t.text.as_str()),
+            _ => None,
+         }
+      })
+      .collect();
+   assert_eq!(texts, ["ReviewDB • 0 reviews"]);
+
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    "reviewdb.view".to_owned(),
+      target_id:    Some(owner.to_owned()),
+      payload_json: None,
+   });
+   assert_eq!(
+      h.host().typed_toasts.last().map(|(m, _)| m.as_str()),
+      Some("ReviewDB: no reviews yet")
+   );
+
+   // With a type=3 warning plus one real review and no reviewCount, count is 1.
+   let friend = "110000000000000005";
+   h.dispatch_ui(&profile_node(friend));
+   let (req2, _) = h.host().http_requests[1].clone();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id:  req2,
+      status:  200,
+      headers: Vec::new(),
+      body:    json!({
+         "reviews": [
+            { "sender": { "username": "ReviewDB" }, "type": 3, "comment": "Be nice", "timestamp": 0 },
+            { "sender": { "username": "Mia" }, "type": 0, "comment": "Kind", "timestamp": 951_782_400 }
+         ]
+      })
+      .to_string()
+      .into_bytes(),
+      error:   None,
+   });
+   let ops2 = h.dispatch_ui(&profile_node(friend));
+   let UiOp::PushElement(UiElement::Column(column2)) = &ops2[0] else {
+      panic!("{ops2:?}");
+   };
+   let texts2: Vec<&str> = column2
+      .children
+      .iter()
+      .filter_map(|c| {
+         match c {
+            UiLeafElement::Text(t) => Some(t.text.as_str()),
+            _ => None,
+         }
+      })
+      .collect();
+   assert_eq!(texts2, ["ReviewDB • 1 review", "Mia, Feb 29, 2000: Kind"]);
 }

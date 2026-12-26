@@ -23,15 +23,41 @@ fn gw(name: &str, payload_json: &str) -> GatewayEvent {
    }
 }
 
-fn home_node() -> UiNodeSnapshot {
+/// The words that stand above Home, from the top on.
+fn words(ops: &[UiOp]) -> Vec<String> {
+   ops.iter()
+      .enumerate()
+      .map(|(at, op)| {
+         let UiOp::InsertElement(UiInsert {
+            index,
+            element: UiElement::Row(row),
+         }) = op
+         else {
+            panic!("{op:?}");
+         };
+         assert_eq!(*index as usize, at);
+         let [UiLeafElement::Text(space), UiLeafElement::Text(word)] = &row.children[..] else {
+            panic!("{row:?}");
+         };
+         assert_eq!(space.text, "");
+         // As much space on the left as on the right, by the width of the
+         // words.
+         let width = word.text.chars().count() as f32 * 4.6;
+         assert!((row.gap_px.unwrap() * 2.0 + width - 72.0).abs() < 0.1);
+         word.text.clone()
+      })
+      .collect()
+}
+
+fn rail_node() -> UiNodeSnapshot {
    UiNodeSnapshot {
       node_handle:        0,
       matched_target_idx: 0,
-      id_name:            Some("rail-home".to_owned()),
+      id_name:            Some("rail".to_owned()),
       id_number:          None,
       automation_id:      None,
       label:              None,
-      child_count:        1,
+      child_count:        2,
       background_rgba:    None,
       view_id:            None,
       nearest_id:         None,
@@ -44,10 +70,6 @@ fn manifest_matches_catalog_exactly() {
    let m = ServerListIndicators::manifest_v2();
    assert_eq!(m.base.id, "serverListIndicators");
    assert_eq!(m.base.name, "ServerListIndicators");
-   assert_eq!(
-      m.base.description,
-      "Add online friend count or server count in the server list"
-   );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Servers", "Appearance"]);
    assert!(m.base.dependencies.is_empty());
@@ -71,21 +93,24 @@ fn manifest_matches_catalog_exactly() {
    let s = &m.base.settings[0];
    assert_eq!(s.key, "mode");
    assert_eq!(s.label, "Mode");
-   assert_eq!(s.description, "Mode");
+   assert_eq!(
+      s.description,
+      "Number to show above the server list, friends who are online, your servers or both"
+   );
    match &s.kind {
       SettingKind::Select(spec) => {
          assert_eq!(spec.default_val, "2");
          assert_eq!(spec.options, vec![
             SelectChoice {
-               label: "Only online friend count".to_owned(),
+               label: "Friends online".to_owned(),
                value: "2".to_owned(),
             },
             SelectChoice {
-               label: "Only server count".to_owned(),
+               label: "Your servers".to_owned(),
                value: "1".to_owned(),
             },
             SelectChoice {
-               label: "Both server and online friend counts".to_owned(),
+               label: "Both numbers".to_owned(),
                value: "3".to_owned(),
             },
          ]);
@@ -122,16 +147,8 @@ fn counts_guilds_online_friends_and_honors_all_modes() {
    assert_eq!(h.plugin().friend_count(), 2);
    assert_eq!(h.plugin().online_friend_count(), 1);
 
-   // Default mode "2" renders friends only with allowlisted User icon.
-   let ops = h.dispatch_ui(&home_node());
-   match &ops[0] {
-      UiOp::PushElement(UiElement::Column(spec)) => {
-         assert_eq!(spec.children.len(), 2);
-         assert!(matches!(&spec.children[0], UiLeafElement::Icon(i) if i.icon_name == "User"));
-         assert!(matches!(&spec.children[1], UiLeafElement::Text(t) if t.text == "1 Online"));
-      },
-      other => panic!("expected column indicator, got {other:?}"),
-   }
+   // Only the friends from the start.
+   assert_eq!(words(&h.dispatch_ui(&rail_node())), ["1 Online"]);
 
    // Presence update turns friend 2 online (dnd counts as online); guild outage
    // does not drop count.
@@ -147,29 +164,14 @@ fn counts_guilds_online_friends_and_honors_all_modes() {
    assert_eq!(h.plugin().online_friend_count(), 2);
    assert_eq!(h.plugin().server_count(), 3);
 
-   // Mode "1" renders server count only with GlobeEarth icon.
    h.set_setting("mode", SettingValue::String("1".to_owned()));
-   let ops = h.dispatch_ui(&home_node());
-   match &ops[0] {
-      UiOp::PushElement(UiElement::Column(spec)) => {
-         assert_eq!(spec.children.len(), 2);
-         assert!(
-            matches!(&spec.children[0], UiLeafElement::Icon(i) if i.icon_name == "GlobeEarth")
-         );
-         assert!(matches!(&spec.children[1], UiLeafElement::Text(t) if t.text == "3 Servers"));
-      },
-      other => panic!("expected server column, got {other:?}"),
-   }
+   assert_eq!(words(&h.dispatch_ui(&rail_node())), ["3 Servers"]);
 
-   // Mode "3" renders both counts.
    h.set_setting("mode", SettingValue::String("3".to_owned()));
-   let ops = h.dispatch_ui(&home_node());
-   match &ops[0] {
-      UiOp::PushElement(UiElement::Column(spec)) => {
-         assert_eq!(spec.children.len(), 4);
-      },
-      other => panic!("expected combined column, got {other:?}"),
-   }
+   assert_eq!(words(&h.dispatch_ui(&rail_node())), [
+      "2 Online",
+      "3 Servers"
+   ]);
    assert_eq!(
       h.host().v1.badges.get(BADGE_ID).map(|b| b.text.as_str()),
       Some("2 Online · 3 Servers")
@@ -228,23 +230,19 @@ fn non_friend_presence_spam_never_evicts_online_friend_and_caps_hold() {
 }
 
 #[test]
-fn single_rail_anchor_prevents_duplicates_and_hydrates_supplemental_presences() {
+fn counts_stand_in_the_rail_and_not_in_its_buttons() {
    let mut h = TestHarnessV2::<ServerListIndicators>::new();
    h.enable().expect("enable ok");
 
-   // Only one verified rail anchor is registered (`rail-home`).
-   assert_eq!(h.host().ui_targets, vec![UiTarget::Leaf(
-      UiLeafTarget::IdOrAutomation("rail-home".to_owned())
-   )]);
-
-   // Overlapping or nested rail anchors and mismatched target indices emit zero
-   // elements.
-   for other in ["home-face", "rail-guilds", "guild-rail"] {
-      let mut n = home_node();
+   assert_eq!(h.host().ui_targets, vec![UiTarget::Leaf(UiLeafTarget::Id(
+      "rail".to_owned()
+   ))]);
+   for other in ["rail-home", "rail-nav", "rail-list"] {
+      let mut n = rail_node();
       n.id_name = Some(other.to_owned());
       assert!(h.dispatch_ui(&n).is_empty());
    }
-   let mut wrong_idx = home_node();
+   let mut wrong_idx = rail_node();
    wrong_idx.matched_target_idx = 1;
    assert!(h.dispatch_ui(&wrong_idx).is_empty());
 
@@ -277,5 +275,5 @@ fn single_rail_anchor_prevents_duplicates_and_hydrates_supplemental_presences() 
       r#"{"id":"200000000000000001","type":2}"#,
    ));
    assert_eq!(h.plugin().online_friend_count(), 1);
-   assert_eq!(h.dispatch_ui(&home_node()).len(), 1);
+   assert_eq!(h.dispatch_ui(&rail_node()).len(), 1);
 }

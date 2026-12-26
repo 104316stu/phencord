@@ -279,7 +279,7 @@ pub(crate) fn summary_from_store_guild(
 
 pub fn format_server_info_toast(summary: &ServerInfoSummary) -> String {
    format!(
-      "{} — {} members, {} channels, {} roles, Boost Tier {}",
+      "{}: {} members, {} channels, {} roles, Boost Tier {}",
       summary.name,
       summary.member_count,
       summary.channel_count,

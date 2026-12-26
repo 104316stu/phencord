@@ -33,7 +33,7 @@ Allowed prefixes:
 Examples:
   feat/windows-pe-patcher
   fix/macos-gatekeeper-docs
-  chore/update-wry-tao
+  chore/update-wasmtime
   release/v0.1.0
 EOF
 }

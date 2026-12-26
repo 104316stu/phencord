@@ -1,0 +1,77 @@
+/* The site from December 15 to January 25: the board wears a knitted sweater. The script in layout.html puts data-new-year on
+   <html> and asks for this file, on other days nobody loads it. A stitch is 10 by 8.8 points, and the light on the wool is one
+   gray tile. It lies on flat colors, so everything that is knitted costs a few kilobytes. A map of colors and the tile have to
+   begin at the same stitch, that is why their places depend on each other. */
+[data-new-year] {
+  --wool: url(media/new-year/wool.webp);
+  --stitches: 480px 352px;
+  --collar: 24px;
+  --neck: 2.5rem;
+  /* It takes a part of the light away again where words lie on the wool. */
+  --calm: linear-gradient(rgb(18 80 92 / 0.2) 0 0);
+}
+[data-new-year] body { background: var(--calm), var(--wool) calc(50% + 240px) 0 / var(--stitches), url(media/new-year/lice.webp) calc(50% + 240px) 0 / var(--stitches), #12505c; background-blend-mode: normal, soft-light, normal; }
+
+/* ---- The collar, and a string of pompoms on pins below it ---- */
+[data-new-year] body::after { content: ""; position: absolute; inset: 0 0 auto; height: calc(var(--collar) + 46px); background: url(media/new-year/garland.webp) 50% calc(var(--collar) + 1px) / 720px 45px repeat-x, url(media/new-year/rib.webp) 50% 0 / 480px var(--collar) repeat-x, linear-gradient(#a93329 0 0) 0 0 / 100% var(--collar) no-repeat, linear-gradient(rgb(3 22 28 / 0.45), transparent) 0 var(--collar) / 100% 6px no-repeat; background-blend-mode: normal, hard-light, normal, normal; pointer-events: none; }
+[data-new-year] .top { padding-top: calc(1.5rem + var(--neck)); }
+
+/* The bird of the logo has a hat too. */
+[data-new-year] .brand { position: relative; }
+[data-new-year] .brand::after { content: ""; position: absolute; left: 9.6%; top: -16%; width: 12%; aspect-ratio: 58 / 67; rotate: -12deg; background: url(media/new-year/hat.webp) 0 0 / 100% 100%; }
+
+/* ---- The buttons that stop the snow ---- */
+[data-new-year] .calm { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+[data-new-year] .calm.words { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
+[data-new-year] .calm.words:hover { text-decoration-thickness: 2px; }
+[data-new-year] .flake { align-self: center; padding: 0.35rem; margin: 0 -0.35rem; }
+[data-new-year] .flake svg { width: 1.3rem; fill: none; stroke: currentcolor; stroke-width: 2.6; stroke-linecap: round; }
+[data-new-year] .flake:hover svg { stroke: var(--gold); }
+[data-new-year][data-no-snow] .flake svg { opacity: 0.45; }
+/* The snow stands out over the window, so its parts have round corners of their own, and the name in
+   the bar stands a little lower. */
+[data-new-year] .window { position: relative; overflow: visible; }
+[data-new-year] .window > p { height: 3.1em; padding-top: 0.6em; border-radius: 0.65rem 0.65rem 0 0; }
+[data-new-year] .window > img { border-radius: 0 0 0.65rem 0.65rem; }
+
+/* ---- The bird gets its hat and its scarf after the last cord has been laid. They are held by its eye, --head is its way ---- */
+[data-new-year] .bird::after { content: ""; position: absolute; left: 47.791%; top: 10.645%; width: 7.326%; aspect-ratio: 63 / 183; background: url(media/new-year/outfit.webp) 0 0 / 100% 100%; transform-origin: 66.8% 38.6%; transform: var(--head, none); pointer-events: none; }
+[data-new-year] .bird[data-gone]::after { display: none; }
+
+/* ---- The foot is the hem of the sweater, sewn on where the line has always been ----
+   Below the words the light is soft, on the figures it is hard, and in between one becomes the other. */
+[data-new-year] .foot { --hem: 396px; padding-bottom: calc(var(--hem) + 3rem); border-top-color: transparent; }
+[data-new-year] .foot::before, [data-new-year] .foot::after { content: ""; position: absolute; z-index: -1; bottom: 0; left: calc(50% - 50vw); width: 100vw; }
+[data-new-year] .foot::before { top: -2px; border-top: 2px dashed var(--stitch); background: var(--calm), var(--wool) calc(50% + 240px) 100% / var(--stitches), #12505c; background-blend-mode: normal, soft-light, normal; }
+[data-new-year] .foot::after { height: calc(var(--hem) + 5rem); background: var(--wool) calc(50% + 240px) 100% / var(--stitches), url(media/new-year/hem.webp) 50% 100% / 1920px 396px repeat-x, #12505c; background-blend-mode: hard-light, normal; mask-image: linear-gradient(transparent, #000 5rem); }
+
+@media (min-width: 60.01rem) {
+  /* The figures stand below the right wing, on wide screens also beside the words. The band below them is lower where the words
+     need more lines. */
+  [data-new-year] .top { height: 8rem; padding-bottom: 0.75rem; }
+  [data-new-year] body:has(.hero) { --lower: 0rem; --floor: calc(8rem + var(--wide) * 626 / 1360 + 44px + var(--lower)); background: var(--calm), var(--wool) calc(50% + 240px) var(--floor) / var(--stitches), url(media/new-year/yard.webp) 50% calc(var(--floor) - 308px) / 1920px 308px repeat-x, url(media/new-year/lice.webp) calc(50% + 240px) var(--floor) / var(--stitches), #12505c; background-blend-mode: normal, soft-light, normal, normal; }
+  [data-new-year] .hint { bottom: calc(-4.4rem - var(--lower)); }
+  /* Pins that spring out lie on the snow, not in it. */
+  [data-new-year] .bird { --rise: 8rem; --fall: calc(5.5rem - 6px + var(--lower) + var(--wide) * 6 / 1360); }
+  [data-new-year] .hero + .compare { margin-top: calc(5.5rem + var(--lower)); }
+}
+@media (min-width: 75.51rem) and (max-width: 84rem) { [data-new-year] body:has(.hero) { --lower: 1.4rem; } }
+@media (min-width: 60.01rem) and (max-width: 75.5rem) { [data-new-year] body:has(.hero) { --lower: 5rem; } }
+@media (max-width: 60rem) {
+  /* Here they stand in the snow on the window, cut out by their own shape, with smaller stitches. */
+  [data-new-year] .hero + .compare { --aside: -378px; position: relative; margin-top: 15.5rem; }
+  [data-new-year] .hero + .compare::before { content: ""; position: absolute; bottom: calc(100% + 1px); left: calc(50% - 50vw); width: 100vw; height: 198px; background: var(--wool) calc(50% + var(--aside) + 180px) 231px / 360px 264px, url(media/new-year/yard.webp) calc(50% + var(--aside)) 0 / 1440px 231px no-repeat; background-blend-mode: hard-light, normal; mask: url(media/new-year/yard.webp) calc(50% + var(--aside)) 0 / 1440px 231px no-repeat; pointer-events: none; }
+}
+@media (max-width: 40rem) {
+  [data-new-year] { --collar: 20px; --neck: 2.9rem; }
+  [data-new-year] .flake { position: absolute; right: 0; top: calc(var(--neck) + 1.4rem); }
+  [data-new-year] .hero + .compare { --aside: -302px; }
+  /* Smaller stitches, so that the fir and the snowman fit. */
+  [data-new-year] .foot { --hem: 297px; }
+  [data-new-year] .foot::after { background-size: 360px 264px, 1440px 297px, auto; background-position: calc(50% + 390px) 100%, calc(50% + 210px) 100%, 0 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-new-year] .bird::after { animation: dress 0.5s 2.9s cubic-bezier(0.3, 1.5, 0.6, 1) backwards; }
+  [data-new-year] .alive .bird::after { animation-delay: 0s; }
+  @keyframes dress { from { opacity: 0; translate: 0 -22%; } }
+}

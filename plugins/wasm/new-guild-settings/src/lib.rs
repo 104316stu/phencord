@@ -34,9 +34,9 @@ use serde_json::{
    Value,
 };
 
-/// Discord `UserGuildSettings` flag bit disabling opt-in channels (shows all
-/// channels).
-pub const USER_GUILD_SETTINGS_SHOW_ALL_CHANNELS_FLAG: u32 = 1 << 14;
+/// Discord calls this flag `OPT_IN_CHANNELS_OFF`. The next one, `1 << 14`, is
+/// `OPT_IN_CHANNELS_ON` and hides the channels a person has not chosen.
+pub const USER_GUILD_SETTINGS_SHOW_ALL_CHANNELS_FLAG: u32 = 1 << 13;
 const MAX_KNOWN_GUILDS: usize = 2048;
 const MAX_IN_FLIGHT_REQUESTS: usize = 8;
 
@@ -45,14 +45,14 @@ pub struct NewGuildSettingsConfig {
    #[setting(
       key = "guild",
       label = "Guild",
-      description = "Mute Guild automatically",
+      description = "Mute every server you join",
       default = true
    )]
    pub guild:             bool,
    #[setting(
         key = "messages",
         label = "Messages",
-        description = "Server Notification Settings",
+        description = "Which messages notify you in servers you join",
         default = "3",
         options = [
             ("All messages", "0"),
@@ -65,35 +65,35 @@ pub struct NewGuildSettingsConfig {
    #[setting(
       key = "everyone",
       label = "Everyone",
-      description = "Suppress @everyone and @here",
+      description = "Get no pings from @everyone and @here in servers you join",
       default = true
    )]
    pub everyone:          bool,
    #[setting(
       key = "role",
       label = "Role",
-      description = "Suppress All Role @mentions",
+      description = "Get no pings from role mentions in servers you join",
       default = true
    )]
    pub role:              bool,
    #[setting(
       key = "highlights",
       label = "Highlights",
-      description = "Suppress Highlights automatically",
+      description = "Turn off highlights, which tell you about busy chats",
       default = true
    )]
    pub highlights:        bool,
    #[setting(
       key = "events",
       label = "Events",
-      description = "Mute New Events automatically",
+      description = "Get no notifications about new events in servers you join",
       default = true
    )]
    pub events:            bool,
    #[setting(
       key = "showAllChannels",
       label = "Show All Channels",
-      description = "Show all channels automatically",
+      description = "Show every channel of a server you join, not only the ones you choose",
       default = true
    )]
    pub show_all_channels: bool,
@@ -178,7 +178,7 @@ fn clean_numeric_guild_id(raw: Option<String>) -> Option<String> {
 #[phencord_sdk::plugin_v2(
     id = "newGuildSettings",
     name = "NewGuildSettings",
-    description = "Automatically mute new servers and change various other settings upon joining",
+    description = "Mutes every server you join and applies the notification settings you chose",
     authors = ["aerosstube"],
     tags = ["Servers", "Customisation"],
     default_enabled = false,

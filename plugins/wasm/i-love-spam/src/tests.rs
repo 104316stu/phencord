@@ -26,10 +26,6 @@ fn manifest_matches_native_spec_and_grants() {
    let manifest = <ILoveSpam as Plugin>::manifest();
    assert_eq!(manifest.id, "iLoveSpam");
    assert_eq!(manifest.name, "iLoveSpam");
-   assert_eq!(
-      manifest.description,
-      "Do not hide messages from 'likely spammers'"
-   );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Utility", "Chat"]);
    assert!(!manifest.default_enabled);

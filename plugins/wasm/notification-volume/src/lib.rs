@@ -18,7 +18,7 @@ pub struct NotificationVolumeSettings {
    #[setting(
       key = "notificationVolume",
       label = "Notification Volume",
-      description = "Notification volume",
+      description = "How loud message, call and interface sounds are",
       default = 100.0,
       min = 0.0,
       max = 100.0,
@@ -32,7 +32,7 @@ pub struct NotificationVolumeSettings {
 #[phencord_sdk::plugin(
     id = "notificationVolume",
     name = "NotificationVolume",
-    description = "Save your ears and set a separate volume for notifications and in-app sounds",
+    description = "Makes message, call and interface sounds quieter than voices, by the percentage you set",
     authors = ["aerosstube"],
     tags = ["Notifications", "Voice"],
     needs = [Sound],
@@ -132,7 +132,10 @@ mod tests {
       assert_eq!(manifest.settings.len(), 1);
       assert_eq!(manifest.settings[0].key, "notificationVolume");
       assert_eq!(manifest.settings[0].label, "Notification Volume");
-      assert_eq!(manifest.settings[0].description, "Notification volume");
+      assert_eq!(
+         manifest.settings[0].description,
+         "How loud message, call and interface sounds are"
+      );
       assert_eq!(
          manifest.settings[0].kind,
          SettingKind::Number(NumberRange {

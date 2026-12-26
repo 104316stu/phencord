@@ -22,7 +22,7 @@ pub const POLICY_BETTER_GIF_PICKER: u32 = 1 << 1;
 #[phencord_sdk::plugin_v2(
     id = "betterGifPicker",
     name = "BetterGifPicker",
-    description = "Makes the gif picker open the favourite category by default",
+    description = "Opens the GIF picker on your favorites",
     authors = ["aerosstube"],
     tags = ["Emotes", "Customisation"],
     default_enabled = false,

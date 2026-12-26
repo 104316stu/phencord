@@ -6,12 +6,14 @@ mod builder;
 mod builder_buttons;
 #[forbid(unsafe_code)] mod builder_cards;
 mod builder_inputs;
+#[forbid(unsafe_code)] mod builder_page;
 #[forbid(unsafe_code)] mod cache;
 mod callbacks;
 #[forbid(unsafe_code)] mod card_server_info;
 #[forbid(unsafe_code)] mod chat_modal;
 #[forbid(unsafe_code)] mod dispatch;
 #[forbid(unsafe_code)] mod dispatch_async;
+mod file_img;
 pub(crate) mod live_div;
 #[forbid(unsafe_code)] pub(crate) mod lost_message;
 #[forbid(unsafe_code)] pub(crate) mod member_count;
@@ -22,12 +24,15 @@ pub(crate) mod live_div;
 #[forbid(unsafe_code)] mod modal_plugin_wasm;
 #[forbid(unsafe_code)] mod modal_theme;
 #[forbid(unsafe_code)] pub(crate) mod mutual_groups;
+#[forbid(unsafe_code)] mod modal_window;
 #[forbid(unsafe_code)] mod net_backup;
 pub(crate) mod notices;
 pub(crate) mod old_edits;
 #[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 mod os_dialogs;
 #[forbid(unsafe_code)] mod page_backup;
+#[forbid(unsafe_code)] mod page_board;
+#[forbid(unsafe_code)] mod page_gallery;
 #[forbid(unsafe_code)] mod page_general;
 #[forbid(unsafe_code)] mod page_history;
 #[forbid(unsafe_code)] mod page_plugins;
@@ -37,21 +42,27 @@ mod os_dialogs;
 #[forbid(unsafe_code)] mod place;
 #[forbid(unsafe_code)] pub(crate) mod popups;
 mod press;
+mod pseudo_snow;
 mod raw_div;
 #[forbid(unsafe_code)] pub(crate) mod spotify_player;
 #[forbid(unsafe_code)] mod state;
 mod style;
 mod symbols;
 #[cfg(test)] mod tests;
+#[cfg(test)] mod tests_snow;
 #[cfg(test)] mod tests_wasm;
 mod ui_kit;
 #[forbid(unsafe_code)] pub(crate) mod voice_hover;
 #[forbid(unsafe_code)] pub(crate) mod voice_timer;
 
 use builder::Builder;
+use builder_page::SECTION_GAP;
 use cache::cached_config;
 #[allow(unused_imports)]
-pub(crate) use cache::commit_theme_param;
+pub(crate) use cache::{
+   change_config,
+   commit_theme_param,
+};
 #[allow(unused_imports)]
 pub use cache::{
    flush_pending_config_save,
@@ -149,6 +160,11 @@ pub(crate) use state::{
    clear_theme_param_error,
    set_updater_notice,
 };
+#[cfg(test)]
+pub(crate) use state::{
+   has_notice_for_tests,
+   open_modal_for_tests,
+};
 pub(crate) use style::StyleMut;
 use symbols::SYMBOLS;
 pub use symbols::{
@@ -186,22 +202,18 @@ pub fn render_phencord_page(sret: *mut RawAnyElement) -> bool {
 
    let mut root = b.flex_col(b.flex(b.raw_div()));
    root = b.style_div(root, |s| {
-      s.gap(14.0, 14.0);
-      // Expand symmetrically inside Phoenix's centered 627pt settings column to
-      // match Vencord's ~697pt content width (two 340pt plugin cards + 16pt
-      // gap).
-      s.margin(0.0, -35.0, 0.0, -35.0);
+      s.gap(SECTION_GAP, SECTION_GAP);
       // Breathing room at bottom of scrollable settings pane.
       s.padding(0.0, 0.0, 44.0, 0.0);
    });
 
    let tab = selected_tab();
    if let Some(note) = active_notice_for(tab) {
-      root = b.push_div(root, b.notice_card(&note));
+      root = b.push_div(root, b.near_the_next(b.notice_card(&note)));
    }
 
    root = match tab {
-      Tab::General => render_general_page(&b, root, &cfg),
+      Tab::General => render_general_page(&b, root, &paths, &cfg),
       Tab::Plugins => render_plugins_page(&b, root, &cfg),
       Tab::Themes => render_themes_page(&b, root, &paths, &cfg),
       Tab::Updater => render_updater_page(&b, root, &cfg),
@@ -274,10 +286,6 @@ pub(crate) fn build_img_element(url: &str, size_px: f32, radius_px: f32) -> Opti
 /// # Safety
 /// `div` must point to a live `Div` (or wrapper such as `Stateful<Div>` whose
 /// first field is `Div`) with initialized `Interactivity` not yet laid out.
-#[cfg_attr(
-   not(all(target_os = "macos", target_arch = "aarch64")),
-   allow(dead_code)
-)]
 pub(crate) unsafe fn style_div_inline_row(div: *mut RawDiv, gap_px: f32) -> bool {
    if div.is_null() {
       return false;
