@@ -55,6 +55,10 @@ pub(super) const TRAILING_TIMER: usize = 0x5048_5443; // "PHTC"
 /// messages.
 const MAIN_SUBCLASS_ID: usize = 0x5048_5549; // "PHUI"
 const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+/// In the `wparam` of a move: the left button is down.
+const MK_LBUTTON: usize = 0x0001;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 /// What one step of a mouse wheel counts.
 const WHEEL_DELTA: f32 = 120.0;
@@ -73,6 +77,7 @@ unsafe extern "system" {
       timer_proc: *const c_void,
    ) -> usize;
    pub(super) fn KillTimer(hwnd: *mut c_void, id: usize) -> i32;
+   fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
 }
 
 unsafe extern "system" fn collect_thread_hwnds(hwnd: *mut c_void, lparam: isize) -> i32 {
@@ -164,6 +169,9 @@ unsafe extern "system" fn main_window_subclass_proc(
    if msg == WM_MOUSEMOVE {
       let _ = std::panic::catch_unwind(crate::theme_paint::gray::mouse_moved);
    }
+   if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE) {
+      let _ = std::panic::catch_unwind(|| select(hwnd, msg, wparam, lparam));
+   }
    if msg == WM_MOUSEWHEEL {
       // Up is positive in the upper half of the lower 32 bits.
       let up = f32::from((wparam >> 16) as u16 as i16) / WHEEL_DELTA;
@@ -172,6 +180,23 @@ unsafe extern "system" fn main_window_subclass_proc(
    // SAFETY: forwarding unhandled window messages to the next subclass/default
    // procedure.
    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// Tells the texts one can select about the mouse.
+fn select(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) {
+   use crate::gpui::select_text;
+
+   match msg {
+      WM_LBUTTONDOWN => select_text::pressed(),
+      WM_MOUSEMOVE if !select_text::is_dragging() => {},
+      WM_MOUSEMOVE if wparam & MK_LBUTTON != 0 => {
+         // SAFETY: `hwnd` is the live window of this message.
+         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(1) as f32;
+         let at = [lparam, lparam >> 16].map(|side| f32::from(side as u16 as i16) * 96.0 / dpi);
+         select_text::moved(at);
+      },
+      _ => select_text::let_go(),
+   }
 }
 
 /// Whether `hwnd` is currently watched under `MAIN_SUBCLASS_ID`.

@@ -44,6 +44,7 @@ mod os_dialogs;
 mod press;
 mod pseudo_snow;
 mod raw_div;
+pub(crate) mod select_text;
 #[forbid(unsafe_code)] pub(crate) mod spotify_player;
 #[forbid(unsafe_code)] mod state;
 mod style;

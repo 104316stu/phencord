@@ -116,7 +116,12 @@ pub(super) fn window(b: &Builder, message: u64, chosen: usize) -> Option<RawDiv>
    }
    // A pane of its own for each, so that each starts at its top.
    let mut text = b.scroll_v_stack(&format!("pc-edits-text-{chosen}"), 0.0, 0.0, 0.0);
-   for line in page_history::written(b, texts.clone().nth(chosen)?, TEXT_SCALE) {
+   for line in page_history::written(
+      b,
+      texts.clone().nth(chosen)?,
+      TEXT_SCALE,
+      ("edit", message, chosen),
+   ) {
       text = b.push_div(text, line);
    }
    let pane = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {

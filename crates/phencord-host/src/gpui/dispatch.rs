@@ -154,6 +154,8 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       Action::HistoryClearSearch => super::page_history::search(""),
       Action::HistoryBioMore(key) => super::page_history::toggle_bio(key),
       Action::HistoryBioFormat(key) => super::page_history::toggle_bio_format(key),
+      // The end of a selection that began on the link.
+      Action::HistoryLink(_) if super::select_text::is_any() => {},
       Action::HistoryLink(url) => {
          super::page_history::close_menu();
          super::page_history::open_link(&url);

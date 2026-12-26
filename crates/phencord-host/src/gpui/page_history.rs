@@ -152,6 +152,7 @@ pub(crate) fn page_open(on: bool) {
    }
    log::info!("history: page {}", if on { "opened" } else { "left" });
    if !on {
+      super::select_text::pressed();
       stop_typing();
       let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
       list.large = None;

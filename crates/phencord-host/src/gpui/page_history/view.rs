@@ -1,5 +1,7 @@
 //! Draws the history the way the Vencord plugin did.
 
+use std::hash::Hash;
+
 use super::{
    List,
    bio,
@@ -19,11 +21,13 @@ use crate::{
       actions::Action,
       builder::Builder,
       raw_div::RawDiv,
+      select_text::Text,
       style::{
          ALIGN_CENTER,
          BtnSize,
          BtnVariant,
          CURSOR_POINTER,
+         FLEX_WRAP,
          JUSTIFY_CENTER,
          OVERFLOW_HIDDEN,
          POSITION_ABSOLUTE,
@@ -187,15 +191,6 @@ pub(super) fn page(b: &Builder) -> RawDiv {
    b.push_stateful_div(page, body)
 }
 
-/// Copies `text` on a click.
-pub(super) fn copies(b: &Builder, div: RawDiv, text: String) -> RawDiv {
-   if text.is_empty() {
-      return div;
-   }
-   let div = b.style_div(div, |s| s.cursor(CURSOR_POINTER));
-   b.on_click_action(div, Action::HistoryCopy(text))
-}
-
 /// Names the one person whose changes are listed.
 fn whose(b: &Builder, list: &List) -> RawDiv {
    let top = b.style_div(b.h_row(12.0, true, false), |s| {
@@ -254,7 +249,7 @@ fn item(b: &Builder, row: &Row, info: &Info, list: &List) -> RawDiv {
    body = b.push_div(body, head);
    let change = match (&row.change, &info.bio) {
       (Change::Bio(sides), Some(info)) => Some(bio::change(b, sides, info, &list.bios)),
-      (other, _) => change(b, other),
+      (other, _) => change(b, other, (row.id, &row.day, &row.time, &row.title)),
    };
    if let Some(change) = change {
       body = b.push_div(body, change);
@@ -270,7 +265,8 @@ fn opens_profile(b: &Builder, div: RawDiv, id: Option<u64>) -> RawDiv {
    b.on_click_action(div, Action::HistoryProfile(id))
 }
 
-fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
+/// `key` tells the change from all others.
+fn change(b: &Builder, change: &Change, key: impl Hash) -> Option<RawDiv> {
    let arrow = || {
       ["ArrowLargeRight", "ChevronSmallRight"]
          .into_iter()
@@ -301,16 +297,25 @@ fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
          sides(show(old), show(new))
       },
       Change::Name([old, new]) => {
-         let show = |name: &str, color| {
-            let line = if name.is_empty() {
-               b.text_line("empty", 12.0, None, b.pal.text_muted)
-            } else {
-               b.text_line(name, 16.0, None, color)
-            };
-            let line = b.style_div(line, |s| s.min_width(gpui_px(0.0)));
-            copies(b, line, name.to_owned())
+         let show = |name: &str, color, side: u8| {
+            let mut line = b.style_div(b.flex(b.raw_div()), |s| {
+               s.min_width(gpui_px(0.0));
+               s.flex_wrap(FLEX_WRAP);
+            });
+            if name.is_empty() {
+               return b.push_div(line, b.text_line("empty", 12.0, None, b.pal.text_muted));
+            }
+            let mut all = Text::new((&key, old, new, side));
+            for word in all.words(b, name, (16.0, None, color), |word, _, _| word) {
+               line = b.push_div(line, word);
+            }
+            all.finish();
+            line
          };
-         sides(show(old, b.pal.text_muted), show(new, b.pal.text_strong))
+         sides(
+            show(old, b.pal.text_muted, 0),
+            show(new, b.pal.text_strong, 1),
+         )
       },
    })
 }

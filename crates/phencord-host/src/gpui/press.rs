@@ -27,8 +27,8 @@ pub(super) static KEEP_VTBL: RcFnVtbl = RcFnVtbl::sized(keep as *const c_void, 0
 /// `gpui::DispatchPhase`. Every listener is called with `CAPTURE` first, the
 /// ones at the back before those in front, and then with `BUBBLE`, the ones in
 /// front first. The numbers are in the opposite order.
-const BUBBLE: u8 = 0;
-const CAPTURE: u8 = 1;
+pub(super) const BUBBLE: u8 = 0;
+pub(super) const CAPTURE: u8 = 1;
 
 /// Id of the action the button was pressed on; ids start at 1.
 static PRESSED: AtomicU64 = AtomicU64::new(0);
@@ -57,7 +57,7 @@ fn completes_click(id: u64, phase: u8, is_over: impl FnOnce() -> bool) -> bool {
 ///
 /// # Safety
 /// The pointers must be null or the ones Discord passed to the listener.
-unsafe fn is_over(hitbox: *const c_void, window: *mut c_void) -> bool {
+pub(super) unsafe fn is_over(hitbox: *const c_void, window: *mut c_void) -> bool {
    if hitbox.is_null() || window.is_null() {
       return false;
    }

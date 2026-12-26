@@ -1,5 +1,7 @@
 //! Both sides of a changed bio.
 
+use std::hash::Hash;
+
 use super::{
    diff::Line,
    list::{
@@ -15,7 +17,6 @@ use super::{
       GREEN,
       NO_LIMIT,
       RED,
-      copies,
       grey,
    },
 };
@@ -24,6 +25,7 @@ use crate::{
       actions::Action,
       builder::Builder,
       raw_div::RawDiv,
+      select_text::Text,
       style::{
          CURSOR_POINTER,
          FLEX_WRAP,
@@ -42,15 +44,23 @@ const BOTH_PX: f32 = 1100.0;
 const COLLAPSED_PX: f32 = 132.0;
 
 /// The lines of `text` with their markdown, `scale` times as large as in a bio.
-/// A click opens a link, or copies the whole text.
-pub(in crate::gpui) fn written(b: &Builder, text: &str, scale: f32) -> Vec<RawDiv> {
-   markdown::lines(text)
+/// A click opens a link. `key` tells the text from others on screen.
+pub(in crate::gpui) fn written(
+   b: &Builder,
+   text: &str,
+   scale: f32,
+   key: impl Hash,
+) -> Vec<RawDiv> {
+   let mut all = Text::new(key);
+   let lines = markdown::lines(text)
       .into_iter()
       .map(|mut line| {
          line.px = (line.px * scale).round();
-         text_line(b, &line, text)
+         text_line(b, &line, &mut all)
       })
-      .collect()
+      .collect();
+   all.finish();
+   lines
 }
 
 /// Both sides, with buttons that change how they are shown.
@@ -62,24 +72,23 @@ pub(super) fn change(b: &Builder, sides: &[Vec<Line>; 2], info: &BioInfo, bios: 
       s.gap(12.0, 0.0);
    });
    for (i, (label, color)) in [("Before", RED), ("After", GREEN)].into_iter().enumerate() {
-      // A click reaches all that is under it: with a link in it, the card
-      // itself must not copy, but what is beside the link.
-      let mut beside = "";
+      let mut all = Text::new((info.key, i, formatted.is_some()));
       let text = match formatted {
          Some(sides) => {
-            let spans = sides[i].iter().flat_map(|line| &line.spans);
-            if spans.into_iter().any(|span| span.link.is_some()) {
-               beside = &info.text[i];
-            }
-            sides[i].iter().map(|l| text_line(b, l, beside)).collect()
+            sides[i]
+               .iter()
+               .map(|l| text_line(b, l, &mut all))
+               .collect()
          },
-         None => sides[i].iter().map(|l| changed_line(b, l, color)).collect(),
+         None => {
+            sides[i]
+               .iter()
+               .map(|l| changed_line(b, l, color, &mut all))
+               .collect()
+         },
       };
-      let mut card = card(b, label, text, color, info.long && !open);
-      if beside.is_empty() && !sides[i].is_empty() {
-         card = copies(b, card, info.text[i].clone());
-      }
-      cards = b.push_div(cards, card);
+      all.finish();
+      cards = b.push_div(cards, card(b, label, text, color, info.long && !open));
    }
    let mut buttons = b.style_div(b.h_row(12.0, false, false), |s| {
       s.margin(6.0, 0.0, 0.0, 0.0);
@@ -159,25 +168,31 @@ fn line(b: &Builder) -> RawDiv {
    })
 }
 
-fn changed_line(b: &Builder, pieces: &Line, color: Hsla) -> RawDiv {
+fn changed_line(b: &Builder, pieces: &Line, color: Hsla, all: &mut Text) -> RawDiv {
+   all.begin_line();
    let mut line = line(b);
    let changed = |i: Option<usize>| {
       i.and_then(|i| pieces.get(i))
          .is_some_and(|piece| piece.changed)
    };
    for (i, piece) in pieces.iter().enumerate() {
-      let mut text = b.text_line(&piece.text, 14.0, None, b.pal.text_primary);
-      text = b.style_div(text, |s| {
-         s.min_width(gpui_px(0.0));
-         if piece.changed {
+      let look = (14.0, None, b.pal.text_primary);
+      let words = all.words(b, &piece.text, look, |word, is_first, is_last| {
+         if !piece.changed {
+            return word;
+         }
+         b.style_div(word, |s| {
             // Words that changed together look like one mark.
-            let left = if changed(i.checked_sub(1)) { 0.0 } else { 3.0 };
-            let right = if changed(Some(i + 1)) { 0.0 } else { 3.0 };
+            let round = |is_end: bool, next| if is_end && !changed(next) { 3.0 } else { 0.0 };
+            let left = round(is_first, i.checked_sub(1));
+            let right = round(is_last, Some(i + 1));
             s.corner_radii(left, right, right, left);
             s.bg([color[0], color[1], color[2], 0.35]);
-         }
+         })
       });
-      line = b.push_div(line, text);
+      for word in words {
+         line = b.push_div(line, word);
+      }
    }
    line
 }
@@ -192,33 +207,30 @@ fn rule(b: &Builder, top: f32, color: Hsla) -> RawDiv {
    })
 }
 
-/// Text that opens its link on a click, or copies `copied`.
-fn span(b: &Builder, span: &Span, px: f32, color: Hsla, copied: &str) -> RawDiv {
-   let weight = span.bold.then_some(700.0);
-   let mut piece = b.text_line(&span.text, px, weight, color);
-   piece = b.style_div(piece, |s| {
-      s.min_width(gpui_px(0.0));
-      if span.code {
-         s.bg(grey(0.25));
-      }
-   });
+/// The words of a text, which open its link on a click.
+fn span(b: &Builder, span: &Span, px: f32, color: Hsla, all: &mut Text) -> Vec<RawDiv> {
+   let look = (px, span.bold.then_some(700.0), color);
    let height = (px * 1.4).round();
-   if span.underline {
-      piece = b.push_div(piece, rule(b, height - 2.0, color));
-   }
-   if span.strike {
-      piece = b.push_div(piece, rule(b, (height * 0.55).round(), color));
-   }
-   match &span.link {
-      Some(link) => {
-         let piece = b.style_div(piece, |s| s.cursor(CURSOR_POINTER));
-         b.on_click_action(piece, Action::HistoryLink(link.clone()))
-      },
-      None => copies(b, piece, copied.to_owned()),
-   }
+   all.words(b, &span.text, look, |mut word, _, _| {
+      if span.code {
+         word = b.style_div(word, |s| s.bg(grey(0.25)));
+      }
+      if span.underline {
+         word = b.push_div(word, rule(b, height - 2.0, color));
+      }
+      if span.strike {
+         word = b.push_div(word, rule(b, (height * 0.55).round(), color));
+      }
+      let Some(link) = &span.link else {
+         return word;
+      };
+      let word = b.style_div(word, |s| s.cursor(CURSOR_POINTER));
+      b.on_click_action(word, Action::HistoryLink(link.clone()))
+   })
 }
 
-fn text_line(b: &Builder, text: &TextLine, copied: &str) -> RawDiv {
+fn text_line(b: &Builder, text: &TextLine, all: &mut Text) -> RawDiv {
+   all.begin_line();
    let mut line = line(b);
    if text.quote {
       line = b.style_div(line, |s| {
@@ -235,7 +247,9 @@ fn text_line(b: &Builder, text: &TextLine, copied: &str) -> RawDiv {
       } else {
          b.pal.text_primary
       };
-      line = b.push_div(line, span(b, part, text.px, color, copied));
+      for word in span(b, part, text.px, color, all) {
+         line = b.push_div(line, word);
+      }
    }
    line
 }

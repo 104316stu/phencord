@@ -182,6 +182,15 @@ pub(crate) unsafe fn is_right_button(event: *const c_void) -> bool {
    !event.is_null() && unsafe { decode_mouse_event(event.cast()) }.2 == MouseButton::Right as u8
 }
 
+/// How many clicks a GPUI `MouseDownEvent` belongs to, 2 for a double click.
+///
+/// # Safety
+/// `event` must point to a readable `0x18`-byte GPUI mouse event.
+pub(crate) unsafe fn clicks(event: *const c_void) -> u8 {
+   // SAFETY: per the contract.
+   unsafe { decode_mouse_event(event.cast()) }.0
+}
+
 /// Decodes `(clicks, modifiers, optional_mouse_button)` from a GPUI
 /// `ClickEvent` (`0x30` B).
 ///

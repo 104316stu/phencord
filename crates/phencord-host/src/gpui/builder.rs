@@ -270,6 +270,25 @@ impl Builder {
       self.listen(d, self.sym.mouse_down_vec_off, data, vtbl)
    }
 
+   /// Adds a listener with a value of its own, which Discord frees with it.
+   /// `vtbl` must expect a `T`.
+   pub(super) fn on_mouse_down_value<T: Copy>(
+      &self,
+      d: RawDiv,
+      value: T,
+      vtbl: &'static RcFnVtbl,
+   ) -> RawDiv {
+      if self.sym.mouse_down_vec_off.is_none() {
+         return d;
+      }
+      let Some(data) = crate::ui_tap::alloc_raw(size_of::<T>(), align_of::<T>()) else {
+         return d;
+      };
+      // SAFETY: just allocated with the layout of `T`.
+      unsafe { data.cast::<T>().write(value) };
+      self.on_mouse_down_data(d, data.cast(), vtbl)
+   }
+
    /// Adds a listener to the ones at `vec_off`.
    fn listen(
       &self,

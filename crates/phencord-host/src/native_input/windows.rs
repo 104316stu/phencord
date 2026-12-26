@@ -58,6 +58,7 @@ use super::{
       VK_ESCAPE,
       VK_MENU,
       VK_RETURN,
+      VK_SHIFT,
    },
 };
 
@@ -357,6 +358,13 @@ unsafe extern "system" fn subclass_proc(
 static KEEP_HOVER: LazyLock<bool> =
    LazyLock::new(|| std::env::var_os("PHENCORD_KEEP_HOVER").is_some());
 
+/// Whether only Ctrl is down of the keys that make a shortcut.
+fn is_copy_pressed() -> bool {
+   // SAFETY: reads the state of keys.
+   let is_down = |key: usize| unsafe { GetKeyState(key as i32) as u16 & 0x8000 != 0 };
+   is_down(VK_CONTROL) && !is_down(VK_MENU) && !is_down(VK_SHIFT) && !has_any_focus()
+}
+
 /// Takes a key or focus message of `hwnd`. Returns whether Discord must not
 /// get it.
 ///
@@ -394,7 +402,13 @@ unsafe fn handle_key(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) 
          },
          WM_MOUSELEAVE => *KEEP_HOVER,
          WM_MBUTTONDOWN => super::is_no_middle_click_paste_active(),
+         WM_KEYDOWN if wparam == VK_C && is_copy_pressed() && crate::gpui::select_text::copy() => {
+            true
+         },
          WM_KEYDOWN => {
+            if wparam == VK_ESCAPE {
+               crate::gpui::select_text::pressed();
+            }
             let settings_open = ensure_settings_open_for_key_event();
             handle_win_key_down(wparam, lparam, !settings_open);
             if !settings_open {
