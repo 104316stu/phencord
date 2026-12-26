@@ -141,6 +141,12 @@ if ($IsOld -or -not (Get-ChildItem (Join-Path $DiscordRoot "phoenix-*\Discord.ex
     return
 }
 
+$Commands = @(Get-LoginEntry) + @($ShortcutDirs | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Filter *Discord*.lnk -ErrorAction SilentlyContinue } | ForEach-Object { $Shell.CreateShortcut($_.FullName).Arguments })
+if ($Commands | Where-Object { $_ -like "*\launch.vbs*" -and -not (Test-Ours $_) }) {
+    Write-Host "This Discord already starts with a Phencord from another folder. Nothing was changed." -ForegroundColor Yellow
+    return
+}
+
 $Tmp = Join-Path ([IO.Path]::GetTempPath()) ("phencord-main-" + [Guid]::NewGuid())
 New-Item -ItemType Directory -Path $Tmp | Out-Null
 try {
