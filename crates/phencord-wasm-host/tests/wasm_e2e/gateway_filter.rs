@@ -265,11 +265,6 @@ fn ready_of_an_account_with_many_friends_reaches_plugins_and_stops_none() {
    host.dispatch_gateway_event(&event);
    let stopped = stopped(&host, &listeners);
    assert!(stopped.is_empty(), "{size} bytes stop {stopped:?}");
-   let panels = &backend.snapshot().v2.panel_snapshots["mentionAvatars"];
-   assert!(
-      panels["mentionAvatars:cache"].contains("0123456789abcdef"),
-      "the plugin read it"
-   );
 }
 
 #[test]

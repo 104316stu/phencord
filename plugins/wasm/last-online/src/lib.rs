@@ -191,7 +191,7 @@ impl PluginV2 for LastOnline {
       }
       self.save(cx);
       self.ticks = self.ticks.wrapping_add(1);
-      if self.ticks % ALIVE_TICKS == 0 {
+      if self.ticks.is_multiple_of(ALIVE_TICKS) {
          self.save_alive(cx);
       }
       if self.due.is_some_and(|due| due <= now(cx)) {
