@@ -16,6 +16,7 @@
 
 mod resolved_style;
 #[cfg(test)] mod tests;
+mod window;
 
 use std::{
    cell::{
@@ -57,6 +58,10 @@ use phencord_sigscan::{
 use phencord_themes::{
    ElementRules,
    PathNode,
+};
+pub(crate) use window::{
+   current_window,
+   enter_window,
 };
 
 use crate::{
@@ -128,28 +133,7 @@ static RULES_GEN: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
    static LOCAL_RULES: RefCell<(u64, Option<Arc<ElementRules>>)> = const { RefCell::new((0, None)) };
-   static CURRENT_WINDOW: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
    static SKIP_DIV_TAFFY: Cell<bool> = const { Cell::new(false) };
-}
-
-/// RAII guard restoring the thread-local active `Window` pointer set by
-/// [`enter_window`].
-pub(crate) struct WindowGuard {
-   prev: *mut c_void,
-}
-
-impl Drop for WindowGuard {
-   fn drop(&mut self) {
-      CURRENT_WINDOW.with(|cell| cell.set(self.prev));
-   }
-}
-
-/// Records `window` as the active `gpui::Window` for the current `Div` layout
-/// frame so `taffy_request_layout_detour` never subtracts a fixed offset from
-/// stack-copied `TaffyLayoutEngine`s.
-pub(crate) fn enter_window(window: *mut c_void) -> WindowGuard {
-   let prev = CURRENT_WINDOW.with(|cell| cell.replace(window));
-   WindowGuard { prev }
 }
 
 /// RAII guard preserving the enclosing `Div`'s `SKIP_DIV_TAFFY` state across
@@ -591,7 +575,7 @@ unsafe extern "C-unwind" fn taffy_request_layout_detour(
    if surface_enabled(&ACTIVE_NODE, !style.is_null())
       && !SKIP_DIV_TAFFY.with(|cell| cell.replace(false))
    {
-      let window = CURRENT_WINDOW.with(Cell::get);
+      let window = current_window();
       if !window.is_null() {
          style_copy = catch_unwind(AssertUnwindSafe(|| {
             let syms = SYMS.get()?;

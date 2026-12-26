@@ -32,13 +32,14 @@ fn flakes_fall_without_a_jump() {
          let now = at(start + f64::from(i) * step);
          assert_eq!(now.len(), before.len());
          for (new, old) in now.iter().zip(&before) {
-            if new.y < old.y {
+            let half = KINDS[new.kind].half;
+            if new.y < old.y - 100.0 {
                // It is new at the top, and the old one was out of sight.
-               assert!(old.y - old.radius > 700.0 - 3.0, "{old:?} vanished");
-               assert!(new.y + new.radius < 3.0, "{new:?} popped up");
+               assert!(old.y - half > 700.0 - 1.0, "{old:?} vanished");
+               assert!(new.y + half < 1.0, "{new:?} popped up");
             } else {
-               assert!(new.y - old.y < 2.0, "{old:?} -> {new:?}");
-               assert!((new.x - old.x).abs() < 1.0, "{old:?} -> {new:?}");
+               assert!((0.1..1.0).contains(&(new.y - old.y)), "{old:?} -> {new:?}");
+               assert!((new.x - old.x).abs() < 0.4, "{old:?} -> {new:?}");
             }
          }
          before = now;
@@ -47,36 +48,65 @@ fn flakes_fall_without_a_jump() {
 }
 
 #[test]
-fn snow_is_everywhere_and_comes_back_somewhere_else() {
+fn snow_is_everywhere_and_nowhere_in_heaps() {
+   const SIDE: f32 = 1000.0;
    let mut fields = [0; 16];
+   let mut holes = 0.0;
    for i in 0..40 {
-      for flake in flakes(f64::from(i) * 97.0, 1000.0, 1000.0) {
+      let now: Vec<_> = flakes(f64::from(i) * 97.0, SIDE, SIDE).collect();
+      for flake in &now {
          let field = |at: f32| (at / 250.0).floor();
          let (x, y) = (field(flake.x), field(flake.y));
          if (0.0..4.0).contains(&x) && (0.0..4.0).contains(&y) {
             fields[y as usize * 4 + x as usize] += 1;
          }
       }
+      let places = (0..400).map(|i| [(i % 20) as f32 * 50.0 + 25.0, (i / 20) as f32 * 50.0 + 25.0]);
+      holes += places
+         .map(|[x, y]| {
+            now.iter()
+               .map(|flake| (flake.x - x).hypot(flake.y - y))
+               .fold(f32::MAX, f32::min)
+         })
+         .fold(0.0, f32::max);
    }
+   // How far it is to the next flake from the emptiest place. As many flakes
+   // that lie there by chance would leave holes of 138.
+   let hole = holes / 40.0;
+   assert!(hole < 112.0, "holes with a radius of {hole}");
    let (least, most) = (fields.iter().min(), fields.iter().max());
    assert!(
-      *least.unwrap() * 3 > *most.unwrap() * 2,
+      *least.unwrap() * 5 > *most.unwrap() * 4,
       "uneven snow: {fields:?}"
    );
+}
 
-   let first = |time| flakes(time, 1000.0, 1000.0).next().unwrap();
-   let mut tops = Vec::new();
-   let mut before = first(0.0);
-   for i in 1..20_000 {
-      let now = first(f64::from(i) * 0.05);
-      if now.y < before.y {
-         tops.push(now.x.round() as i32);
-      }
-      before = now;
+#[test]
+fn flakes_stay_where_they_are_while_the_window_changes() {
+   let now = |width, height| flakes(77.7, width, height).collect::<Vec<_>>();
+   let small = now(1000.0, 700.0);
+   assert_eq!(small, now(970.0, 690.0));
+   let wide = now(1700.0, 700.0);
+   assert!(wide.len() > small.len() * 3 / 2);
+   for flake in &small {
+      assert!(wide.contains(flake), "{flake:?} is gone");
    }
-   tops.sort_unstable();
-   tops.dedup();
-   assert!(tops.len() > 10, "always the same places: {tops:?}");
+}
+
+/// Every flake costs something in every frame.
+#[test]
+fn there_are_not_more_flakes_than_it_needs() {
+   for (width, height, most) in [
+      (1440.0, 900.0, 200),
+      (3840.0, 2160.0, 780),
+      (9.0e4, 9.0e4, 780),
+   ] {
+      let count = snowfall(width, height).count();
+      assert!(
+         (most * 4 / 5..=most).contains(&count),
+         "{count} over {width} by {height}"
+      );
+   }
 }
 
 #[test]
@@ -136,21 +166,35 @@ fn every_change_is_told() {
 }
 
 #[test]
-fn a_flake_is_soft_and_its_middle_is_where_it_should_be() {
+fn a_flake_is_small_uneven_and_soft() {
    for kind in &KINDS {
-      let pixel = 1.0 / kind.radius[1] / 2.0;
-      let at = |x: f32, y: f32| kind.cover(x, y, pixel);
-      assert!(at(0.0, 0.0) > 0.8);
-      for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.8, -0.8)] {
-         assert!(at(x, y) < 0.02, "{x}, {y}: {}", at(x, y));
+      let pixel = 1.0 / kind.half / 2.0;
+      let turn = |place: u8| f32::from(place) * std::f32::consts::TAU / 64.0;
+      assert_eq!(kind.cover(0.0, 0.0, pixel), 1.0);
+      let mut wide = [f32::MAX, 0.0f32];
+      for place in 0..32 {
+         let (sin, cos) = turn(place).sin_cos();
+         assert_eq!(kind.cover(1.3 * cos, 1.3 * sin, pixel), 0.0);
+         // From one side to the other, seen from this direction.
+         let side = |sign: f32| {
+            kind
+               .outline()
+               .map(|[x, y]| sign * (x * cos + y * sin))
+               .fold(f32::MIN, f32::max)
+         };
+         let all = side(1.0) + side(-1.0);
+         wide = [wide[0].min(all), wide[1].max(all)];
       }
-   }
-   // The three bars of a star, and nothing between them.
-   let star = &KINDS[2];
-   for part in 0..12 {
-      let (y, x) = (part as f32 * std::f32::consts::FRAC_PI_6).sin_cos();
-      let there = star.cover(x * 0.65, y * 0.65, 0.08);
-      assert_eq!(there, if part % 2 == 0 { 1.0 } else { 0.0 }, "{part}");
+      assert!(
+         wide[1] > 1.4 * wide[0] && wide[1] > 1.75,
+         "a round one: {wide:?}"
+      );
+      let mut farthest = 0.0f32;
+      for [x, y] in kind.outline() {
+         assert!((kind.cover(x, y, pixel) - 0.5).abs() < 0.01, "{x}, {y}");
+         farthest = farthest.max(x.hypot(y));
+      }
+      assert!((0.95..=1.001).contains(&farthest), "{farthest}");
    }
 
    let mut black = vec![0u8; WIDTH * HEIGHT * 4];

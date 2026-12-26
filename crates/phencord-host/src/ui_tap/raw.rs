@@ -251,6 +251,16 @@ impl IdPath {
    }
 }
 
+/// The innermost view of Discord that is laid out on this thread now, for
+/// [`crate::actions::notify_view`].
+pub(crate) fn current_view() -> Option<u64> {
+   let stack_off = super::SYMS.get()?.window_id_stack_off?;
+   let window = crate::theme_node::current_window();
+   // SAFETY: a window lives at least as long as its layout, and the scanner has
+   // found its stack of ids at this offset.
+   unsafe { IdPath::from_window_stack(window.cast(), stack_off)?.nearest_view_id() }
+}
+
 /// `(first element, length)` of a `Div`'s children.
 ///
 /// # Safety

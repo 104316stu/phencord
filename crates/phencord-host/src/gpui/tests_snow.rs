@@ -8,8 +8,10 @@ use std::{
       RefCell,
    },
    ffi::c_void,
+   sync::Arc,
 };
 
+use phencord_backdrop::snow_stages::Series;
 use phencord_sigscan::{
    ImgObjectFitSigs,
    StyleOffsets,
@@ -26,6 +28,8 @@ use super::{
       FILE_IMG_TEST_LOCK,
       reset_unknown_shape_for_tests,
    },
+   pseudo_snow::ROUND,
+   pseudo_snowman::size_of,
    raw_div::{
       RawAnyElement,
       RawButton,
@@ -35,6 +39,7 @@ use super::{
       SharedString,
    },
    style::{
+      CURSOR_POINTER,
       OVERFLOW_HIDDEN,
       POSITION_ABSOLUTE,
       encode_length,
@@ -43,11 +48,24 @@ use super::{
    },
    symbols::GpuiSymbols,
 };
-use crate::lying_snow::{
-   SnowRenderPlan,
-   SnowStretches,
-   style_geometry,
+use crate::{
+   lying_snow::{
+      ManPlan,
+      SnowRenderPlan,
+      SnowStretches,
+      pictures::{
+         Sheet,
+         SheetPart,
+         Stages,
+      },
+      snowman::Shape,
+      style_geometry,
+   },
+   theme_paint::Screen,
 };
+
+/// Every frame goes on so far into the next one.
+const OVERLAP: f32 = 1.0 / 32.0;
 
 const STYLE: StyleOffsets = StyleOffsets {
    bytes:           0x200,
@@ -300,6 +318,7 @@ fn read_u64(buf: &[u8], off: usize) -> u64 {
 }
 
 const SNOW_CARD_ABS: &str = "/Users/test/Phencord/backgrounds/new-year/snow-card.webp";
+const SHEET_ABS: &str = "/Users/test/Phencord/cache/snow/0123456789abcdef.png";
 const PICK_A_ABS: &str = "/Users/test/Phencord/backgrounds/new-year/snow-icon-a.webp";
 const PICK_B_ABS: &str = "/Users/test/Phencord/backgrounds/new-year/snow-icon-b.webp";
 const PICK_C_ABS: &str = "/Users/test/Phencord/backgrounds/new-year/snow-icon-c.webp";
@@ -343,6 +362,8 @@ fn snow_full_width_renders_one_img_compressed_toward_edge_without_clip_wrapper()
       123,
       geom,
       &plan,
+      &Stages::Never,
+      None,
       true,
    );
    assert!(out.is_some());
@@ -407,6 +428,8 @@ fn snow_clipped_stretches_and_grains_place_frames_shifted_images_and_white_dots(
       456,
       geom,
       &plan,
+      &Stages::Never,
+      None,
       false,
    );
    assert!(out.is_some());
@@ -419,7 +442,7 @@ fn snow_clipped_stretches_and_grains_place_frames_shifted_images_and_white_dots(
       let f1 = &c.div_styles[1];
       assert_eq!(f1[STYLE.position], POSITION_ABSOLUTE);
       assert_eq!(read_u64(f1, STYLE.inset + 24), gpui_px(0.0));
-      assert_eq!(read_u64(f1, STYLE.size), gpui_px(90.0));
+      assert_eq!(read_u64(f1, STYLE.size), gpui_px(90.0 + OVERLAP));
       assert_eq!(read_u64(f1, STYLE.size + 8), gpui_frac(1.0));
       assert_eq!(f1[STYLE.overflow], OVERFLOW_HIDDEN);
       assert_eq!(f1[STYLE.overflow + 1], OVERFLOW_HIDDEN);
@@ -428,7 +451,7 @@ fn snow_clipped_stretches_and_grains_place_frames_shifted_images_and_white_dots(
       // by -140 with full width=300 and half depth (`top=8`, `height=15`).
       let f2 = &c.div_styles[2];
       assert_eq!(read_u64(f2, STYLE.inset + 24), gpui_px(140.0));
-      assert_eq!(read_u64(f2, STYLE.size), gpui_px(160.0));
+      assert_eq!(read_u64(f2, STYLE.size), gpui_px(160.0 + OVERLAP));
       assert_eq!(f2[STYLE.overflow], OVERFLOW_HIDDEN);
       let img2 = &c.img_styles[1];
       assert_eq!(read_u64(img2, STYLE.inset + 24), gpui_px(-140.0));
@@ -442,8 +465,8 @@ fn snow_clipped_stretches_and_grains_place_frames_shifted_images_and_white_dots(
          encode_length(LengthVal::Rem(15.0 / 16.0))
       );
 
-      // Grain dot: placed at (x - r, edge + y - r), size 2r x 2r, radius r,
-      // white HSLA with `g0.alpha`.
+      // Grain dot: placed at (x - r, edge + y - r), size 2r x 2r, as round as
+      // Discord makes it, white HSLA with `g0.alpha`.
       let r = g0.radius.clamp(0.4, 8.0);
       let dot = &c.div_styles[3];
       assert_eq!(dot[STYLE.position], POSITION_ABSOLUTE);
@@ -451,7 +474,7 @@ fn snow_clipped_stretches_and_grains_place_frames_shifted_images_and_white_dots(
       assert_eq!(read_u64(dot, STYLE.inset), gpui_px(16.0 + g0.y - r));
       assert_eq!(read_u64(dot, STYLE.size), gpui_px(r * 2.0));
       assert_eq!(read_u64(dot, STYLE.size + 8), gpui_px(r * 2.0));
-      assert_eq!(read_u64(dot, STYLE.corner_radii), gpui_px(r));
+      assert_eq!(read_u64(dot, STYLE.corner_radii), gpui_px(ROUND));
       let hsla = unsafe {
          dot.as_ptr()
             .add(STYLE.background + 8)
@@ -461,6 +484,328 @@ fn snow_clipped_stretches_and_grains_place_frames_shifted_images_and_white_dots(
       assert_eq!(hsla[2], 1.0);
       assert!((hsla[3] - g0.alpha.clamp(0.0, 1.0)).abs() < 1.0e-4);
    });
+   reset_unknown_shape_for_tests();
+}
+
+fn a_sheet(is_straight: bool) -> Stages {
+   let part = |top, height, from| SheetPart { top, height, from };
+   Stages::Here(Arc::new(Sheet {
+      path:   SHEET_ABS.to_owned(),
+      series: Series {
+         stages:  10,
+         shadows: if is_straight { 5 } else { 0 },
+      },
+      parts:  if is_straight {
+         vec![part(3.0, 13.0, 0.0), part(16.0, 14.0, 21.0)]
+      } else {
+         vec![part(3.0, 27.0, 0.0)]
+      },
+      pitch:  40.0,
+   }))
+}
+
+fn rem(points: f32) -> u64 {
+   encode_length(LengthVal::Rem(points / 16.0))
+}
+
+/// What Discord's builders were told for this snow, frames and pictures.
+fn drawn(stretches: SnowStretches, stages: &Stages) -> MockCapture {
+   drawn_on(None, stretches, stages)
+}
+
+fn drawn_on(screen: Option<Screen>, stretches: SnowStretches, stages: &Stages) -> MockCapture {
+   CAP.with_borrow_mut(|c| *c = MockCapture::default());
+   let st = snow_style();
+   let plan = SnowRenderPlan {
+      stretches,
+      grains: Vec::new(),
+      edge_px: 16.0,
+   };
+   let out = Builder::new(&SYMS).build_snow_pseudo_div_with_plan(
+      &st,
+      "phencord-theme-pseudo-after",
+      SNOW_CARD_ABS,
+      7,
+      style_geometry(&st),
+      &plan,
+      stages,
+      screen,
+      false,
+   );
+   assert!(out.is_some());
+   CAP.with_borrow_mut(std::mem::take)
+}
+
+/// How often every pixel from the first to the last one is seen in one of the
+/// `frames`, that begin at a point and are so long. They lie in something that
+/// begins `inside` of a pixel. This is how Discord rounds: a place where it is
+/// in its parent, and a length by where both of its ends are in the window.
+fn seen(frames: &[[f32; 2]], scale: f32, inside: f32) -> Vec<usize> {
+   let covered: Vec<_> = frames
+      .iter()
+      .map(|[from, long]| {
+         let (from, long) = (from * scale, long * scale);
+         let there = 100.0 + inside + from;
+         let first = from.round() as i32;
+         first..first + ((there + long).round() - there.round()) as i32
+      })
+      .collect();
+   let first = covered.iter().map(|part| part.start).min().unwrap();
+   let last = covered.iter().map(|part| part.end).max().unwrap();
+   (first..last)
+      .map(|pixel| covered.iter().filter(|part| part.contains(&pixel)).count())
+      .collect()
+}
+
+#[test]
+fn pieces_of_snow_leave_no_line_wherever_the_edge_begins() {
+   use crate::lying_snow::test_helpers::make_stretch;
+
+   let _lock = FILE_IMG_TEST_LOCK
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+   reset_unknown_shape_for_tests();
+   // A slope: every half of a point has another depth, and then longer pieces.
+   let ends = (0..24)
+      .map(|i| i as f32 * 0.5)
+      .chain([13.5, 17.0, 17.5, 30.0]);
+   let ends: Vec<_> = ends.collect();
+   let slope = || {
+      SnowStretches::Clipped {
+         total_width: 30.0,
+         stretches:   ends
+            .windows(2)
+            .map(|at| make_stretch(at[0], at[1], 0.2 + at[0] / 50.0))
+            .collect(),
+      }
+   };
+   let points = |length: u64| {
+      assert_eq!(length as u32, 0, "not in points");
+      f32::from_bits((length >> 32) as u32)
+   };
+   for (scale, zoom) in [
+      (1.0, 1.0),
+      (1.0, 1.1),
+      (1.25, 1.0),
+      (1.5, 1.0),
+      (1.5, 0.9),
+      (1.75, 1.0),
+      (2.0, 1.0),
+      (2.0, 1.25),
+   ] {
+      let screen = Screen {
+         scale,
+         rem: 16.0 * zoom,
+      };
+      let c = drawn_on(Some(screen), slope(), &a_sheet(true));
+      let frames: Vec<_> = c.div_styles[1..]
+         .iter()
+         .map(|frame| {
+            let long = [STYLE.inset + 24, STYLE.size, STYLE.inset, STYLE.size + 8];
+            long.map(|at| points(read_u64(frame, at)))
+         })
+         .collect();
+      // For every piece there is a frame above the edge and one below it.
+      let across: Vec<_> = frames.iter().step_by(2).map(|f| [f[0], f[1]]).collect();
+      let down: Vec<_> = frames[..2].iter().map(|f| [f[2], f[3]]).collect();
+      for inside in [0.0, 0.25, 0.4, 0.5, 0.75] {
+         for (way, frames, long) in [("across", &across, 30.0), ("down", &down, 27.0 * zoom)] {
+            let seen = seen(frames, scale, inside);
+            assert!(
+               seen.iter().all(|&times| times == 1),
+               "{way} at {inside} with {scale} and {zoom}: {seen:?}"
+            );
+            assert!((seen.len() as f32 - long * scale).abs() <= 1.0);
+         }
+      }
+      // All of them show the same picture, moved by where they begin.
+      for img in &c.img_styles {
+         let left = points(read_u64(img, STYLE.inset + 24));
+         assert!(across.iter().any(|[from, _]| *from == -left), "{left}");
+      }
+   }
+   reset_unknown_shape_for_tests();
+}
+
+#[test]
+fn only_narrow_pieces_do_without_pictures_that_are_hardly_there() {
+   use crate::lying_snow::test_helpers::make_stretch;
+
+   let _lock = FILE_IMG_TEST_LOCK
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+   reset_unknown_shape_for_tests();
+   let pictures = |width: f32| {
+      let swept = SnowStretches::Clipped {
+         total_width: 90.0,
+         stretches:   vec![make_stretch(0.0, width, 0.608)],
+      };
+      drawn(swept, &a_sheet(true)).img_styles.len()
+   };
+   // The next stage has only begun, above the edge and below it.
+   assert_eq!([1.0, 3.0, 4.0, 60.0].map(pictures), [3, 3, 6, 6]);
+   reset_unknown_shape_for_tests();
+}
+
+#[test]
+fn growing_snow_is_shown_in_frames_for_what_lies_above_and_what_hangs_below() {
+   let _lock = FILE_IMG_TEST_LOCK
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+   reset_unknown_shape_for_tests();
+   let whole = |depth| SnowStretches::FullWidth { depth };
+
+   // The sixth stage and half of the seventh one, and below the edge first two
+   // pictures of the shadow.
+   let c = drawn(whole(0.65), &a_sheet(true));
+   let parts: [(f32, f32, f32, &[f32]); 2] = [
+      (3.0, 13.0, 0.0, &[5.0, 6.0]),
+      (16.0, 14.0, 21.0, &[12.0, 13.0, 5.0, 6.0]),
+   ];
+   assert_eq!((c.div_styles.len(), c.img_styles.len()), (3, 6));
+   let mut images = c.img_styles.iter();
+   for ((top, height, from, numbers), frame) in parts.into_iter().zip(&c.div_styles[1..]) {
+      assert_eq!(frame[STYLE.overflow], OVERFLOW_HIDDEN);
+      assert_eq!(read_u64(frame, STYLE.inset), rem(top));
+      assert_eq!(read_u64(frame, STYLE.size), gpui_frac(1.0));
+      assert_eq!(read_u64(frame, STYLE.size + 8), rem(height + OVERLAP));
+      for (number, img) in numbers.iter().zip(&mut images) {
+         assert_eq!(read_u64(img, STYLE.inset), rem(-(number * 40.0 + from)));
+         assert_eq!(read_u64(img, STYLE.size + 8), rem(15.0 * 40.0));
+         assert_eq!(read_u64(img, STYLE.inset + 24), gpui_px(0.0));
+      }
+   }
+
+   // On a round corner there is one frame, and no shadow of its own.
+   let c = drawn(whole(0.65), &a_sheet(false));
+   assert_eq!((c.div_styles.len(), c.img_styles.len()), (2, 2));
+   assert_eq!(read_u64(&c.img_styles[0], STYLE.inset), rem(-5.0 * 40.0));
+   assert_eq!(read_u64(&c.img_styles[1], STYLE.inset), rem(-15.0 * 40.0));
+
+   // A full pile is the picture of the theme, and until the stages are drawn
+   // there is nothing.
+   for stages in [a_sheet(true), Stages::Soon] {
+      let c = drawn(whole(1.0), &stages);
+      assert_eq!((c.div_styles.len(), c.img_styles.len()), (1, 1));
+      assert_eq!(read_u64(&c.img_styles[0], STYLE.size + 8), rem(30.0));
+   }
+   let c = drawn(whole(0.65), &Stages::Soon);
+   assert_eq!((c.div_styles.len(), c.img_styles.len()), (1, 0));
+
+   // Swept snow: every piece goes on a bit into the next one.
+   let c = drawn(
+      SnowStretches::Clipped {
+         total_width: 300.0,
+         stretches:   vec![
+            crate::lying_snow::test_helpers::make_stretch(0.0, 90.0, 0.8),
+            crate::lying_snow::test_helpers::make_stretch(90.0, 300.0, 0.3),
+         ],
+      },
+      &a_sheet(true),
+   );
+   assert_eq!(c.div_styles.len(), 1 + 2 * 2);
+   for (frame, (from, long)) in
+      c.div_styles[1..]
+         .iter()
+         .zip([(0.0, 90.0), (0.0, 90.0), (90.0, 210.0), (90.0, 210.0)])
+   {
+      assert_eq!(read_u64(frame, STYLE.inset + 24), gpui_px(from));
+      assert_eq!(read_u64(frame, STYLE.size), gpui_px(long + OVERLAP));
+   }
+   let last = c.img_styles.last().unwrap();
+   assert_eq!(read_u64(last, STYLE.inset + 24), gpui_px(-90.0));
+   assert_eq!(read_u64(last, STYLE.size), gpui_px(300.0));
+   reset_unknown_shape_for_tests();
+}
+
+#[test]
+fn a_snowman_is_drawn_in_the_place_of_his_picture() {
+   let _lock = FILE_IMG_TEST_LOCK
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+   reset_unknown_shape_for_tests();
+   CAP.with_borrow_mut(|c| *c = MockCapture::default());
+   let man = crate::lying_snow::snowman::Snowman::new();
+   let mut plan = ManPlan {
+      shapes:         man.shapes(),
+      grains:         Vec::new(),
+      is_under_mouse: false,
+   };
+   let style = |height: f32| {
+      ElementStyle {
+         content_image_path: Some(SNOW_CARD_ABS.to_owned()),
+         width: Some(LengthVal::Rem(46.0 / 16.0)),
+         height: Some(LengthVal::Rem(height / 16.0)),
+         ..ElementStyle::default()
+      }
+   };
+   let pictures = plan
+      .shapes
+      .iter()
+      .filter(|shape| matches!(shape, Shape::Picture { .. }))
+      .count();
+   let b = Builder::new(&SYMS);
+   let draw = |plan: &ManPlan, height: f32| {
+      let style = style(height);
+      let (size, unit) = size_of(&style).unwrap();
+      let div = b.draw_snowman(
+         &style,
+         "phencord-theme-pseudo-after",
+         SHEET_ABS,
+         plan,
+         size,
+         unit,
+      );
+      assert!(div.is_some());
+      CAP.with_borrow_mut(std::mem::take)
+   };
+   let c = draw(&plan, 63.0);
+   assert_eq!(c.img_styles.len(), pictures);
+   // The element and a frame or a dot for everything that is on him.
+   assert_eq!(c.div_styles.len(), 1 + plan.shapes.len());
+   assert_eq!(c.div_styles[0][STYLE.mouse_cursor], 0);
+   // His body comes first. Its middle is 18 points from the left side of its
+   // cell, and stands in the middle of the picture.
+   let body = &c.div_styles[1];
+   assert_eq!(body[STYLE.overflow], OVERFLOW_HIDDEN);
+   assert_eq!(read_u64(body, STYLE.inset + 24), rem(23.0 - 18.0));
+   assert_eq!(read_u64(body, STYLE.size), rem(36.5));
+   assert_eq!(read_u64(&c.img_styles[0], STYLE.size), rem(100.0));
+   assert_eq!(read_u64(&c.img_styles[0], STYLE.inset + 24), rem(-0.5));
+
+   // Twice as large in the theme, and with the mouse on him.
+   plan.is_under_mouse = true;
+   let c = draw(&plan, 126.0);
+   assert_eq!(c.div_styles[0][STYLE.mouse_cursor], CURSOR_POINTER);
+   assert_eq!(read_u64(&c.div_styles[1], STYLE.size), rem(73.0));
+   assert_eq!(read_u64(&c.img_styles[0], STYLE.size), rem(200.0));
+
+   // So is the snow that flies off him, and it is round however large he is.
+   let grain = crate::lying_snow::test_helpers::sample_grains()[0];
+   let r = grain.radius;
+   plan.grains = vec![grain];
+   for scale in [2.0, 12.0] {
+      let c = draw(&plan, 63.0 * scale);
+      let dot = c.div_styles.last().unwrap();
+      let left = 23.0 + (grain.x - r) * scale;
+      assert_eq!(read_u64(dot, STYLE.inset + 24), rem(left));
+      assert_eq!(read_u64(dot, STYLE.size), rem(r * 2.0 * scale));
+      assert_eq!(read_u64(dot, STYLE.size + 8), rem(r * 2.0 * scale));
+      let corner = f32::from_bits((read_u64(dot, STYLE.corner_radii) >> 32) as u32);
+      // Discord may show it three times as large.
+      assert!(corner >= r * scale * 3.0, "{corner} at {scale}");
+   }
+
+   // Without a size there is no place for him.
+   assert!(size_of(&ElementStyle::default()).is_none());
+   assert!(
+      size_of(&ElementStyle {
+         width: Some(LengthVal::Fraction(1.0)),
+         ..style(63.0)
+      })
+      .is_none()
+   );
+   assert!(size_of(&style(0.0)).is_none());
    reset_unknown_shape_for_tests();
 }
 
@@ -491,7 +836,7 @@ fn phencord_pick_selects_picture_by_instance_key_and_falls_back_without_key() {
    // Without instance key -> uses `content` (`PICK_A_ABS`).
    assert!(
       Builder::new(&SYMS)
-         .build_pseudo_div_for(&st, false, None)
+         .build_pseudo_div_for(&st, false, None, None)
          .is_some()
    );
    CAP.with_borrow(|c| assert_eq!(c.img_paths, vec![PICK_A_ABS]));
@@ -502,7 +847,7 @@ fn phencord_pick_selects_picture_by_instance_key_and_falls_back_without_key() {
    for k in 100..130u64 {
       assert!(
          Builder::new(&SYMS)
-            .build_pseudo_div_for(&st, false, Some(k))
+            .build_pseudo_div_for(&st, false, Some(k), None)
             .is_some()
       );
    }

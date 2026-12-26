@@ -25,8 +25,9 @@ use crate::{
    },
 };
 
-/// `MouseMoveEvent` (`0x0E` B): `position: Point<Pixels>` (`[f32; 2]`) at `+0`.
-const MOUSE_MOVE_POS_OFF: usize = 0x00;
+/// `position: Point<Pixels>` (`[f32; 2]`) of a `MouseMoveEvent` (`0x0E` B) and
+/// of a `MouseDownEvent` (`0x18` B).
+const MOUSE_POS_OFF: usize = 0x00;
 /// `Hitbox` (`0x30` B): `id @0`, `bounds: [f32; 4] @0x08`,
 /// `content_mask: [f32; 4] @0x18`.
 const HITBOX_BOUNDS_OFF: usize = 0x08;
@@ -58,6 +59,38 @@ static SNOW_EXIT_VTBL: ListenerVtbl = ListenerVtbl {
    call:          snow_mouse_exit_trampoline as *const c_void,
 };
 
+/// # Safety
+/// `event` must point to a live GPUI `MouseMoveEvent` or `MouseDownEvent`.
+pub(super) unsafe fn position_of(event: *const c_void) -> [f32; 2] {
+   let event = event.cast::<u8>();
+   // SAFETY: per the contract, both begin with their `position`.
+   unsafe { event.add(MOUSE_POS_OFF).cast::<[f32; 2]>().read_unaligned() }
+}
+
+/// # Safety
+/// `hitbox` must point to a live GPUI `Hitbox`.
+pub(super) unsafe fn hitbox_bounds(hitbox: *const c_void) -> [f32; 4] {
+   let hitbox = hitbox.cast::<u8>();
+   // SAFETY: per the contract, `bounds` is at `+0x08`.
+   unsafe {
+      hitbox
+         .add(HITBOX_BOUNDS_OFF)
+         .cast::<[f32; 4]>()
+         .read_unaligned()
+   }
+}
+
+/// Whether nothing else covers the element under the mouse, asked only in the
+/// bubble phase.
+///
+/// # Safety
+/// `hitbox` and `window` must be live GPUI references from Discord's mouse
+/// dispatcher.
+pub(super) unsafe fn is_hovered_in(phase: u8, hitbox: *const c_void, window: *mut c_void) -> bool {
+   // SAFETY: forwarded contract.
+   phase == 1 && unsafe { is_hitbox_hovered(hitbox, window) }
+}
+
 unsafe extern "C" fn snow_mouse_move_trampoline(
    data: *const SnowMoveData,
    event: *const c_void,
@@ -73,30 +106,19 @@ unsafe extern "C" fn snow_mouse_move_trampoline(
    // `Box<SnowMoveData>`, `event` to a live `MouseMoveEvent` (`position` at
    // `+0x00`), and `hitbox` to a live `Hitbox` (`bounds` at `+0x08`,
    // `content_mask` at `+0x18`).
-   let (d, pos, bounds, content_mask) = unsafe {
-      let d = data.read();
-      let pos = event
+   let (d, pos, bounds, content_mask, is_hovered) = unsafe {
+      let content_mask = hitbox
          .cast::<u8>()
-         .add(MOUSE_MOVE_POS_OFF)
-         .cast::<[f32; 2]>()
-         .read_unaligned();
-      let hb = hitbox.cast::<u8>();
-      let bounds = hb
-         .add(HITBOX_BOUNDS_OFF)
-         .cast::<[f32; 4]>()
-         .read_unaligned();
-      let content_mask = hb
          .add(HITBOX_CONTENT_MASK_OFF)
          .cast::<[f32; 4]>()
          .read_unaligned();
-      (d, pos, bounds, content_mask)
-   };
-   let is_hovered = if phase == 1 {
-      // SAFETY: `hitbox` and `window` are live GPUI references from Discord's
-      // mouse dispatcher.
-      unsafe { is_hitbox_hovered(hitbox, window) }
-   } else {
-      false
+      (
+         data.read(),
+         position_of(event),
+         hitbox_bounds(hitbox),
+         content_mask,
+         is_hovered_in(phase, hitbox, window),
+      )
    };
    let input = MouseMoveInput {
       key: d.key,

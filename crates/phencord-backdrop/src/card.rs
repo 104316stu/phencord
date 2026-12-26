@@ -3,32 +3,22 @@
 //! small Discord window in the theme's colors, over its wallpaper if it has
 //! one.
 
-use std::{
-   f32::consts::PI,
-   io::Cursor,
-};
+use std::f32::consts::PI;
 
-use anyhow::{
-   Context,
-   Result,
-};
+use anyhow::Result;
 use image::{
-   ExtendedColorType,
    ImageBuffer,
-   ImageEncoder,
    Rgba,
-   codecs::png::{
-      CompressionType,
-      FilterType as PngFilter,
-      PngEncoder,
-   },
    imageops::{
       self,
       FilterType,
    },
 };
 
-use crate::picture::DecodedImage;
+use crate::picture::{
+   DecodedImage,
+   png_of,
+};
 
 /// A box with round corners, in points of the card.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -406,16 +396,7 @@ impl Canvas {
             [own(r), own(g), own(b), byte(a)]
          })
          .collect();
-      let mut png = Cursor::new(Vec::new());
-      PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::Adaptive)
-         .write_image(
-            &bytes,
-            self.width as u32,
-            self.height as u32,
-            ExtendedColorType::Rgba8,
-         )
-         .context("failed to write the card of a theme")?;
-      Ok(png.into_inner())
+      png_of(&bytes, [self.width as u32, self.height as u32])
    }
 }
 

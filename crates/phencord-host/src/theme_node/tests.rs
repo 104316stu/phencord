@@ -43,7 +43,6 @@ use super::{
    ACTIVE_SVG,
    ATTACH_DEFERRED,
    AlignedStyleCopy,
-   CURRENT_WINDOW,
    NodeSyms,
    ORIG_DIV_CHILDREN_LAYOUT,
    ORIG_DIV_EMIT_LAYOUT,
@@ -54,6 +53,7 @@ use super::{
    SKIP_DIV_TAFFY,
    SYMS,
    SkipGuard,
+   current_window,
    div_children_layout_detour,
    div_emit_layout_detour,
    enter_window,
@@ -604,14 +604,14 @@ fn per_surface_lazy_gating_and_poison_breaker() {
    let inner_w = 0x2000usize as *mut c_void;
    {
       let _w1 = enter_window(outer_w);
-      assert_eq!(CURRENT_WINDOW.get(), outer_w);
+      assert_eq!(current_window(), outer_w);
       {
          let _w2 = enter_window(inner_w);
-         assert_eq!(CURRENT_WINDOW.get(), inner_w);
+         assert_eq!(current_window(), inner_w);
       }
-      assert_eq!(CURRENT_WINDOW.get(), outer_w);
+      assert_eq!(current_window(), outer_w);
    }
-   assert!(CURRENT_WINDOW.get().is_null());
+   assert!(current_window().is_null());
 
    SKIP_DIV_TAFFY.with(|f| f.set(true));
    {

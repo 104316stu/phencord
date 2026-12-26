@@ -1,6 +1,7 @@
 // Falling and lying holiday snow for phencord.com.
-// Falling flakes match crates/phencord-backdrop/src/snow.rs and macos/snow.rs.
+// Falling flakes match crates/phencord-backdrop/src/snow.rs.
 // Lying snow growth, sweeping, slopes and grains match crates/phencord-host/src/lying_snow/pile.rs.
+// What growing snow looks like matches Snow::look in crates/phencord-backdrop/src/snow_stages.rs.
 (function (root) {
   'use strict';
 
@@ -8,27 +9,34 @@
   const TAU = Math.PI * 2;
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
-  // Falling snow constants (crates/phencord-backdrop/src/snow.rs & macos/snow.rs).
+  // Falling snow constants (crates/phencord-backdrop/src/snow.rs), what a pair in an outline means is written there.
+  const SHARD = [[0.074, 2.122], [-1.062, 0], [-0.817, -1.046], [0.443, -1.654], [1.145, -0.462], [1.018, 0.371]];
+  const CHIP = [[0.567, 1.559], [-0.708, 1.331], [-1.034, 0.072], [-0.266, -1.895], [0.98, -0.766], [0.985, 0.138]];
+  const CRUMB = [[-0.149, 1.414], [-0.967, 0.559], [-0.952, -0.424], [-0.056, -1.617], [0.67, -1.161], [0.957, 0.033], [0.836, 0.865]];
   const KINDS = Object.freeze([
-    Object.freeze({ shape: 'dot', crowd: 110.0, radius: [f32(0.8), f32(1.7)], speed: [15.0, 26.0], alpha: [f32(0.60), f32(0.95)], blur: f32(0.5), swing: 4.0 }),
-    Object.freeze({ shape: 'dot', crowd: 52.0, radius: [f32(1.8), f32(3.1)], speed: [28.0, 46.0], alpha: [f32(0.80), f32(1.00)], blur: f32(0.35), swing: 9.0 }),
-    Object.freeze({ shape: 'star', crowd: 34.0, radius: [f32(3.4), f32(6.2)], speed: [26.0, 44.0], alpha: [f32(0.85), f32(1.00)], blur: 0.0, swing: 10.0 }),
-    Object.freeze({ shape: 'star', crowd: 4.5, radius: [10.0, 15.0], speed: [60.0, 88.0], alpha: [f32(0.50), f32(0.75)], blur: f32(0.36), swing: 18.0 }),
+    { half: 1.7, speed: 17, sides: SHARD }, { half: 2.0, speed: 22, sides: CHIP }, { half: 2.3, speed: 26, sides: CRUMB },
+    { half: 2.6, speed: 31, sides: SHARD }, { half: 2.9, speed: 35, sides: CHIP }, { half: 3.2, speed: 40, sides: CRUMB },
   ]);
-  const MOST_OF_A_KIND = 400.0;
-  const WIND = f32(0.10);
+  const CROWD = 20;
+  const MOST_OF_A_KIND = 130;
+  const STEP = 64;
+  const WIND = 0.12;
+  const ARM = [0.2, 0.34];
+  const TURN = [8, 14];
+  const GOLDEN = 0.618033988749895;
   const COLOR = Object.freeze([240, 246, 255]);
-  const PICTURE_SCALE = 2.0;
-  const BAR = f32(0.17);
-  const STAR_AXES = [[1, 0], [0.5, f32(0.8660254)], [-0.5, f32(0.8660254)]];
+  const PICTURE_SCALE = 2;
   const MOBILE_DENSITY = 0.55;
+  // A faster screen gets every second or third picture, the snow looks the same.
+  const SHORTEST_FRAME = 9.5;
 
   // Lying snow constants (crates/phencord-host/src/lying_snow/pile.rs).
-  const FIRST_DEPTH = f32(0.25);
-  const TIME_TO_GROW = f32(600.0);
-  const DEPTH_STEP = f32(1.0 / 48.0);
-  const BRUSH = f32(15.0);
-  const BARE = f32(0.45);
+  const TIME_TO_GROW = f32(14.0);
+  const PLACES = 2.0;
+  const SLIDE = f32(3.0);
+  const ALIKE = f32(1.0 / 112.0);
+  const BRUSH = f32(18.0);
+  const BARE = f32(0.3);
   const REACH = f32(3.0);
   const MOST_GRAINS = 90;
   const SNOW_OF_A_GRAIN = f32(5.0);
@@ -36,6 +44,22 @@
   const PUSH = f32(0.16);
   const FASTEST_PUSH = f32(90.0);
   const EMPTY_F32 = new Float32Array(0);
+
+  // How growing snow is drawn (crates/phencord-backdrop/src/snow_stages.rs).
+  const TEXELS = 2;
+  const WIDE = 160;
+  const UNEVEN = 0.3;
+  const DRIPS = 0.2;
+  const THIN = 3;
+  const SOFT = 2;
+  const OVERLAP = 0.4;
+  const ROUND = 2.1;
+  const LOOKS = 4;
+  // What a shadow is made of.
+  const DARK = [3 / 255, 14 / 255, 24 / 255];
+  // It is drawn again after its fastest place has won or lost so much depth, about a fifth of a pixel.
+  const GROWN_UNSEEN = 1 / 200;
+
   const STORAGE_KEY = 'phencord-snow';
   const VOID_TAGS = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'LINK', 'META', 'SOURCE', 'TRACK', 'WBR']);
 
@@ -55,92 +79,99 @@
   }
 
   function cover(kind, x, y, pixel) {
-    const fx = f32(x), fy = f32(y), soft = Math.max(kind.blur, f32(pixel));
-    let inside;
-    if (kind.shape === 'dot') {
-      inside = f32(f32(1 - f32(Math.hypot(fx, fy))) / soft);
-    } else {
-      const end = f32(f32(1 - BAR) - f32(soft / 2));
-      let away = Infinity;
-      for (const [dx, dy] of STAR_AXES) {
-        const along = clamp(f32(f32(fx * dx) + f32(fy * dy)), -end, end);
-        const d = f32(Math.hypot(f32(fx - f32(along * dx)), f32(fy - f32(along * dy))));
-        if (d < away) away = d;
-      }
-      inside = f32(f32(f32(BAR - away) / soft) + 0.5);
-    }
-    inside = clamp(inside, 0, 1);
-    return f32(f32(inside * inside) * f32(3 - f32(2 * inside)));
+    let there = 0;
+    for (const [right, down] of kind.sides) there += Math.max(x * right + y * down, 0) ** 7;
+    there **= 1 / 7;
+    return there < 1e-3 ? 1 : clamp(Math.hypot(x, y) * (1 / there - 1) / pixel + 0.5, 0, 1);
   }
 
-  const fallFrom = (fall, round) => between(fall.from, dice(fall.name, 5n + BigInt(round >>> 0)));
-
   function snowfall(width, height, density = 1) {
-    const w = f32(width), h = f32(height), d = f32(density), list = [];
-    if (!(w > 0 && h > 0 && d > 0)) return list;
-    for (let place = 0; place < KINDS.length; place++) {
-      const kind = KINDS[place];
-      const count = Math.min(Math.round(f32(f32(f32(f32(kind.crowd * d) * w) * h) / 1e6)), MOST_OF_A_KIND);
-      for (let num = 0; num < count; num++) {
-        const name = (BigInt(place) << 32n) | BigInt(num);
-        const near = dice(name, 1n);
-        const radius = between(kind.radius, near);
-        const way = f32(h + f32(2 * radius));
-        const lean = f32(WIND * way);
-        const beside = f32(radius + kind.swing);
+    const list = [];
+    if (!(width > 0 && height > 0 && density > 0)) return list;
+    const wide = Math.ceil(width / STEP) * STEP, high = Math.ceil(height / STEP) * STEP;
+    KINDS.forEach(({ half, speed }, kind) => {
+      const out = speed * ARM[1] + half, way = high + 2 * out, left = -out - WIND * (high + out), span = wide + out + WIND * out - left;
+      const part = Math.max(1e6 / (CROWD * density * way), span / MOST_OF_A_KIND), ofKind = BigInt(kind) << 32n;
+      for (let number = 0; number < Math.ceil(span / part); number++) {
+        const name = ofKind | BigInt(number), arm = speed * between(ARM, dice(name, 2n)), angle = TAU * dice(name, 3n);
         list.push({
-          name, kind: place, radius, diam: radius * 2, alpha: between(kind.alpha, dice(name, 0n)),
-          way, time: f32(way / between(kind.speed, near)), start: dice(name, 2n), lean, swing: kind.swing,
-          turnTime: between([8.0, 18.0], dice(name, 3n)), turn: dice(name, 4n),
-          spin: kind.shape === 'star' ? f32(between([f32(0.07), f32(0.025)], near) * (num % 2 === 0 ? 1 : -1)) : 0,
-          from: [f32(f32(-lean) - beside), f32(w + beside)], round: -1, fromX: 0,
+          kind, x: left + (number + dice(name, 4n)) * part, arm: [arm * Math.cos(angle), arm * Math.sin(angle)], out, way, time: way / speed,
+          start: (dice(ofKind, 0n) + 0.03 * dice(name, 1n) + number * GOLDEN) % 1,
+          turnTime: between(TURN, dice(name, 5n)), turn: dice(name, 6n), side: number % 2 === 0 ? 1 : -1,
         });
       }
-    }
+    });
     return list;
   }
 
   function flakeAt(fall, time) {
-    const ways = fall.start + time / fall.time, round = Math.trunc(ways), part = f32(ways - round);
-    const turnW = fall.turn + time / fall.turnTime, turn = f32(turnW - Math.trunc(turnW));
-    const spinW = time * fall.spin, spin = f32(spinW - Math.trunc(spinW));
-    const x0 = fallFrom(fall, round), ang = f32(spin * f32(TAU));
-    return {
-      kind: fall.kind,
-      x: f32(f32(x0 + f32(fall.lean * part)) + f32(fall.swing * f32(Math.sin(f32(turn * f32(TAU)))))),
-      y: f32(f32(part * fall.way) - fall.radius),
-      radius: fall.radius, alpha: fall.alpha, turned: [f32(Math.sin(ang)), f32(Math.cos(ang))],
-    };
+    const angle = fall.side * TAU * ((fall.turn + time / fall.turnTime) % 1), sin = Math.sin(angle), cos = Math.cos(angle), [right, down] = fall.arm;
+    const y = ((fall.start + time / fall.time) % 1) * fall.way - fall.out - (right * sin + down * cos);
+    return { kind: fall.kind, x: fall.x - (right * cos - down * sin) + WIND * y, y, turned: [sin, cos] };
+  }
+
+  const smooth = (way) => f32(f32(way * way) * f32(3 - f32(2 * way)));
+  const growth = (depth) => f32(Math.sqrt(Math.max(f32(1 - depth), 0)));
+  // What a depth has become after another part of the time a bare place needs.
+  function grown(depth, part) {
+    const missing = Math.max(f32(growth(depth) - part), 0);
+    return f32(1 - f32(missing * missing));
   }
 
   // Lying snow model: line-for-line port of crates/phencord-host/src/lying_snow/pile.rs.
   class Pile {
     constructor(seed) {
-      this.depth = FIRST_DEPTH;
-      this.lack = EMPTY_F32;
+      this.depth = 0;
+      this.places = EMPTY_F32;
       this.grains = [];
       this.dice = ((seed >>> 0) | 1) >>> 0;
     }
 
     static full(seed) {
       const pile = new Pile(seed);
-      pile.depth = f32(1.0);
+      pile.depth = 1;
       return pile;
     }
 
+    isFull() { return this.places.length === 0 && this.depth >= 1; }
+
     grow(time) {
-      const more = f32(Math.max(f32(time), 0) / TIME_TO_GROW);
-      const over = Math.max(f32(f32(this.depth + more) - 1), 0);
-      this.depth = Math.min(f32(this.depth + more), 1);
-      if (over > 0) {
-        let allZero = true;
-        for (let i = 0; i < this.lack.length; i++) {
-          const v = Math.max(f32(this.lack[i] - over), 0);
-          this.lack[i] = v;
-          if (v !== 0) allZero = false;
+      const t = f32(time);
+      if (!(t > 0)) return;
+      const part = f32(t / TIME_TO_GROW), places = this.places;
+      this.depth = grown(this.depth, part);
+      if (places.length === 0) return;
+      for (let i = 0; i < places.length; i++) places[i] = grown(places[i], part);
+      this._slide(t);
+      if (places.every((depth) => depth === this.depth)) this.places = EMPTY_F32;
+    }
+
+    // Steep snow slides down a little to both sides.
+    _slide(time) {
+      const places = this.places, last = places.length - 1, way = f32(f32(f32(SLIDE * PLACES) * PLACES) * time);
+      const rounds = clamp(Math.ceil(f32(way / 0.25)), 1, 40), part = Math.min(f32(way / rounds), 0.25);
+      for (let round = 0; round < rounds; round++) {
+        let before = places[0];
+        for (let i = 0; i <= last; i++) {
+          const here = places[i], next = i < last ? places[i + 1] : here;
+          places[i] = f32(here + f32(part * f32(f32(before - here) + f32(next - here))));
+          before = here;
         }
-        if (allZero) this.lack = EMPTY_F32;
       }
+    }
+
+    // How much depth the fastest place wins or loses in a second.
+    pace() {
+      const places = this.places, last = places.length - 1, fast = f32(2 / TIME_TO_GROW);
+      if (last < 0) return f32(fast * growth(this.depth));
+      let fastest = 0, before = places[0];
+      for (let i = 0; i <= last; i++) {
+        const here = places[i], next = i < last ? places[i + 1] : here;
+        const slides = f32(f32(f32(SLIDE * PLACES) * PLACES) * f32(f32(before - here) + f32(next - here)));
+        fastest = Math.max(fastest, Math.abs(f32(f32(fast * growth(here)) + slides)));
+        before = here;
+      }
+      return fastest;
     }
 
     fall(time) {
@@ -157,27 +188,11 @@
       this.grains.length = keep;
     }
 
-    stretches(width) {
-      const w = f32(width), found = [];
-      const add = (from, to, lack) => {
-        const depth = f32(Math.max(Math.round(f32(f32(this.depth - lack) / DEPTH_STEP)), 0) * DEPTH_STEP);
-        const last = found[found.length - 1];
-        if (last && last.depth === depth) last.to = to;
-        else found.push({ from, to, depth });
-      };
-      if (this.lack.length === 0) add(0, w, 0);
-      else {
-        const count = f32(this.lack.length);
-        for (let i = 0; i < this.lack.length; i++) add(f32(f32(i / count) * w), f32(f32((i + 1) / count) * w), this.lack[i]);
-      }
-      return found.filter((s) => s.depth > 0);
-    }
-
     sweep(segment, time, size) {
-      const fx = f32(segment[0][0]), fy = f32(segment[0][1]), tx = f32(segment[1][0]), ty = f32(segment[1][1]);
-      const w = f32(size[0]), h = f32(size[1]), t = f32(time);
-      if (w < 1 || !Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(tx) || !Number.isFinite(ty)) return false;
-      const wx = f32(tx - fx), wy = f32(ty - fy), denom = Math.max(t, f32(1 / 240));
+      const [[fx, fy], [tx, ty]] = segment.map((at) => at.map(f32));
+      const w = f32(size[0]), h = f32(size[1]);
+      if (!(w >= 1 && h > 0) || ![w, h, fx, fy, tx, ty].every(Number.isFinite)) return false;
+      const wx = f32(tx - fx), wy = f32(ty - fy), denom = Math.max(f32(time), f32(1 / 240));
       const sx = clamp(f32(f32(wx / denom) * PUSH), -FASTEST_PUSH, FASTEST_PUSH);
       const sy = clamp(f32(f32(wy / denom) * PUSH), -FASTEST_PUSH, FASTEST_PUSH);
       const steps = clamp(Math.ceil(f32(f32(Math.hypot(wx, wy)) / 3)), 1, 2000);
@@ -185,9 +200,9 @@
       for (let step = 1; step <= steps; step++) {
         const part = f32(step / steps), ax = f32(fx + f32(wx * part)), ay = f32(fy + f32(wy * part));
         const nearMax = Math.max(
-          this._depthAt(f32(ax + f32(f32(-0.8) * BRUSH)), w),
-          this._depthAt(ax, w),
-          this._depthAt(f32(ax + f32(f32(0.8) * BRUSH)), w),
+          this.depthAt(f32(ax + f32(f32(-0.8) * BRUSH)), w),
+          this.depthAt(ax, w),
+          this.depthAt(f32(ax + f32(f32(0.8) * BRUSH)), w),
         );
         const top = f32(f32(-h) * nearMax);
         if (top < 0 && ay >= f32(top - REACH) && ay <= REACH && this._brush(ax, sx, sy, w, h)) isSwept = true;
@@ -197,34 +212,36 @@
 
     dropAll(push, size) {
       const w = f32(size[0]), h = f32(size[1]);
+      if (!(w >= 1 && h > 0) || !Number.isFinite(w) || !Number.isFinite(h)) return false;
       this._fit(w);
-      return this._take(clamp(f32(push), -FASTEST_PUSH, FASTEST_PUSH), 0, w, h, () => 0);
+      const isTaken = this._take(Number.isFinite(push) ? clamp(f32(push), -FASTEST_PUSH, FASTEST_PUSH) : 0, 0, w, h, () => 0);
+      // It comes back everywhere at once.
+      this.depth = 0;
+      this.places = EMPTY_F32;
+      return isTaken;
     }
 
-    _depthAt(x, width) {
+    depthAt(x, width) {
       if (!(x >= 0 && x < width)) return 0;
-      const place = Math.trunc(f32(f32(x / width) * f32(this.lack.length)));
-      return Math.max(f32(this.depth - (place < this.lack.length ? this.lack[place] : 0)), 0);
+      const place = Math.trunc(f32(f32(x / width) * f32(this.places.length)));
+      return place < this.places.length ? this.places[place] : this.depth;
     }
 
     _brush(middle, sx, sy, width, height) {
       this._fit(width);
       const span = f32(1 - BARE);
-      return this._take(sx, sy, width, height, (x) => {
-        const away = clamp(f32(f32(f32(Math.abs(f32(x - middle)) / BRUSH) - BARE) / span), 0, 1);
-        return f32(f32(away * away) * f32(3 - f32(2 * away)));
-      });
+      return this._take(sx, sy, width, height, (x) => smooth(clamp(f32(f32(f32(Math.abs(f32(x - middle)) / BRUSH) - BARE) / span), 0, 1)));
     }
 
     _take(sx, sy, width, height, keep) {
-      const len = this.lack.length, one = f32(width / f32(len)), halfStep = f32(DEPTH_STEP / 2);
+      const places = this.places, one = f32(width / f32(places.length));
       let loose = 0, isTaken = false;
-      for (let place = 0; place < len; place++) {
-        const x = f32(f32(place + 0.5) * one), depth = f32(this.depth - this.lack[place]);
+      for (let place = 0; place < places.length; place++) {
+        const x = f32(f32(place + 0.5) * one), depth = places[place];
         const left = Math.min(depth, keep(x));
         // Nothing at all stays right under the mouse, the rests would come back as dots.
-        if (depth <= 0 || (left > 0 && f32(depth - left) < halfStep)) continue;
-        this.lack[place] = f32(this.depth - left);
+        if (depth <= 0 || (left > 0 && f32(depth - left) < ALIKE)) continue;
+        places[place] = left;
         isTaken = true;
         loose = f32(loose + f32(f32(f32(depth - left) * height) * one));
         while (loose > f32(f32(SNOW_OF_A_GRAIN * this._random()) * 2) && this.grains.length < MOST_GRAINS) {
@@ -246,15 +263,11 @@
     }
 
     _fit(width) {
-      const count = clamp(Math.round(width), 1, 8192);
-      if (this.lack.length === 0) this.lack = new Float32Array(count);
-      else if (this.lack.length !== count) {
-        const old = this.lack, next = new Float32Array(count), scale = f32(f32(old.length) / f32(count)), last = old.length - 1;
-        for (let i = 0; i < count; i++) {
-          const idx = Math.trunc(f32(f32(i + 0.5) * scale));
-          next[i] = old[idx < last ? idx : last];
-        }
-        this.lack = next;
+      const count = clamp(Math.round(f32(width * PLACES)), 1, 8192), old = this.places;
+      if (old.length === 0) this.places = new Float32Array(count).fill(this.depth);
+      else if (old.length !== count) {
+        const scale = f32(f32(old.length) / f32(count)), last = old.length - 1;
+        this.places = Float32Array.from({ length: count }, (_, i) => old[Math.min(Math.trunc(f32(f32(i + 0.5) * scale)), last)]);
       }
     }
 
@@ -265,6 +278,198 @@
       d = (d ^ (d << 5)) >>> 0;
       this.dice = d;
       return f32((d >>> 8) / 16777216);
+    }
+  }
+
+  // From -1 to 1, with a hill about every length of 1. Always the same, and another one for every kind.
+  function noise(x, kind) {
+    const first = Math.floor(x), part = x - first;
+    const height = (number) => {
+      let d = Math.imul((number + Math.imul(kind, 7919)) ^ 0x9E3779B9, 0x85EBCA6B);
+      d = Math.imul(d ^ (d >>> 13), 0xC2B2AE35);
+      return ((d ^ (d >>> 16)) >>> 8) / 16777216;
+    };
+    const here = height(first);
+    return (here + (height(first + 1) - here) * part * part * (3 - 2 * part)) * 2 - 1;
+  }
+
+  // How far a round corner is below the upper side of its panel, so far from the end of the snow, which lies on the corner too.
+  function corner(way, deep) {
+    const wide = ROUND * deep;
+    if (way >= wide) return 0;
+    const radius = (deep * deep + wide * wide) / (2 * deep);
+    return radius - Math.sqrt(radius * radius - (wide - way) * (wide - way));
+  }
+
+  // The snow on a picture, and how it looks while there is less of it: port of Snow::look. The picture is shown `tall` points high,
+  // the upper side of what the snow lies on is `edge` points below its own.
+  class Look {
+    static of({ data, width, height }, tall, edge) {
+      const look = new Look(data, width, height, tall);
+      if (!look._findLines(edge)) return null;
+      look._takeShadow();
+      return look;
+    }
+
+    // One column for a point is enough for wide snow, it has long hills.
+    constructor(data, width, height, tall) {
+      const ofAPoint = height / tall, across = width / ofAPoint > WIDE ? 1 : TEXELS;
+      const share = Math.max(Math.round(ofAPoint / across), 1), columns = Math.ceil(width / share);
+      const colors = new Float32Array(columns * height * 4);
+      for (let i = 0; i < width * height; i++) {
+        const alpha = data[i * 4 + 3];
+        if (alpha === 0) continue;
+        const x = i % width, first = x - (x % share), at = ((x / share | 0) * height + (i / width | 0)) * 4;
+        const part = alpha / 255 / Math.min(width - first, share);
+        for (let k = 0; k < 3; k++) colors[at + k] += data[i * 4 + k] / 255 * part;
+        colors[at + 3] += part;
+      }
+      Object.assign(this, { colors, columns, height, tall, ofAPoint, across, rows: Math.ceil(tall * TEXELS) });
+    }
+
+    // Where the snow of every column begins and ends, and the upper side of what it lies on. Drips hang below that.
+    _findLines(edge) {
+      const { colors, columns, height, ofAPoint, across } = this, ends = [];
+      const snow = (x, y) => {
+        if (y < 0 || y >= height) return 0;
+        const at = (x * height + y) * 4, alpha = colors[at + 3];
+        return colors[at] + colors[at + 1] + colors[at + 2] > 1.4 * alpha ? alpha : 0;
+      };
+      for (let x = 0; x < columns; x++) {
+        let first = 0, last = height - 1;
+        while (first < height && snow(x, first) <= 0.5) first++;
+        while (last > first && snow(x, last) <= 0.5) last--;
+        // To a part of a pixel, from how much of the outer ones is covered.
+        const crest = first - snow(x, first - 1) + 1 - snow(x, first), foot = last + snow(x, last) + snow(x, last + 1);
+        ends.push(first < height && foot > crest ? [crest / ofAPoint, foot / ofAPoint] : null);
+      }
+      const from = ends.findIndex(Boolean), to = ends.findLastIndex(Boolean);
+      if (from < 0) return false;
+      const deep = [from, to].map((x) => Math.max(ends[x][1] - edge, 0)), hill = clamp(columns / across / 7, 9, 64);
+      const lines = new Float32Array(columns * 6);
+      let near = null;
+      this.deep = 0;
+      for (let i = from; i < columns + from; i++) {
+        // The shadow reaches a bit beyond the snow, it goes with the end of it.
+        const x = i < columns ? i : i - columns, at = clamp(x, from, to), p = x / across;
+        near = (i < columns ? ends[at] : ends[from]) || near;
+        const ground = edge + OVERLAP + Math.max(corner((at - from) / across, deep[0]), corner((to - at) / across, deep[1]));
+        const [crest, foot] = near, line = clamp(ground, crest, foot);
+        const uneven = clamp(0.78 * noise(p / hill, 0) + 0.4 * noise(p / (hill * 0.37), 1), -1, 1) * UNEVEN;
+        lines.set([crest, foot, line, uneven], x * 6);
+        this.deep = Math.max(this.deep, foot - line);
+      }
+      this.lines = lines;
+      return true;
+    }
+
+    // Leaves nothing but the snow in its columns. The shadow is drawn on its own, it goes down with the drips.
+    _takeShadow() {
+      const { colors, columns, height, ofAPoint, across, lines } = this, dark = (DARK[0] + DARK[1] + DARK[2]) / 3;
+      // How bright the snow is where it is darkest, that is where drips end. Not the very darkest, that one may be half in the shadow.
+      const bins = new Uint32Array(2049);
+      let count = 0, bright = 1;
+      for (let at = 0; at < colors.length; at += 4) {
+        const light = (colors[at] + colors[at + 1] + colors[at + 2]) / 3 / colors[at + 3];
+        if (colors[at + 3] > 0.98 && light > 0.5) { bins[clamp(Math.floor((light - 0.5) * 4096), 0, 2048)]++; count++; }
+      }
+      if (count) {
+        let bin = 0;
+        for (let left = Math.floor(count / 50); left >= bins[bin]; bin++) left -= bins[bin];
+        bright = 0.5 + (bin + 0.5) / 4096;
+      }
+      const shades = new Float32Array(columns * height), darkest = new Float32Array(columns);
+      for (let x = 0; x < columns; x++) {
+        let above = height, below = 0;
+        for (let y = 0; y < height; y++) {
+          const at = (x * height + y) * 4, alpha = colors[at + 3];
+          let snow = ((colors[at] + colors[at + 1] + colors[at + 2]) / 3 - alpha * dark) / (bright - dark);
+          // What is between bright and dark is the soft border of the snow over its shadow.
+          if (snow < 0.97 * alpha) {
+            snow = clamp(snow, 0, alpha);
+            for (let k = 0; k < 3; k++) colors[at + k] = clamp(colors[at + k] - (alpha - snow) * DARK[k], 0, snow);
+            colors[at + 3] = snow;
+            if (snow < 0.98) shades[x * height + y] = Math.min((alpha - snow) / (1 - snow), 1);
+          }
+          if (colors[at + 3] > 0) { above = Math.min(above, y); below = y + 1; }
+          if (colors[at + 3] <= 0.02) darkest[x] = Math.max(darkest[x], shades[x * height + y]);
+        }
+        // How far its soft borders reach. A column with hardly any snow has the ends of another one, only without any it is left out.
+        const soft = [lines[x * 6] - above / ofAPoint, below / ofAPoint - lines[x * 6 + 1]];
+        lines.set(below > 0 ? soft.map((way) => Math.max(way, 0)) : soft, x * 6 + 4);
+      }
+      const mean = (values, near) => values.map((_, x) => {
+        const from = Math.max(x - near, 0), to = Math.min(x + near + 1, columns);
+        let sum = 0;
+        for (let i = from; i < to; i++) sum += values[i];
+        return sum / (to - from);
+      });
+      // Nobody has seen it under the snow. There it is as dark as next to it.
+      const next = mean(darkest, 4);
+      for (let i = 0; i < shades.length; i++) if (colors[i * 4 + 3] > 0.02) shades[i] = next[i / height | 0];
+      // How far down the shadow goes, as if there was a ball at the end of each drip, and without the little steps the drips have.
+      const near = SOFT * across, drips = mean(darkest.map((_, x) => {
+        let most = 0;
+        for (let i = Math.max(x - near, 0); i < Math.min(x + near + 1, columns); i++) {
+          const way = (i - x) / across;
+          most = Math.max(most, lines[i * 6 + 1] - lines[i * 6 + 2] + Math.sqrt(SOFT * SOFT - way * way) - SOFT);
+        }
+        return most;
+      }), near);
+      // What the snow has left in single columns would be thin upright lines. So a column is as dark as it is around it, as far from the drips.
+      const smooth = new Float32Array(shades.length);
+      for (let x = 0; x < columns; x++) {
+        const from = Math.max(x - 2, 0), to = Math.min(x + 3, columns);
+        for (let i = from; i < to; i++) {
+          const shift = (drips[i] - drips[x]) * ofAPoint, whole = Math.floor(shift), part = shift - whole;
+          for (let y = 0; y < height; y++) {
+            const upper = y + whole;
+            if (upper >= height) break;
+            const here = shades[i * height + Math.max(upper, 0)], after = upper < 0 ? here : upper + 1 < height ? shades[i * height + upper + 1] : 0;
+            smooth[x * height + y] += (here + (after - here) * part) / (to - from);
+          }
+        }
+      }
+      Object.assign(this, { shades: smooth, drips });
+    }
+
+    // Draws it into the pixels of a picture as large as `columns` and `rows`. `depthOf` says how deep the snow is in a column.
+    draw(depthOf, data) {
+      const { colors, shades, drips, columns, height, ofAPoint, rows, lines, deep } = this;
+      for (let x = 0; x < columns; x++) {
+        const [crest0, foot0, ground, uneven, above, below] = lines.subarray(x * 6, x * 6 + 6), depth = depthOf(x), looks = depth < 1 ? LOOKS : 1;
+        // So much of the longest drip is still behind the edge.
+        const behind = deep * (1 - Math.max((depth - DRIPS) / (1 - DRIPS), 0)), drip = foot0 - ground;
+        const up = depth + uneven * depth * (1 - depth), crest = ground - (ground - crest0) * up, foot = ground + Math.max(drip - behind, 0);
+        const down = drip > 0 ? (foot - ground) / drip : 0, shadow = Math.min((foot - crest) / clamp(foot0 - crest0, 0.01, THIN), 1);
+        const isThere = foot - crest >= 0.01, hidden = Math.min(behind, drips[x]), column = x * height;
+        const first = Math.floor((crest - above) * TEXELS) - 1, last = Math.ceil((foot + below) * TEXELS) + 1;
+        for (let row = 0; row < rows; row++) {
+          const o = (row * columns + x) * 4, middle = (row + 0.5) / TEXELS;
+          let r = 0, g = 0, b = 0, a = 0;
+          for (let look = isThere && row >= first && row <= last ? 0 : looks; look < looks; look++) {
+            const y = (row + (look + 0.5) / looks) / TEXELS;
+            // Outside of the snow its soft borders keep their size, only the snow itself is thinner.
+            const from = y < crest ? crest0 - (crest - y) : y < ground ? ground - (ground - y) / up : y < foot ? ground + (y - ground) / down : foot0 + (y - foot);
+            const at = from * ofAPoint - 0.5, upper = Math.floor(at), part = at - upper, opacity = (y < foot ? 1 : shadow) / looks;
+            for (let k = 0; k < 2; k++) {
+              const place = upper + k, much = (k ? part : 1 - part) * opacity;
+              if (place < 0 || place >= height) continue;
+              const i = (column + place) * 4;
+              r += colors[i] * much; g += colors[i + 1] * much; b += colors[i + 2] * much; a += colors[i + 3] * much;
+            }
+          }
+          // The upper border of the snow is soft, but nothing is dark there.
+          if (shadow > 0 && a < 1 && middle >= crest + 0.5) {
+            const at = Math.max((middle + hidden) * ofAPoint - 0.5, 0), upper = Math.floor(at), part = at - upper;
+            const here = upper < height ? shades[column + upper] : 0, after = upper + 1 < height ? shades[column + upper + 1] : 0;
+            const dark = (here + (after - here) * part) * shadow * (1 - a);
+            r += DARK[0] * dark; g += DARK[1] * dark; b += DARK[2] * dark; a += dark;
+          }
+          if (a > 0) { data[o] = r / a * 255; data[o + 1] = g / a * 255; data[o + 2] = b / a * 255; }
+          data[o + 3] = a * 255;
+        }
+      }
     }
   }
 
@@ -304,20 +509,19 @@
 
   function makeSprites(doc) {
     return KINDS.map((kind) => {
-      const side = Math.ceil(kind.radius[1] * PICTURE_SCALE * 2), middle = side / 2;
-      const canvas = doc.createElement('canvas');
+      // One clear pixel is around a flake, so that it stays soft however it is turned.
+      const half = kind.half * PICTURE_SCALE, side = Math.ceil(half * 2) + 2, canvas = doc.createElement('canvas');
       canvas.width = canvas.height = side;
       const ctx = canvas.getContext('2d');
       if (!ctx) return canvas;
-      const img = ctx.createImageData(side, side), data = img.data;
-      let o = 0;
-      for (let y = 0; y < side; y++) {
-        for (let x = 0; x < side; x++) {
-          const there = cover(kind, (x + 0.5 - middle) / middle, (y + 0.5 - middle) / middle, 1 / middle);
-          data[o++] = COLOR[0]; data[o++] = COLOR[1]; data[o++] = COLOR[2]; data[o++] = Math.round(there * 255);
+      const image = ctx.createImageData(side, side);
+      for (let y = 0, at = 0; y < side; y++) {
+        for (let x = 0; x < side; x++, at += 4) {
+          image.data.set(COLOR, at);
+          image.data[at + 3] = Math.round(cover(kind, (x + 0.5 - side / 2) / half, (y + 0.5 - side / 2) / half, 1 / half) * 255);
         }
       }
-      ctx.putImageData(img, 0, 0);
+      ctx.putImageData(image, 0, 0);
       return canvas;
     });
   }
@@ -372,7 +576,7 @@
     let running = false, destroyed = false;
 
     let fallCanvas = null, fallCtx = null, externalHost = null, sprites = null, flakes = [];
-    let viewW = 0, viewH = 0, dpr = 1, rafId = 0, lastFrameMs = 0, snowTime = 0, snowClock = 0, lastGrowAt = 0, lastSyncAt = 0;
+    let viewW = 0, viewH = 0, dpr = 1, rafId = 0, lastFrameMs = 0, snowTime = 0, snowClock = 0, lastSyncAt = 0;
     let rectsDirty = true, seenTouch = false, mousePrev = null, io = null, ro = null, frameCount = 0;
     const touchPrev = new Map(), piles = [], visiblePiles = new Set(), grainPiles = new Set(), frameTimes = [];
 
@@ -459,8 +663,23 @@
       const box = doc.createElement('div');
       box.setAttribute('aria-hidden', 'true');
       box.className = 'phencord-snow-cap';
-      box.style.cssText = `position:absolute;pointer-events:none;z-index:${cfg.z || '5'};`;
+      // Paper keeps its children apart and its text narrow, the snow lies on all of its edge.
+      box.style.cssText = `position:absolute;margin:0;max-width:none;pointer-events:none;z-index:${cfg.z || '5'};`;
       item.box = box; item.external = clipped;
+      const img = item.img = doc.createElement('img');
+      img.alt = ''; img.decoding = 'async'; img.draggable = false;
+      img.style.cssText = 'position:absolute;display:none;left:0;width:100%;max-width:none;pointer-events:none;user-select:none;';
+      img.addEventListener('load', () => {
+        item.naturalHeight = img.naturalHeight || 0;
+        item.isLoaded = true;
+        if (!running) return;
+        measureItem(item); positionCap(item);
+        // The next frame draws it, if somebody sees it.
+        item.isStale = true;
+        if (reducedMotion) renderPile(item);
+      }, { once: true });
+      img.src = cfg.src;
+      box.appendChild(img);
       if (!clipped) {
         if (cs && cs.position === 'static') { item.prevPosition = el.style.position ?? ''; el.style.position = 'relative'; }
         el.appendChild(box);
@@ -476,48 +695,44 @@
       positionCap(item);
     }
 
-    function ensureSlicePool(item, count) {
-      while (item.pool.length < count) {
-        const frame = doc.createElement('div');
-        frame.style.cssText = 'position:absolute;top:0;height:100%;overflow:hidden;pointer-events:none;';
-        const img = doc.createElement('img');
-        img.src = item.cfg.src; img.alt = ''; img.decoding = 'async'; img.draggable = false;
-        img.style.cssText = 'position:absolute;display:block;max-width:none;pointer-events:none;user-select:none;';
-        if (item.height <= 0) {
-          img.addEventListener('load', () => {
-            if (!running || item.height > 0) return;
-            item.naturalHeight = img.naturalHeight || 0;
-            measureItem(item); positionCap(item); item.lastKey = ''; renderPile(item);
-          }, { once: true });
-        }
-        frame.appendChild(img);
-        item.box.appendChild(frame);
-        item.pool.push({ frame, img });
-      }
+    // The snow on the picture, for drawing less of it. `null` when there is none, or when this browser lets nobody read pictures.
+    function lookOf({ img, height, edge }) {
+      const canvas = doc.createElement('canvas'), { naturalWidth: w, naturalHeight: h } = img;
+      try {
+        [canvas.width, canvas.height] = [w, h];
+        const pen = canvas.getContext('2d', { willReadFrequently: true });
+        if (pen.getImageData(0, 0, 1, 1).data.some(Boolean)) return null;
+        pen.drawImage(img, 0, 0);
+        return Look.of(pen.getImageData(0, 0, w, h), height, edge);
+      } catch { return null; }
     }
 
     function renderPile(item) {
-      if (!item.box) return;
-      if (item.width < 1 || item.height <= 0) {
-        if (item.cfg.src && item.height <= 0 && item.pool.length === 0) ensureSlicePool(item, 1);
-        for (const slot of item.pool) slot.frame.style.display = 'none';
-        item.lastKey = 'empty';
+      const { box, img, pile } = item;
+      if (!box || !item.isLoaded) return;
+      const isSeen = item.width >= 1 && item.height > 0, isFull = pile.isFull();
+      if (isSeen && !isFull && item.look === undefined) item.look = lookOf(item);
+      const look = isSeen && !isFull ? item.look : null;
+      item.isStale = false;
+      item.wait = GROWN_UNSEEN / pile.pace();
+      if (!look) {
+        item.canvas?.remove(); item.canvas = item.pen = item.pixels = null;
+        const depth = isFull ? 1 : pile.depth;
+        Object.assign(img.style, { display: isSeen ? 'block' : 'none', top: `${item.edge * (1 - depth)}px`, height: `${item.height * depth}px` });
         return;
       }
-      const stretches = item.pile.stretches(item.width);
-      let key = `${item.width}|${item.height}|${item.edge}|${stretches.length}`;
-      for (const s of stretches) key += `;${s.from},${s.to},${s.depth}`;
-      if (key === item.lastKey) return;
-      item.lastKey = key;
-      ensureSlicePool(item, stretches.length);
-      const fullSingle = stretches.length === 1 && stretches[0].from === 0 && Math.abs(stretches[0].to - item.width) < 1e-3;
-      for (let i = 0; i < item.pool.length; i++) {
-        const { frame, img } = item.pool[i];
-        if (i >= stretches.length) { frame.style.display = 'none'; continue; }
-        const s = stretches[i];
-        Object.assign(frame.style, { display: 'block', left: fullSingle ? '0' : `${s.from}px`, width: fullSingle ? '100%' : `${s.to - s.from}px` });
-        Object.assign(img.style, { left: fullSingle ? '0' : `${-s.from}px`, width: fullSingle ? '100%' : `${item.width}px`, top: `${item.edge * (1 - s.depth)}px`, height: `${item.height * s.depth}px` });
+      if (!item.canvas) {
+        const canvas = item.canvas = doc.createElement('canvas');
+        [canvas.width, canvas.height] = [look.columns, look.rows];
+        canvas.style.cssText = `position:absolute;display:block;left:0;top:0;width:100%;height:${look.rows / TEXELS}px;max-width:none;pointer-events:none;`;
+        item.pen = canvas.getContext('2d');
+        item.pixels = item.pen.createImageData(look.columns, look.rows);
+        box.insertBefore(canvas, img);
       }
+      const wide = item.width / look.columns;
+      look.draw((x) => pile.depthAt((x + 0.5) * wide, item.width), item.pixels.data);
+      item.pen.putImageData(item.pixels, 0, 0);
+      img.style.display = 'none';
     }
 
     function renderItemGrains(item) {
@@ -554,8 +769,9 @@
         if (!cfg) continue;
         const item = {
           el, cfg, pile: reducedMotion ? Pile.full(cfg.seed) : new Pile(cfg.seed),
-          height: cfg.height, edge: cfg.edge, naturalHeight: 0, width: 0, rect: null, box: null,
-          external: false, prevPosition: undefined, pool: [], grainPool: [], lastKey: '', grownAt: snowClock, visible: !io,
+          height: cfg.height, edge: cfg.edge, naturalHeight: 0, width: 0, rect: null, box: null, img: null, canvas: null, pen: null, pixels: null,
+          look: undefined, isLoaded: false, isStale: false, wait: 0,
+          external: false, prevPosition: undefined, grainPool: [], grownAt: snowClock, visible: !io,
         };
         measureItem(item); mountCap(item); piles.push(item);
         const vh = win.innerHeight || doc.documentElement.clientHeight || 0;
@@ -567,7 +783,6 @@
           ro.observe(el);
           if (item.external && el.parentElement) ro.observe(el.parentElement);
         }
-        renderPile(item);
       }
     }
 
@@ -598,22 +813,29 @@
       refreshVisibleRects();
       for (const item of visiblePiles) {
         const r = item.rect;
-        if (!r || item.width < 1 || item.edge <= 0) continue;
+        if (!r || item.width < 1 || item.edge <= 0 || !item.isLoaded) continue;
         const ox = r.left + item.cfg.left, oy = r.top + item.cfg.top;
         const lfx = fx - ox, lfy = fy - oy, ltx = tx - ox, lty = ty - oy, w = item.width, h = item.edge;
-        let swept = false;
-        if (item.cfg.dropAll || w < 64) {
-          if (segmentHitsRect(lfx, lfy, ltx, lty, -REACH, -h - REACH, w + REACH, w)) {
-            swept = item.pile.dropAll(((tx - fx) / Math.max(dt, 1 / 240)) * PUSH, [w, h]);
-          }
-        } else if (segmentHitsRect(lfx, lfy, ltx, lty, -BRUSH, -h - REACH, w + BRUSH, REACH)) {
-          swept = item.pile.sweep([[lfx, lfy], [ltx, lty]], dt, [w, h]);
+        const isSmall = item.cfg.dropAll || w < 64, reach = isSmall ? REACH : BRUSH;
+        if (!segmentHitsRect(lfx, lfy, ltx, lty, -reach, -h - REACH, w + reach, isSmall ? w : REACH)) continue;
+        if (item.look === undefined) item.look = lookOf(item);
+        // Holes cannot be shown, so nobody makes any.
+        if (!item.look) continue;
+        // What fell while nobody saw it lies there before the mouse comes.
+        const missed = snowClock - item.grownAt;
+        if (missed > 0) {
+          item.isStale ||= !item.pile.isFull();
+          item.pile.grow(missed);
+          item.grownAt = snowClock;
         }
-        if (swept) {
-          if (reducedMotion) item.pile.grains.length = 0;
-          renderPile(item);
-          if (item.pile.grains.length > 0) { renderItemGrains(item); grainPiles.add(item); ensureLoop(); }
-        }
+        const swept = isSmall
+          ? item.pile.dropAll(((tx - fx) / Math.max(dt, 1 / 240)) * PUSH, [w, h])
+          : item.pile.sweep([[lfx, lfy], [ltx, lty]], dt, [w, h]);
+        if (!swept) continue;
+        if (reducedMotion) { item.pile.grains.length = 0; renderPile(item); continue; }
+        item.isStale = true;
+        if (item.pile.grains.length > 0) { renderItemGrains(item); grainPiles.add(item); }
+        ensureLoop();
       }
     }
 
@@ -650,28 +872,13 @@
       if (!fallCtx || !sprites || reducedMotion) return;
       fallCtx.setTransform(1, 0, 0, 1, 0, 0);
       fallCtx.clearRect(0, 0, fallCanvas.width, fallCanvas.height);
-      fallCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      let inDots = true;
-      for (let i = 0; i < flakes.length; i++) {
-        const f = flakes[i], ways = f.start + snowTime / f.time, round = Math.trunc(ways);
-        if (round !== f.round) { f.round = round; f.fromX = fallFrom(f, round); }
-        const part = ways - round, y = part * f.way - f.radius;
-        if (y + f.radius < 0 || y - f.radius > viewH) continue;
-        const x = f.fromX + f.lean * part + f.swing * Math.sin(((f.turn + snowTime / f.turnTime) % 1) * TAU);
-        if (x + f.radius < 0 || x - f.radius > viewW) continue;
-        fallCtx.globalAlpha = f.alpha;
-        const sprite = sprites[f.kind];
-        if (f.spin === 0) {
-          if (!inDots) { fallCtx.setTransform(dpr, 0, 0, dpr, 0, 0); inDots = true; }
-          fallCtx.drawImage(sprite, x - f.radius, y - f.radius, f.diam, f.diam);
-        } else {
-          inDots = false;
-          const ang = ((snowTime * f.spin) % 1) * TAU, c = Math.cos(ang) * dpr, s = Math.sin(ang) * dpr;
-          fallCtx.setTransform(c, s, -s, c, x * dpr, y * dpr);
-          fallCtx.drawImage(sprite, -f.radius, -f.radius, f.diam, f.diam);
-        }
+      const scale = dpr / PICTURE_SCALE;
+      for (const fall of flakes) {
+        const { x, y, turned: [sin, cos] } = flakeAt(fall, snowTime), sprite = sprites[fall.kind], half = sprite.width / 2;
+        if (x < -half || y < -half || x > viewW + half || y > viewH + half) continue;
+        fallCtx.setTransform(cos * scale, sin * scale, -sin * scale, cos * scale, x * dpr, y * dpr);
+        fallCtx.drawImage(sprite, -half, -half);
       }
-      fallCtx.globalAlpha = 1;
     }
 
     function step(rawDt) {
@@ -688,12 +895,18 @@
             positionCap(item);
           }
         }
-        if (snowTime - lastGrowAt >= Math.min(4.0, 4.0 / timeScale)) {
-          lastGrowAt = snowTime;
-          for (const item of visiblePiles) {
-            const delta = snowClock - item.grownAt;
-            if (delta > 0) { item.pile.grow(delta); item.grownAt = snowClock; renderPile(item); }
-          }
+        let hasRead = false;
+        for (const item of visiblePiles) {
+          const delta = snowClock - item.grownAt;
+          item.grownAt = snowClock;
+          if (!item.isLoaded || (item.pile.isFull() && !item.isStale)) continue;
+          item.pile.grow(delta);
+          item.wait -= delta;
+          if (!item.isStale && item.wait > 0 && !item.pile.isFull()) continue;
+          // One picture in a frame is enough to read.
+          if (item.look === undefined && hasRead) { item.isStale = true; continue; }
+          hasRead ||= item.look === undefined;
+          renderPile(item);
         }
       }
       for (const item of grainPiles) {
@@ -708,6 +921,7 @@
     function tick(nowMs) {
       rafId = 0;
       if (!running || doc.hidden) return;
+      if (lastFrameMs && nowMs - lastFrameMs < SHORTEST_FRAME) { rafId = win.requestAnimationFrame(tick); return; }
       const dt = lastFrameMs ? (nowMs - lastFrameMs) / 1000 : 1 / 60;
       lastFrameMs = nowMs;
       step(dt);
@@ -748,10 +962,8 @@
             const item = piles.find((p) => p.el === entry.target);
             if (!item) continue;
             item.visible = entry.isIntersecting;
-            if (entry.isIntersecting) {
-              visiblePiles.add(item); rectsDirty = true;
-              if (!reducedMotion && snowClock > item.grownAt) { item.pile.grow(snowClock - item.grownAt); item.grownAt = snowClock; renderPile(item); }
-            } else visiblePiles.delete(item);
+            // What fell meanwhile comes with the next frame.
+            if (entry.isIntersecting) { visiblePiles.add(item); rectsDirty = true; } else visiblePiles.delete(item);
           }
         }, { rootMargin: '80px 0px' });
       }
@@ -814,8 +1026,8 @@
 
   const api = {
     KINDS, WIND, COLOR, PICTURE_SCALE, MOST_OF_A_KIND, MOBILE_DENSITY,
-    FIRST_DEPTH, TIME_TO_GROW, DEPTH_STEP, BRUSH, BARE, REACH, MOST_GRAINS, SNOW_OF_A_GRAIN, GRAVITY, PUSH, FASTEST_PUSH, STORAGE_KEY,
-    cover, dice, snowfall, flakeAt, Pile,
+    TIME_TO_GROW, BRUSH, BARE, REACH, MOST_GRAINS, SNOW_OF_A_GRAIN, GRAVITY, PUSH, FASTEST_PUSH, STORAGE_KEY,
+    cover, dice, snowfall, flakeAt, Pile, Look,
     isHoliday, shouldRun, readStopped, writeStopped, isMobileDevice, createSnow, instance: null,
   };
 

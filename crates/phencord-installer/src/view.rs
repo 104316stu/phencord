@@ -158,13 +158,13 @@ impl Installer {
    }
 
    fn paint_snow_on_buttons(&mut self, window: &mut Window) {
-      let Some(winter) = &self.winter else {
+      let has = [!self.is_waiting(), self.tag_label().is_some()];
+      let Some(winter) = &mut self.winter else {
          return;
       };
       let view = self.motion.scene.view;
       let [left, top] = view.corner();
       let raised = self.motion.scene.raised;
-      let has = [!self.is_waiting(), self.tag_label().is_some()];
       for (which, spot, by) in [(CARD_SNOW, CARD, [0.8, 1.2]), (TAG_SNOW, TAG, [0.7, 1.0])] {
          if !has[which] {
             continue;

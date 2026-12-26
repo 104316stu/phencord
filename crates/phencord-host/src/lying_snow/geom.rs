@@ -7,10 +7,7 @@ use std::{
    time::Instant,
 };
 
-use super::pile::{
-   Pile,
-   Stretch,
-};
+use super::pile::Stretch;
 
 /// Bound on tracked window cursor slots.
 const MAX_WINDOWS: usize = 16;
@@ -118,15 +115,6 @@ impl MouseTracker {
 
 pub(super) fn seed_from_key(key: u64) -> u32 {
    ((key ^ (key >> 32)) as u32) | 1
-}
-
-pub(super) fn is_pile_full(pile: &Pile, width: f32) -> bool {
-   let w = width.max(1.0);
-   let s = pile.stretches(w);
-   s.len() == 1
-      && s[0].from <= 1.0e-3
-      && (w - s[0].to).abs() <= 1.0e-3
-      && s[0].depth >= 1.0 - 1.0e-4
 }
 
 pub(super) fn classify_stretches(

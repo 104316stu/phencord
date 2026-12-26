@@ -163,7 +163,11 @@ pub enum ObjectFitVal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum PseudoEffect {
-   Snow = 0,
+   /// The picture is snow that grows and that the mouse sweeps away.
+   Snow    = 0,
+   /// Somebody who moves stands there instead of the picture, if there is
+   /// [`PseudoEffect::Snow`] on the same element.
+   Snowman = 1,
 }
 
 /// Resolved style patch produced by one element rule (or merged across matched

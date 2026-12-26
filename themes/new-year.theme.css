@@ -46,7 +46,8 @@
   -phencord-effect: snow;
 }
 
-/* The snowman stands on the message box. */
+/* The snowman stands on the message box. He looks at your mouse, and hops when
+   you click on him. */
 #composer-scroller::after {
   content: url("backgrounds/new-year/snowman.webp");
   position: absolute;
@@ -54,6 +55,7 @@
   top: -66px;
   width: 46px;
   height: 63px;
+  -phencord-effect: snowman;
 }
 
 /* Discord's own button wears a hat, the list moves down to make room. */

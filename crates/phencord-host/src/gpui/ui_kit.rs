@@ -22,6 +22,7 @@ use super::{
       Builder,
       UI_IMG_ELEMENT_ID,
    },
+   pseudo_snowman::Snowman,
    raw_div::{
       RawAnyElement,
       RawButton,
@@ -142,15 +143,17 @@ pub(crate) fn build_ui(ui: &Ui, plugin: usize) -> Option<RawAnyElement> {
 
 /// Builds a styled `::before` or `::after` pseudo container for theme element
 /// rules, tagged with [`THEME_PSEUDO_ID_PREFIX`] so child-index counters ignore
-/// it.
+/// it. `snow_key` is the instance of the snow on the other side of the same
+/// element, a snowman stands on it.
 pub(crate) fn build_pseudo_element(
    style: &phencord_themes::ElementStyle,
    is_before: bool,
    instance_key: Option<u64>,
+   snow_key: Option<u64>,
 ) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;
    let b = Builder::new(sym);
-   b.build_pseudo_div_for(style, is_before, instance_key)
+   b.build_pseudo_div_for(style, is_before, instance_key, snow_key)
       .map(|div| b.div_into_any(div))
 }
 
@@ -161,7 +164,7 @@ impl Builder {
       style: &phencord_themes::ElementStyle,
       is_before: bool,
    ) -> Option<RawDiv> {
-      self.build_pseudo_div_for(style, is_before, None)
+      self.build_pseudo_div_for(style, is_before, None, None)
    }
 
    pub(super) fn build_pseudo_div_for(
@@ -169,6 +172,7 @@ impl Builder {
       style: &phencord_themes::ElementStyle,
       is_before: bool,
       instance_key: Option<u64>,
+      snow_key: Option<u64>,
    ) -> Option<RawDiv> {
       let has_color = style.color.is_some();
       let tag = match (is_before, has_color) {
@@ -185,6 +189,13 @@ impl Builder {
          if style.effect == Some(phencord_themes::PseudoEffect::Snow) {
             let key = instance_key.unwrap_or(0);
             return self.build_snow_pseudo_div(style, tag, image_path, key);
+         }
+         if style.effect == Some(phencord_themes::PseudoEffect::Snowman) {
+            match self.build_snowman_div(style, tag, instance_key, snow_key) {
+               Snowman::Moves(div) => return Some(*div),
+               Snowman::IsNotThereYet => return None,
+               Snowman::IsAPicture => {},
+            }
          }
          // Build `RawImg` before allocating `RawDiv` so missing symbols or a
          // rejected handle never leak a `RawDiv`.

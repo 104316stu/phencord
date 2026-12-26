@@ -51,6 +51,7 @@ pub static SHIPPED: Versions<'static> = &[
    ]),
    ("themes/new-year.theme.css", &[
       "746dd64d2c8197e3af032386530a23a06e5f9bd5cc2cc8c6d66543538838ec1f",
+      "0c165ba322c758d210fe9ac362fac3d1e73a1633c94c0bc647bb005189ddca46",
    ]),
    ("backgrounds/new-year.webp", &[
       "a576a9f470008ad3c4baca4f43ba9b0a03a25a636a6e3c57a7e4cb752ab259a4",

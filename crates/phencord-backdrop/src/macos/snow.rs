@@ -3,6 +3,7 @@
 //! frame.
 
 use std::{
+   f64::consts::TAU,
    ffi::{
       CStr,
       c_char,
@@ -24,14 +25,33 @@ use super::objc::{
 use crate::snow::{
    COLOR,
    Fall,
+   Field,
    KINDS,
    Kind,
-   snowfall,
+   WIND,
 };
 
 /// Pixels of a point in the picture of a flake.
 const PICTURE_SCALE: f32 = 2.0;
 const PREMULTIPLIED_LAST: u32 = 1;
+/// How often the flakes move in a second. A screen that could show twice as
+/// many pictures would cost twice as much, and snow this slow looks the same.
+const FRAMES: f32 = 60.0;
+/// Since when it has been snowing, on the clock of the layers. It is the same
+/// for every flake, so new ones begin where they would be if they were old.
+const BEGINNING: f64 = 1.0;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CATransform3D([f64; 16]);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CAFrameRateRange {
+   minimum:   f32,
+   maximum:   f32,
+   preferred: f32,
+}
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -116,8 +136,8 @@ pub(crate) fn is_discord_in_front() -> bool {
    }
 }
 
-/// Makes the snow in front of `wallpaper` fit its `size`, or takes it away. It
-/// stands still while another program is in front.
+/// Makes the snow in front of `wallpaper` cover its `size`, or takes it away.
+/// It stands still while another program is in front.
 ///
 /// # Safety
 /// Main thread only, inside an autorelease pool; `wallpaper` is a live layer.
@@ -129,9 +149,8 @@ pub(super) unsafe fn sync(wallpaper: Id, size: CGSize, is_wanted: bool) {
    unsafe {
       let _pool = AutoreleasePool::new();
       let mut snow = find(wallpaper);
-      let valid_size =
-         size.width > 0.0 && size.height > 0.0 && size.width.is_finite() && size.height.is_finite();
-      if !is_wanted || !valid_size {
+      let field = Field::over(size.width as f32, size.height as f32).filter(|_| is_wanted);
+      let Some(field) = field else {
          if !snow.is_null() {
             let transaction = cls(c"CATransaction");
             msg_send!(transaction, sel(c"begin") => ());
@@ -141,7 +160,7 @@ pub(super) unsafe fn sync(wallpaper: Id, size: CGSize, is_wanted: bool) {
             msg_send!(transaction, sel(c"commit") => ());
          }
          return;
-      }
+      };
       let transaction = cls(c"CATransaction");
       msg_send!(transaction, sel(c"begin") => ());
       msg_send!(transaction, sel(c"setDisableActions:"); (1i8, i8) => ());
@@ -153,9 +172,15 @@ pub(super) unsafe fn sync(wallpaper: Id, size: CGSize, is_wanted: bool) {
       }
       if !snow.is_null() {
          let now = msg_send_rect(snow, sel(c"bounds")).size;
-         if now.width != size.width || now.height != size.height {
-            fill(snow, size);
+         if now.width != f64::from(field.width) || now.height != f64::from(field.height) {
+            fill(snow, field);
          }
+         // The field is higher than the window, and both begin at the top.
+         let corner = CGPoint {
+            x: 0.0,
+            y: size.height - f64::from(field.height),
+         };
+         msg_send!(snow, sel(c"setPosition:"); (corner, CGPoint) => ());
          let app: Id = msg_send!(cls(c"NSApplication"), sel(c"sharedApplication") => Id);
          let in_front: i8 = msg_send!(app, sel(c"isActive") => i8);
          let_fall(snow, in_front != 0);
@@ -204,20 +229,32 @@ unsafe fn new_layer() -> Id {
    }
 }
 
-/// Fills a window of `size` with new flakes, as if it had been snowing before.
-unsafe fn fill(snow: Id, size: CGSize) {
+/// Hangs all flakes over `field`, as if it had been snowing before.
+unsafe fn fill(snow: Id, field: Field) {
+   let height = f64::from(field.height);
    let bounds = CGRect {
       origin: CGPoint::default(),
-      size,
+      size:   CGSize {
+         width: f64::from(field.width),
+         height,
+      },
    };
+   // The wind is a lean of the layer that holds them all. Here y goes up.
+   let mut lean = CATransform3D([0.0; 16]);
+   for place in [0, 5, 10, 15] {
+      lean.0[place] = 1.0;
+   }
+   lean.0[4] = -f64::from(WIND);
+   lean.0[12] = f64::from(WIND) * height;
    // SAFETY: `snow` is our live layer; the array and the new layers live until
    // the pool of the caller goes, and a flake keeps the picture it gets.
    unsafe {
       msg_send!(snow, sel(c"setBounds:"); (bounds, CGRect) => ());
+      msg_send!(snow, sel(c"setSublayerTransform:"); (lean, CATransform3D) => ());
       let flakes: Id = msg_send!(cls(c"NSMutableArray"), sel(c"array") => Id);
       let pictures = KINDS.each_ref().map(picture_of);
-      for fall in snowfall(size.width as f32, size.height as f32) {
-         let flake = new_flake(&fall, pictures[fall.kind], size.height as f32);
+      for fall in field.flakes() {
+         let flake = new_flake(&fall, pictures[fall.kind], height);
          if !flake.is_null() {
             msg_send!(flakes, sel(c"addObject:"); (flake, Id) => ());
          }
@@ -229,8 +266,8 @@ unsafe fn fill(snow: Id, size: CGSize) {
    }
 }
 
-unsafe fn new_flake(fall: &Fall, picture: *mut c_void, height: f32) -> Id {
-   let side = f64::from(fall.radius) * 2.0;
+unsafe fn new_flake(fall: &Fall, picture: *mut c_void, height: f64) -> Id {
+   let side = side_of(&KINDS[fall.kind]) as f64 / f64::from(PICTURE_SCALE);
    let bounds = CGRect {
       origin: CGPoint::default(),
       size:   CGSize {
@@ -238,8 +275,16 @@ unsafe fn new_flake(fall: &Fall, picture: *mut c_void, height: f32) -> Id {
          height: side,
       },
    };
-   let from = fall.from(0);
-   let top = height + fall.radius;
+   // The point it turns around, first in parts of its own size.
+   let anchor = CGPoint {
+      x: 0.5 + f64::from(fall.arm[0]) / side,
+      y: 0.5 - f64::from(fall.arm[1]) / side,
+   };
+   let top = height + f64::from(fall.out);
+   let place = CGPoint {
+      x: f64::from(fall.x),
+      y: top,
+   };
    // SAFETY: a new layer, autoreleased, that no other thread knows.
    unsafe {
       let flake: Id = msg_send!(cls(c"CALayer"), sel(c"layer") => Id);
@@ -248,44 +293,27 @@ unsafe fn new_flake(fall: &Fall, picture: *mut c_void, height: f32) -> Id {
       }
       msg_send!(flake, sel(c"setBounds:"); (bounds, CGRect) => ());
       msg_send!(flake, sel(c"setContents:"); (picture, Id) => ());
-      msg_send!(flake, sel(c"setOpacity:"); (fall.alpha, f32) => ());
+      msg_send!(flake, sel(c"setAnchorPoint:"); (anchor, CGPoint) => ());
+      msg_send!(flake, sel(c"setPosition:"); (place, CGPoint) => ());
+      // Its picture has a soft edge of its own.
+      msg_send!(flake, sel(c"setAllowsEdgeAntialiasing:"); (0i8, i8) => ());
       let moves = [
          (c"fall", Move {
             path:   c"position.y",
             from:   top,
-            to:     top - fall.way,
+            to:     top - f64::from(fall.way),
             time:   fall.time,
             behind: fall.start,
-            swings: false,
          }),
-         (c"wind", Move {
-            path: c"position.x",
-            from,
-            to: from + fall.lean,
-            time: fall.time,
-            behind: fall.start,
-            swings: false,
-         }),
-         (c"swing", Move {
-            path:   c"position.x",
-            from:   -fall.swing,
-            to:     fall.swing,
-            time:   fall.turn_time,
-            behind: fall.turn,
-            swings: true,
-         }),
-         (c"spin", Move {
+         (c"turn", Move {
             path:   c"transform.rotation.z",
             from:   0.0,
-            to:     std::f32::consts::TAU * fall.spin.signum(),
-            time:   1.0 / fall.spin.abs(),
+            // To the right is less than 0 where y goes up.
+            to:     -TAU * f64::from(fall.side),
+            time:   fall.turn_time,
             behind: fall.turn,
-            swings: false,
          }),
       ];
-      let moves = moves
-         .into_iter()
-         .filter(|(_, motion)| motion.time.is_finite());
       for (name, motion) in moves {
          let animation = motion.animation();
          msg_send!(
@@ -300,66 +328,78 @@ unsafe fn new_flake(fall: &Fall, picture: *mut c_void, height: f32) -> Id {
    }
 }
 
-/// Something that goes on for ever.
+/// Something that goes on for ever, equally fast.
 struct Move {
    path:   &'static CStr,
-   from:   f32,
-   to:     f32,
+   from:   f64,
+   to:     f64,
    time:   f32,
    /// The part of `time` that is over in the beginning.
    behind: f32,
-   /// Goes there and back, on top of the other moves.
-   swings: bool,
 }
 
 impl Move {
    unsafe fn animation(&self) -> Id {
-      // SAFETY: new objects, autoreleased.
+      let frames = CAFrameRateRange {
+         minimum:   FRAMES / 2.0,
+         maximum:   FRAMES,
+         preferred: FRAMES,
+      };
+      // SAFETY: new objects, autoreleased. Only macOS 12 and later knows the
+      // frames.
       unsafe {
          let number =
-            |value: f32| msg_send!(cls(c"NSNumber"), sel(c"numberWithFloat:"); (value, f32) => Id);
+            |value: f64| msg_send!(cls(c"NSNumber"), sel(c"numberWithDouble:"); (value, f64) => Id);
          let animation: Id = msg_send!(
             cls(c"CABasicAnimation"),
             sel(c"animationWithKeyPath:");
             (string(self.path), Id)
             => Id
          );
-         // There and back are two times the duration.
-         let duration = f64::from(self.time) / if self.swings { 2.0 } else { 1.0 };
-         let offset = f64::from(self.time * self.behind);
+         let time = f64::from(self.time);
+         let offset = time * f64::from(self.behind);
          msg_send!(animation, sel(c"setFromValue:"); (number(self.from), Id) => ());
          msg_send!(animation, sel(c"setToValue:"); (number(self.to), Id) => ());
-         msg_send!(animation, sel(c"setDuration:"); (duration, f64) => ());
+         msg_send!(animation, sel(c"setDuration:"); (time, f64) => ());
+         msg_send!(animation, sel(c"setBeginTime:"); (BEGINNING, f64) => ());
          msg_send!(animation, sel(c"setTimeOffset:"); (offset, f64) => ());
          msg_send!(animation, sel(c"setRepeatCount:"); (f32::INFINITY, f32) => ());
          // A layer that is in no window for a moment loses all others.
          msg_send!(animation, sel(c"setRemovedOnCompletion:"); (0i8, i8) => ());
-         if self.swings {
-            let soft: Id = msg_send!(
-               cls(c"CAMediaTimingFunction"),
-               sel(c"functionWithName:");
-               (string(c"easeInEaseOut"), Id)
-               => Id
+         let knows_frames: i8 = msg_send!(
+            animation,
+            sel(c"respondsToSelector:");
+            (sel(c"setPreferredFrameRateRange:"), super::objc::Sel)
+            => i8
+         );
+         if knows_frames != 0 {
+            msg_send!(
+               animation,
+               sel(c"setPreferredFrameRateRange:");
+               (frames, CAFrameRateRange)
+               => ()
             );
-            msg_send!(animation, sel(c"setTimingFunction:"); (soft, Id) => ());
-            msg_send!(animation, sel(c"setAutoreverses:"); (1i8, i8) => ());
-            msg_send!(animation, sel(c"setAdditive:"); (1i8, i8) => ());
          }
          animation
       }
    }
 }
 
-/// A `CGImage` of the largest flake, the caller releases it.
+/// The side of the picture of a flake. One clear pixel is around it, so that it
+/// stays soft however it is turned.
+fn side_of(kind: &Kind) -> usize {
+   (kind.half * 2.0 * PICTURE_SCALE).ceil() as usize + 2
+}
+
+/// A `CGImage` of a flake, the caller releases it.
 fn picture_of(kind: &Kind) -> *mut c_void {
-   let radius = kind.radius[1] * PICTURE_SCALE;
-   let side = (radius * 2.0).ceil() as usize;
-   let middle = side as f32 / 2.0;
+   let half = kind.half * PICTURE_SCALE;
+   let side = side_of(kind);
    let mut pixels = Vec::with_capacity(side * side * 4);
    for y in 0..side {
       for x in 0..side {
-         let from_middle = |at: usize| (at as f32 + 0.5 - middle) / middle;
-         let there = kind.cover(from_middle(x), from_middle(y), 1.0 / middle);
+         let from_middle = |at: usize| (at as f32 + 0.5 - side as f32 / 2.0) / half;
+         let there = kind.cover(from_middle(x), from_middle(y), 1.0 / half);
          pixels.extend(COLOR.map(|part| (f32::from(part) * there).round() as u8));
          pixels.push((there * 255.0).round() as u8);
       }

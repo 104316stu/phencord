@@ -218,7 +218,7 @@ impl Installer {
             (f64::from(bounds.origin.y) - top) / scene.view.scale(),
          ];
          paint(paper, on_pixels(scene.view, at, paper), window);
-         if let Some(winter) = &self.winter {
+         if let Some(winter) = &mut self.winter {
             winter.paint_lying(
                SHEET_SNOW,
                bounds.origin,

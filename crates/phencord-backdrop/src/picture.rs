@@ -17,9 +17,16 @@ use anyhow::{
    bail,
 };
 use image::{
+   ExtendedColorType,
+   ImageEncoder,
    ImageFormat,
    ImageReader,
    Limits,
+   codecs::png::{
+      CompressionType,
+      FilterType as PngFilter,
+      PngEncoder,
+   },
    imageops::FilterType,
 };
 
@@ -87,6 +94,15 @@ pub fn encode_png(picture: &DecodedImage) -> Result<Vec<u8>> {
    )
    .context("failed to encode picture")?;
    Ok(out.into_inner())
+}
+
+/// Writes a picture as a PNG, rather fast than small.
+pub fn png_of(rgba: &[u8], [width, height]: [u32; 2]) -> Result<Vec<u8>> {
+   let mut png = Vec::new();
+   PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::Adaptive)
+      .write_image(rgba, width, height, ExtendedColorType::Rgba8)
+      .context("failed to write a picture")?;
+   Ok(png)
 }
 
 /// Validates a PNG/JPEG/WebP image on disk by reading only its header

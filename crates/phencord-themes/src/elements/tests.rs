@@ -1457,6 +1457,10 @@ fn parses_phencord_effect_snow_and_rejects_invalid_values_targets_and_missing_im
    content: url("backgrounds/new-year/snow-guild.webp");
    -phencord-effect: SNOW;
 }
+#composer-scroller::after {
+   content: url("backgrounds/new-year/snowman.webp");
+   -phencord-effect: snowman;
+}
 #over::before {
    content: url("backgrounds/new-year/snow-card.webp");
    -phencord-effect: snow;
@@ -1469,12 +1473,15 @@ fn parses_phencord_effect_snow_and_rejects_invalid_values_targets_and_missing_im
    assert!(rules.problems.is_empty(), "{:?}", rules.problems);
    assert_eq!(rules.rules[0].style.effect, Some(PseudoEffect::Snow));
    assert_eq!(rules.rules[1].style.effect, Some(PseudoEffect::Snow));
+   assert_eq!(rules.rules[2].style.effect, Some(PseudoEffect::Snowman));
    assert!(
       !rules.has_snow_effect(),
       "unresolved image is not renderable"
    );
 
-   // Simulate load-time resolution on rule 0.
+   // Simulate load-time resolution, first of the snowman. He is no snow.
+   rules.rules[2].style.content_image_path = Some("/abs/snowman.webp".to_owned());
+   assert!(!rules.has_snow_effect());
    rules.rules[0].style.content_image_path = Some("/abs/snow-card.webp".to_owned());
    assert!(rules.has_snow_effect());
 
@@ -1505,9 +1512,11 @@ fn parses_phencord_effect_snow_and_rejects_invalid_values_targets_and_missing_im
 #k::icon { -phencord-effect: snow; }
 #l svg { -phencord-effect: snow; }
 #m > node { -phencord-effect: snow; }
+#n::after { -phencord-effect: snowman; }
+#o { -phencord-effect: snowman; }
 "#;
    let bad = parse_dark(bad_css);
-   assert_eq!(bad.problems.len(), 13, "{:?}", bad.problems);
+   assert_eq!(bad.problems.len(), 15, "{:?}", bad.problems);
    assert!(
       bad.rules.iter().all(|r| r.style.effect.is_none()),
       "no invalid rule may keep effect: {:?}",

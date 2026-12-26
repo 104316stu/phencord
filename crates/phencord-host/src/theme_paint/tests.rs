@@ -47,6 +47,7 @@ use super::{
    RULES,
    RestoreOpacityGuard,
    SYMS,
+   Screen,
    Surface,
    attach_for_backdrop_with,
    backdrop,
@@ -201,6 +202,7 @@ fn sample_syms() -> PaintSyms {
       paint_glyph:          Some(0x4000),
       window_id_stack_off:  0x40,
       window_opacity_off:   Some(0x20),
+      window_scale_off:     Some(0x24),
       window_rem_size_off:  Some(0x10),
       window_rem_stack_off: None,
    }
@@ -479,6 +481,32 @@ fn paint_quad_transparent_gradient_and_pattern_with_border_preserve_bg() {
    assert!(quad::apply_box_style(&mut pat, &style, 16.0));
    assert_eq!(&pat[0x04..0x4C], orig_pat_bg.as_slice());
    assert_eq!(read_f32x4_at(&pat, 0x7C), bc.to_hsla_f32());
+}
+
+#[test]
+fn a_window_says_how_large_its_pixels_are() {
+   let _lock = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+   store_syms(sample_syms());
+   let mut window = [0.0f32; 16];
+   (window[0x10 / 4], window[0x24 / 4]) = (17.6, 1.5);
+   assert_eq!(Screen::now(), None, "nothing is laid out now");
+   {
+      let _window = crate::theme_node::enter_window(window.as_mut_ptr().cast());
+      let screen = Screen::now().expect("a window");
+      assert_eq!((screen.scale, screen.rem), (1.5, 17.6));
+      assert!(
+         (screen.pixels() - 1.65).abs() < 1.0e-6,
+         "{}",
+         screen.pixels()
+      );
+      assert_eq!(screen.between_pixels(18.0), 18.0);
+      assert!((screen.between_pixels(18.5) * 1.5 - 28.0).abs() < 1.0e-4);
+   }
+   for nonsense in [0.0, -1.0, 900.0, f32::NAN] {
+      window[0x24 / 4] = nonsense;
+      let _window = crate::theme_node::enter_window(window.as_mut_ptr().cast());
+      assert_eq!(Screen::now(), None, "{nonsense}");
+   }
 }
 
 #[test]

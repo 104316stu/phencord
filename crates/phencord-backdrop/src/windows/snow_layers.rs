@@ -1,10 +1,11 @@
 //! DirectComposition falling snow layers on Windows.
 //!
 //! Each flake is an [`IDCompositionVisual`] animated entirely inside DWM
-//! (`AddCubic` + `AddRepeat` for fall/wind/spin, `AddSinusoidal` for swing), so
-//! Discord's process does zero work per frame. When Discord is in the
-//! background, animations are replaced with constant values at the pause
-//! instant and resumed from that exact phase when Discord returns to the front.
+//! (`AddCubic` + `AddRepeat` for its fall and its turn), so Discord's process
+//! does zero work per frame. The wind is one matrix for all of them. When
+//! Discord is in the background, animations are replaced with constant values
+//! at the pause instant and resumed from that exact phase when Discord returns
+//! to the front.
 
 use std::{
    ffi::c_void,
@@ -36,17 +37,15 @@ use windows::{
          },
          DirectComposition::{
             DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR,
-            DCOMPOSITION_BORDER_MODE_SOFT,
+            DCOMPOSITION_BORDER_MODE_HARD,
             DCompositionCreateDevice,
             IDCompositionAnimation,
             IDCompositionDevice,
+            IDCompositionRectangleClip,
             IDCompositionRotateTransform,
             IDCompositionSurface,
             IDCompositionTarget,
-            IDCompositionTransform,
-            IDCompositionTranslateTransform,
             IDCompositionVisual,
-            IDCompositionVisual3,
          },
          Dxgi::{
             Common::{
@@ -68,14 +67,14 @@ use windows::{
 pub(super) use super::snow_math::SceneKey;
 use super::snow_math::{
    FlakeSpec,
+   LEAN,
    RepeatLinear,
-   Sinusoidal,
    SnowClock,
    kind_bitmap,
 };
 use crate::snow::{
+   Field,
    KINDS,
-   snowfall,
 };
 
 fn build_repeat_anim(
@@ -101,53 +100,28 @@ fn build_repeat_anim(
    }
 }
 
-fn build_sin_anim(dcomp: &IDCompositionDevice, sin: &Sinusoidal) -> Result<IDCompositionAnimation> {
-   // SAFETY: `dcomp` is live and all parameters are finite.
-   unsafe {
-      let anim = dcomp.CreateAnimation()?;
-      anim.AddSinusoidal(0.0, sin.bias, sin.amplitude, sin.frequency, sin.phase_deg)?;
-      Ok(anim)
-   }
-}
-
 struct FlakeVisual {
-   spec:      FlakeSpec,
-   visual:    IDCompositionVisual,
-   translate: IDCompositionTranslateTransform,
-   rotate:    Option<IDCompositionRotateTransform>,
+   spec:   FlakeSpec,
+   visual: IDCompositionVisual,
+   rotate: IDCompositionRotateTransform,
 }
 
 impl FlakeVisual {
-   fn apply_running(&self, dcomp: &IDCompositionDevice, elapsed: f64) -> Result<()> {
-      let ox = build_repeat_anim(dcomp, &self.spec.offset_x_anim(elapsed))?;
-      let oy = build_repeat_anim(dcomp, &self.spec.offset_y_anim(elapsed))?;
-      let sw = build_sin_anim(dcomp, &self.spec.swing_anim(elapsed))?;
-      // SAFETY: `visual`, `translate`, and `rotate` belong to `dcomp`.
+   fn apply(&self, dcomp: &IDCompositionDevice, elapsed: f64, running: bool) -> Result<()> {
+      // SAFETY: `visual` and `rotate` are live COM interfaces that belong to
+      // `dcomp`, on the backdrop worker thread.
       unsafe {
-         self.visual.SetOffsetX(&ox)?;
-         self.visual.SetOffsetY(&oy)?;
-         self.translate.SetOffsetX(&sw)?;
-         if let (Some(rot), Some(spin)) = (&self.rotate, self.spec.spin_anim(elapsed)) {
-            let anim = build_repeat_anim(dcomp, &spin)?;
-            rot.SetAngle(&anim)?;
+         if running {
+            let fall = build_repeat_anim(dcomp, &self.spec.offset_y_anim(elapsed))?;
+            let turn = build_repeat_anim(dcomp, &self.spec.turn_anim(elapsed))?;
+            self.visual.SetOffsetY(&fall)?;
+            self.rotate.SetAngle(&turn)
+         } else {
+            let pose = self.spec.pose_at(elapsed);
+            self.visual.SetOffsetY2(pose.offset_y)?;
+            self.rotate.SetAngle2(pose.angle_deg)
          }
       }
-      Ok(())
-   }
-
-   fn apply_paused(&self, elapsed: f64) -> Result<()> {
-      let pose = self.spec.pose_at(elapsed);
-      // SAFETY: `visual`, `translate`, and `rotate` are live COM interfaces on
-      // the backdrop worker thread.
-      unsafe {
-         self.visual.SetOffsetX2(pose.offset_x)?;
-         self.visual.SetOffsetY2(pose.offset_y)?;
-         self.translate.SetOffsetX2(pose.swing_x)?;
-         if let (Some(rot), Some(angle)) = (&self.rotate, pose.angle_deg) {
-            rot.SetAngle2(angle)?;
-         }
-      }
-      Ok(())
    }
 }
 
@@ -158,12 +132,17 @@ pub(super) struct SnowLayers {
    d3d_context:  ID3D11DeviceContext,
    dcomp:        IDCompositionDevice,
    target:       IDCompositionTarget,
+   /// As large as the window.
    root:         IDCompositionVisual,
+   edge:         IDCompositionRectangleClip,
+   /// Holds all flakes, and the wind leans it.
+   wind:         IDCompositionVisual,
    hwnd:         usize,
    key:          SceneKey,
+   field:        Option<Field>,
    surfaces_dpi: u32,
-   surfaces:     [IDCompositionSurface; 4],
-   sides:        [u32; 4],
+   surfaces:     [IDCompositionSurface; KINDS.len()],
+   sides:        [u32; KINDS.len()],
    flakes:       Vec<FlakeVisual>,
    clock:        SnowClock,
 }
@@ -179,14 +158,25 @@ impl SnowLayers {
       let dxgi: IDXGIDevice = d3d_device.cast()?;
       // SAFETY: `dxgi` is a live `IDXGIDevice`; `hwnd` is a live window per
       // caller contract.
-      let (dcomp, target, root) = unsafe {
+      let (dcomp, target, root, edge, wind) = unsafe {
          let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
          let target = dcomp.CreateTargetForHwnd(HWND(hwnd), true)?;
          let root = dcomp.CreateVisual()?;
          root.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
-         root.SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT)?;
+         // The sprites have a clear border, DWM does not have to soften them.
+         root.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
+         let edge = dcomp.CreateRectangleClip()?;
+         edge.SetLeft2(0.0)?;
+         edge.SetTop2(0.0)?;
+         root.SetClip(&edge)?;
+         let wind = dcomp.CreateVisual()?;
+         let lean = dcomp.CreateMatrixTransform()?;
+         let (row, column, part) = LEAN;
+         lean.SetMatrixElement2(row, column, part)?;
+         wind.SetTransform(&lean)?;
+         root.AddVisual(&wind, false, None::<&IDCompositionVisual>)?;
          target.SetRoot(&root)?;
-         (dcomp, target, root)
+         (dcomp, target, root, edge, wind)
       };
       let (surfaces, sides) = build_surfaces(&dcomp, &d3d_context, key.scale())?;
       let mut layers = Self {
@@ -195,8 +185,11 @@ impl SnowLayers {
          dcomp,
          target,
          root,
+         edge,
+         wind,
          hwnd: hwnd as usize,
          key,
+         field: None,
          surfaces_dpi: key.dpi,
          surfaces,
          sides,
@@ -233,28 +226,38 @@ impl SnowLayers {
          self.hwnd = hwnd as usize;
          return self.rebuild_scene(key, running);
       }
-      if self.key != key {
+      if self.key.dpi != key.dpi || self.field != key.field() {
          return self.rebuild_scene(key, running);
       }
-      if self.clock.is_running() != running {
-         if running {
-            if let Some(elapsed) = self.clock.resume(Instant::now()) {
-               for flake in &self.flakes {
-                  flake.apply_running(&self.dcomp, elapsed)?;
-               }
-               // SAFETY: Commits batched animation updates on the owning
-               // thread.
-               unsafe { self.dcomp.Commit()? };
-            }
-         } else if let Some(elapsed) = self.clock.pause(Instant::now()) {
-            for flake in &self.flakes {
-               flake.apply_paused(elapsed)?;
-            }
-            // SAFETY: Commits batched static pause values on the owning thread.
-            unsafe { self.dcomp.Commit()? };
-         }
+      if self.key == key && self.clock.is_running() == running {
+         return Ok(());
       }
+      self.fit(key)?;
+      if self.clock.is_running() != running {
+         self.move_flakes(running)?;
+      }
+      // SAFETY: Commits everything that changed on the owning thread.
+      unsafe { self.dcomp.Commit() }
+   }
+
+   /// Shows as much of the snow as fits into the window.
+   fn fit(&mut self, key: SceneKey) -> Result<()> {
+      // SAFETY: `edge` belongs to `self.dcomp`, on the owning thread.
+      unsafe {
+         self.edge.SetRight2(key.width_px as f32)?;
+         self.edge.SetBottom2(key.height_px as f32)?;
+      }
+      self.key = key;
       Ok(())
+   }
+
+   /// Lets all flakes go on from where they are, or stops them there.
+   fn move_flakes(&mut self, running: bool) -> Result<()> {
+      let elapsed = self.clock.go_on(Instant::now(), running);
+      self
+         .flakes
+         .iter()
+         .try_for_each(|flake| flake.apply(&self.dcomp, elapsed, running))
    }
 
    fn check_device(&self) -> Result<()> {
@@ -275,36 +278,26 @@ impl SnowLayers {
          self.sides = sides;
          self.surfaces_dpi = key.dpi;
       }
-      // SAFETY: `self.root` and `clip` belong to `self.dcomp`.
-      unsafe {
-         self.root.RemoveAllVisuals()?;
-         let clip = self.dcomp.CreateRectangleClip()?;
-         clip.SetLeft2(0.0)?;
-         clip.SetTop2(0.0)?;
-         clip.SetRight2(key.width_px as f32)?;
-         clip.SetBottom2(key.height_px as f32)?;
-         self.root.SetClip(&clip)?;
-      }
+      // SAFETY: `self.wind` belongs to `self.dcomp`.
+      unsafe { self.wind.RemoveAllVisuals()? };
       self.flakes.clear();
-      let scale = key.scale();
-      let (w_pts, h_pts) = key.size_pts();
-      for fall in snowfall(w_pts, h_pts) {
-         let spec = FlakeSpec::from_fall(&fall, scale, self.sides[fall.kind]);
-         let flake = build_flake(&self.dcomp, &self.surfaces[fall.kind], spec, running)?;
+      self.field = key.field();
+      for fall in self.field.into_iter().flat_map(Field::flakes) {
+         let spec = FlakeSpec::from_fall(&fall, key.scale(), self.sides[fall.kind]);
+         let flake = build_flake(&self.dcomp, &self.surfaces[fall.kind], spec)?;
          // SAFETY: Appends `flake.visual` above previous flakes so closer kinds
          // sit in front of distant ones.
          unsafe {
             self
-               .root
+               .wind
                .AddVisual(&flake.visual, false, None::<&IDCompositionVisual>)?;
          }
          self.flakes.push(flake);
       }
+      self.fit(key)?;
+      self.move_flakes(running)?;
       // SAFETY: Publishes the complete visual tree atomically to DWM.
-      unsafe { self.dcomp.Commit()? };
-      self.key = key;
-      self.clock.reset(Instant::now(), running);
-      Ok(())
+      unsafe { self.dcomp.Commit() }
    }
 }
 
@@ -353,16 +346,16 @@ fn build_surfaces(
    dcomp: &IDCompositionDevice,
    context: &ID3D11DeviceContext,
    scale: f32,
-) -> Result<([IDCompositionSurface; 4], [u32; 4])> {
+) -> Result<([IDCompositionSurface; KINDS.len()], [u32; KINDS.len()])> {
    let mut surfaces = Vec::with_capacity(KINDS.len());
-   let mut sides = [0u32; 4];
+   let mut sides = [0u32; KINDS.len()];
    for (idx, kind) in KINDS.iter().enumerate() {
       let (side, pixels) = kind_bitmap(kind, scale);
       let surface = upload_surface(dcomp, context, side, &pixels)?;
       surfaces.push(surface);
       sides[idx] = side;
    }
-   let surfaces: [IDCompositionSurface; 4] =
+   let surfaces: [IDCompositionSurface; KINDS.len()] =
       surfaces.try_into().map_err(|_| Error::from(E_FAIL))?;
    Ok((surfaces, sides))
 }
@@ -421,63 +414,23 @@ fn build_flake(
    dcomp: &IDCompositionDevice,
    surface: &IDCompositionSurface,
    spec: FlakeSpec,
-   running: bool,
 ) -> Result<FlakeVisual> {
-   // SAFETY: All created visuals, transforms, and effects belong to `dcomp` and
-   // are configured on the owning thread before `Commit`.
-   let flake = unsafe {
+   // SAFETY: The created visual and its transform belong to `dcomp` and are
+   // configured on the owning thread before `Commit`.
+   unsafe {
       let visual = dcomp.CreateVisual()?;
-      visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
       visual.SetContent(surface)?;
-      if let Ok(v3) = visual.cast::<IDCompositionVisual3>() {
-         v3.SetOpacity2(spec.alpha)?;
-      } else {
-         let effect = dcomp.CreateEffectGroup()?;
-         effect.SetOpacity2(spec.alpha)?;
-         visual.SetEffect(&effect)?;
-      }
-
-      let scale_tf = dcomp.CreateScaleTransform()?;
-      scale_tf.SetCenterX2(spec.half)?;
-      scale_tf.SetCenterY2(spec.half)?;
-      scale_tf.SetScaleX2(spec.scale_ratio)?;
-      scale_tf.SetScaleY2(spec.scale_ratio)?;
-
-      let translate = dcomp.CreateTranslateTransform()?;
-      translate.SetOffsetY2(-spec.half)?;
-
-      let (rotate, group) = if spec.spin != 0.0 {
-         let rot = dcomp.CreateRotateTransform()?;
-         rot.SetCenterX2(spec.half)?;
-         rot.SetCenterY2(spec.half)?;
-         let list: [Option<IDCompositionTransform>; 3] = [
-            Some(rot.cast()?),
-            Some(scale_tf.cast()?),
-            Some(translate.cast()?),
-         ];
-         let grp = dcomp.CreateTransformGroup(&list)?;
-         (Some(rot), grp)
-      } else {
-         let list: [Option<IDCompositionTransform>; 2] =
-            [Some(scale_tf.cast()?), Some(translate.cast()?)];
-         let grp = dcomp.CreateTransformGroup(&list)?;
-         (None, grp)
-      };
-      visual.SetTransform(&group)?;
-
-      FlakeVisual {
+      visual.SetOffsetX2(spec.offset_x)?;
+      let rotate = dcomp.CreateRotateTransform()?;
+      rotate.SetCenterX2(spec.center[0])?;
+      rotate.SetCenterY2(spec.center[1])?;
+      visual.SetTransform(&rotate)?;
+      Ok(FlakeVisual {
          spec,
          visual,
-         translate,
          rotate,
-      }
-   };
-   if running {
-      flake.apply_running(dcomp, 0.0)?;
-   } else {
-      flake.apply_paused(0.0)?;
+      })
    }
-   Ok(flake)
 }
 
 #[cfg(test)]

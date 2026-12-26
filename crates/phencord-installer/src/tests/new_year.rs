@@ -468,13 +468,11 @@ fn falling_snow_is_invisible_over_words() {
                let x = (left + (right - left) * f64::from(gx) / 8.0) as f32;
                let y = (top + (bottom - top) * f64::from(gy) / 8.0) as f32;
                for kind in &snow::KINDS {
-                  for radius in kind.radius {
-                     let alpha = flake_alpha([x, y], radius, 1.0, &boxes);
-                     assert_eq!(
-                        alpha, 0.0,
-                        "{view:?} pt=({x},{y}) r={radius} must be invisible over words"
-                     );
-                  }
+                  assert_eq!(
+                     flake_alpha([x, y], kind.half, &boxes),
+                     0.0,
+                     "{view:?} pt=({x},{y}) must be invisible over words"
+                  );
                }
             }
          }
@@ -485,8 +483,77 @@ fn falling_snow_is_invisible_over_words() {
          (100.0 * view.scale() + corner_x) as f32,
          (100.0 * view.scale() + corner_y) as f32,
       ];
-      assert!(flake_alpha(outside, 2.0, 1.0, &boxes) > 0.99);
+      assert!(flake_alpha(outside, 2.0, &boxes) > 0.99);
    }
+}
+
+/// Lets all the snow pile up that there can be.
+fn snow_in(winter: &mut Winter) {
+   assert!(winter.advance(20.0, true));
+}
+
+/// The window opens without snow on the paper. While it piles up every frame
+/// has a new picture of it, and later nothing is painted any more.
+#[test]
+fn snow_piles_up_in_the_open_window_and_then_rests() {
+   let mut stage = Stage::with_mode(vec![install(HERE, InstalledBuild::Current)], true, false);
+   let mut after = |seconds: f64| {
+      stage.update(|installer| {
+         let winter = installer.winter.as_mut().unwrap();
+         winter.advance(seconds, true);
+      });
+      stage.read(|installer| {
+         let winter = installer.winter.as_ref().unwrap();
+         let painted = winter.looks[CARD_SNOW]
+            .now
+            .as_ref()
+            .map(|now| now.picture.id);
+         let stretches = winter.piles[CARD_SNOW].stretches(207.0);
+         (
+            painted,
+            stretches.first().map_or(0.0, |stretch| stretch.depth),
+         )
+      })
+   };
+   let looks = [0.01, 1.0, 1.0, 5.0].map(&mut after);
+   assert!(looks[0].1 < 0.05, "{looks:?}");
+   assert!(looks.is_sorted_by(|a, b| a.1 < b.1), "{looks:?}");
+   for (i, look) in looks.iter().enumerate() {
+      assert!(look.0.is_some());
+      assert!(
+         looks[..i].iter().all(|before| before.0 != look.0),
+         "{looks:?}"
+      );
+   }
+   let (painted, depth) = after(8.0);
+   assert_eq!((painted, depth), (None, 1.0), "it is the full picture now");
+}
+
+/// The graphics card mixes the outer pixels of a picture with what lies beside
+/// it, that was a thin upright line next to the snow.
+#[test]
+fn pictures_of_snow_have_an_empty_border() {
+   let mut stage = Stage::with_mode(vec![install(HERE, InstalledBuild::Current)], true, false);
+   stage.update(|installer| {
+      installer.winter.as_mut().unwrap().advance(6.0, true);
+   });
+   stage.read(|installer| {
+      let winter = installer.winter.as_ref().unwrap();
+      let full = winter.looks.iter().map(|look| &look.full);
+      let now = winter.looks.iter().filter_map(|look| look.now.as_ref());
+      let pictures: Vec<_> = full.chain(now.map(|now| &now.picture)).collect();
+      assert_eq!(pictures.len(), 5, "the sheet is closed");
+      for picture in pictures {
+         let sides = picture.size(0);
+         let [width, height] = [sides.width.0 as usize, sides.height.0 as usize];
+         let pixels = picture.as_bytes(0).unwrap();
+         let alpha = |x: usize, y: usize| pixels[(y * width + x) * 4 + 3];
+         assert!((0..width).all(|x| alpha(x, 0) == 0 && alpha(x, height - 1) == 0));
+         assert!((0..height).all(|y| alpha(0, y) == 0 && alpha(width - 1, y) == 0));
+         let most = pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).max();
+         assert_eq!(most, Some(255), "{width} {height}");
+      }
+   });
 }
 
 /// Test 7: sweeping `(690, 492) -> (592, 508)` clears snow from the card, a
@@ -503,6 +570,7 @@ fn snow_sweeps_off_card_and_click_passes_through() {
    };
 
    let mut stage = Stage::with_mode(vec![install(HERE, InstalledBuild::Current)], true, false);
+   stage.update(|installer| snow_in(installer.winter.as_mut().unwrap()));
    stage.cx.refresh().unwrap();
    stage.cx.run_until_parked();
 
@@ -539,6 +607,7 @@ fn snow_sweeps_off_card_and_click_passes_through() {
 
    // 12 fast jumps crossing the top edge of the card must not skip over it.
    let mut winter = Winter::new(false);
+   snow_in(&mut winter);
    let papers = papers(true, true, None);
    let mut now = Instant::now();
    let start_mass = snow_mass(&winter);
@@ -571,6 +640,10 @@ fn snow_sweeps_off_card_and_click_passes_through() {
 #[test]
 fn snow_on_a_sheet_is_swept_and_falls_to_its_end() {
    let mut stage = Stage::with_mode(vec![install(HERE, InstalledBuild::Current)], true, false);
+   // Not so much that there are as many grains as there can be.
+   stage.update(|installer| {
+      installer.winter.as_mut().unwrap().advance(4.0, true);
+   });
    stage.click(TAG);
    for _ in 0..3 {
       stage.cx.refresh().unwrap();
@@ -610,6 +683,7 @@ fn snow_on_a_sheet_is_swept_and_falls_to_its_end() {
    assert!(stage.read(|installer| installer.requested_frame()));
 
    let mut winter = Winter::new(false);
+   snow_in(&mut winter);
    let spots = papers(true, true, Some(sheet));
    let now = Instant::now();
    winter.sweep_at([sheet.x + 150.0, sheet.y - 60.0], now, spots);

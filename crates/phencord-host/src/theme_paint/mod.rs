@@ -63,6 +63,7 @@ use quad::{
    PaintSyms,
    Surface,
 };
+pub(crate) use window::Screen;
 #[cfg(test)] use window::read_rem_size;
 use window::{
    RestoreOpacityGuard,

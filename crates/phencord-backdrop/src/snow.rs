@@ -1,181 +1,258 @@
 //! Snow that falls between the wallpaper and Discord.
 //!
-//! [`snowfall`] says what flakes there are and how each one falls. macOS lets
-//! Core Animation move them, Windows has none of that and paints them into the
-//! picture it shows. All lengths are points, times are seconds.
+//! [`snowfall`] says what flakes there are and how each one falls. macOS and
+//! Windows move them outside of Discord, and what that costs depends on how
+//! many flakes there are and how many moves each one has. So a flake has only
+//! two. It falls, and it turns around a point beside it, which sways it and
+//! shows another side of it at the same time. The wind leans the snowfall as a
+//! whole and is no move at all. All lengths are points, times are seconds.
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Shape {
-   Dot,
-   /// Three bars with round ends through one middle.
-   Star,
-}
+use std::f32::consts::TAU;
 
-/// Flakes of one shape at one distance from the eye.
+/// The outline of a small, uneven piece of snow. Every pair is a straight side.
+/// A place lies on it when its two coordinates, each times one of the numbers,
+/// add up to 1. No corner is farther than 1 from the middle.
+type Sides = &'static [[f32; 2]];
+
+const SHARD: Sides = &[
+   [0.074, 2.122],
+   [-1.062, 0.0],
+   [-0.817, -1.046],
+   [0.443, -1.654],
+   [1.145, -0.462],
+   [1.018, 0.371],
+];
+const CHIP: Sides = &[
+   [0.567, 1.559],
+   [-0.708, 1.331],
+   [-1.034, 0.072],
+   [-0.266, -1.895],
+   [0.980, -0.766],
+   [0.985, 0.138],
+];
+const CRUMB: Sides = &[
+   [-0.149, 1.414],
+   [-0.967, 0.559],
+   [-0.952, -0.424],
+   [-0.056, -1.617],
+   [0.670, -1.161],
+   [0.957, 0.033],
+   [0.836, 0.865],
+];
+
+/// Flakes of one size, all of them equally far from the eye.
 pub(crate) struct Kind {
-   shape:             Shape,
-   /// How many of them hang over an area of 1000 by 1000 points.
-   crowd:             f32,
-   /// The smallest and the largest, a larger one is closer and falls faster.
-   pub(crate) radius: [f32; 2],
-   speed:             [f32; 2],
-   alpha:             [f32; 2],
-   /// Part of the radius on which a flake fades out.
-   blur:              f32,
-   /// How far it swings to the sides.
-   swing:             f32,
+   /// From the middle to the farthest corner.
+   pub(crate) half: f32,
+   /// A larger flake is closer, so it falls faster.
+   speed:           f32,
+   sides:           Sides,
 }
 
-pub(crate) const KINDS: [Kind; 4] = [
+pub(crate) const KINDS: [Kind; 6] = [
    Kind {
-      shape:  Shape::Dot,
-      crowd:  110.0,
-      radius: [0.8, 1.7],
-      speed:  [15.0, 26.0],
-      alpha:  [0.60, 0.95],
-      blur:   0.5,
-      swing:  4.0,
+      half:  1.7,
+      speed: 17.0,
+      sides: SHARD,
    },
    Kind {
-      shape:  Shape::Dot,
-      crowd:  52.0,
-      radius: [1.8, 3.1],
-      speed:  [28.0, 46.0],
-      alpha:  [0.80, 1.00],
-      blur:   0.35,
-      swing:  9.0,
+      half:  2.0,
+      speed: 22.0,
+      sides: CHIP,
    },
    Kind {
-      shape:  Shape::Star,
-      crowd:  34.0,
-      radius: [3.4, 6.2],
-      speed:  [26.0, 44.0],
-      alpha:  [0.85, 1.00],
-      blur:   0.0,
-      swing:  10.0,
+      half:  2.3,
+      speed: 26.0,
+      sides: CRUMB,
    },
-   // So close to the eye that they are out of focus.
    Kind {
-      shape:  Shape::Star,
-      crowd:  4.5,
-      radius: [10.0, 15.0],
-      speed:  [60.0, 88.0],
-      alpha:  [0.50, 0.75],
-      blur:   0.36,
-      swing:  18.0,
+      half:  2.6,
+      speed: 31.0,
+      sides: SHARD,
+   },
+   Kind {
+      half:  2.9,
+      speed: 35.0,
+      sides: CHIP,
+   },
+   Kind {
+      half:  3.2,
+      speed: 40.0,
+      sides: CRUMB,
    },
 ];
 
+/// How many flakes of a kind hang over an area of 1000 by 1000 points.
+const CROWD: f32 = 20.0;
 /// More would cost more than anybody sees, even on the largest screen.
-const MOST_OF_A_KIND: f32 = 400.0;
+const MOST_OF_A_KIND: f32 = 130.0;
 /// How far the wind carries a flake to the side for every point it falls.
-pub(crate) const WIND: f32 = 0.10;
+pub(crate) const WIND: f32 = 0.12;
+/// How far from a flake the point lies that it turns around, as a part of the
+/// way it falls in a second.
+const ARM: [f32; 2] = [0.2, 0.34];
+/// How long it takes to turn once.
+const TURN: [f32; 2] = [8.0, 14.0];
 /// Snow at night is a little blue. Red, green, blue.
 pub(crate) const COLOR: [u8; 3] = [240, 246, 255];
 
 impl Kind {
-   /// How much of a flake is there at a place around its middle. Its radius is
-   /// 1, and a pixel has the size `pixel`.
+   /// How much of a flake is there at a place around its middle. Its farthest
+   /// corner is 1 away, and a pixel has the size `pixel`.
    pub(crate) fn cover(&self, x: f32, y: f32, pixel: f32) -> f32 {
-      /// Half of the width of a bar.
-      const BAR: f32 = 0.17;
-      let soft = self.blur.max(pixel);
-      let inside = match self.shape {
-         Shape::Dot => (1.0 - x.hypot(y)) / soft,
-         Shape::Star => {
-            let end = 1.0 - BAR - soft / 2.0;
-            let away = [(1.0, 0.0), (0.5, 0.866_025_4), (-0.5, 0.866_025_4)]
-               .map(|(dx, dy)| {
-                  let along = (x * dx + y * dy).clamp(-end, end);
-                  (x - along * dx).hypot(y - along * dy)
-               })
-               .into_iter()
-               .fold(f32::MAX, f32::min);
-            (BAR - away) / soft + 0.5
-         },
+      let there = self.there(x, y);
+      if there < 1.0e-3 {
+         return 1.0;
       }
-      .clamp(0.0, 1.0);
-      inside * inside * (3.0 - 2.0 * inside)
+      (x.hypot(y) * (1.0 / there - 1.0) / pixel + 0.5).clamp(0.0, 1.0)
    }
 
-   fn turns(&self) -> bool {
-      self.shape == Shape::Star
+   /// 0 in the middle of a flake and 1 on its outline, with round corners.
+   fn there(&self, x: f32, y: f32) -> f32 {
+      const ROUND: i32 = 7;
+      self
+         .sides
+         .iter()
+         .map(|side| (x * side[0] + y * side[1]).max(0.0).powi(ROUND))
+         .sum::<f32>()
+         .powf(1.0 / ROUND as f32)
+   }
+
+   /// The outline in the order of a clock, for somebody who draws lines.
+   #[allow(dead_code, reason = "the installer draws flakes with it")]
+   pub(crate) fn outline(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
+      const PLACES: u8 = 32;
+      (0..PLACES).map(|place| {
+         let (y, x) = (TAU * f32::from(place) / f32::from(PLACES)).sin_cos();
+         let there = self.there(x, y);
+         [x / there, y / there]
+      })
+   }
+
+   /// How far any part of a flake gets from the point it turns around.
+   fn reach(&self) -> f32 {
+      self.speed * ARM[1] + self.half
    }
 }
 
+/// What it snows over, a little larger than the window. So all flakes stay
+/// where they are while somebody pulls at the corner of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Field {
+   pub(crate) width:  f32,
+   pub(crate) height: f32,
+}
+
+impl Field {
+   /// `None` over a window that has no size.
+   pub(crate) fn over(width: f32, height: f32) -> Option<Self> {
+      const STEP: f32 = 64.0;
+      let is_a_side = |side: f32| side > 0.0 && side.is_finite();
+      (is_a_side(width) && is_a_side(height)).then(|| {
+         Self {
+            width:  (width / STEP).ceil() * STEP,
+            height: (height / STEP).ceil() * STEP,
+         }
+      })
+   }
+
+   /// A wider field has the same flakes and some more at its right end.
+   pub(crate) fn flakes(self) -> impl Iterator<Item = Fall> {
+      KINDS.iter().enumerate().flat_map(move |(place, kind)| {
+         let out = kind.reach();
+         let way = self.height + 2.0 * out;
+         // The wind brings some of them in from the left.
+         let left = -out - WIND * (self.height + out);
+         let span = self.width + out + WIND * out - left;
+         // Every flake has a part of the width for itself, and the next one is
+         // far above or below it, so there are no crowds and no holes.
+         let part = (1.0e6 / (CROWD * way)).max(span / MOST_OF_A_KIND);
+         let of_kind = (place as u64) << 32;
+         (0..(span / part).ceil() as u64).map(move |number| {
+            /// The next start is as far from all others as it can be.
+            const GOLDEN: f64 = 0.618_033_988_749_895;
+            let name = of_kind | number;
+            // Not quite as regular as a pattern.
+            let near = dice(of_kind, 0) + 0.03 * dice(name, 1);
+            let arm = kind.speed * between(ARM, dice(name, 2));
+            let (sin, cos) = (TAU * dice(name, 3)).sin_cos();
+            Fall {
+               kind: place,
+               x: left + (number as f32 + dice(name, 4)) * part,
+               arm: [arm * cos, arm * sin],
+               out,
+               way,
+               time: way / kind.speed,
+               start: (f64::from(near) + number as f64 * GOLDEN).fract() as f32,
+               turn_time: between(TURN, dice(name, 5)),
+               turn: dice(name, 6),
+               side: if number % 2 == 0 { 1.0 } else { -1.0 },
+            }
+         })
+      })
+   }
+}
+
+/// Every flake over a window of `width` by `height`.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn snowfall(width: f32, height: f32) -> impl Iterator<Item = Fall> {
+   Field::over(width, height)
+      .into_iter()
+      .flat_map(Field::flakes)
+}
+
 /// One flake that falls again and again.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Fall {
-   name:                 u64,
    /// Place in [`KINDS`].
    pub(crate) kind:      usize,
-   pub(crate) radius:    f32,
-   pub(crate) alpha:     f32,
-   /// From just above the window to just below it.
+   /// The point it turns around, from the left. This is where the wind has it
+   /// at the upper edge of the window.
+   pub(crate) x:         f32,
+   /// From the middle of the flake to that point while it is not turned.
+   pub(crate) arm:       [f32; 2],
+   /// The point starts so far above the window.
+   pub(crate) out:       f32,
+   /// From there to where the flake is out of sight below.
    pub(crate) way:       f32,
    /// For the whole way.
    pub(crate) time:      f32,
    /// The part of the way that is behind it in the beginning.
    pub(crate) start:     f32,
-   /// How far the wind carries it on the way.
-   pub(crate) lean:      f32,
-   /// It swings that far to both sides.
-   pub(crate) swing:     f32,
-   /// From one side to the other and back.
+   /// For a whole turn.
    pub(crate) turn_time: f32,
    /// The part of the turn that is behind it in the beginning.
    pub(crate) turn:      f32,
-   /// How often it turns around its middle in a second, less than 0 is the
-   /// other way.
-   pub(crate) spin:      f32,
-   /// All places it can start from, some are left of the window.
-   from:                 [f32; 2],
+   /// 1 if it turns to the right, -1 if it turns to the left.
+   pub(crate) side:      f32,
 }
 
-/// Every flake over an area of `width` by `height`.
-pub(crate) fn snowfall(width: f32, height: f32) -> impl Iterator<Item = Fall> {
-   let valid = width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite();
-   KINDS.iter().enumerate().flat_map(move |(place, kind)| {
-      let count = if valid {
-         (kind.crowd * width * height / 1.0e6)
-            .round()
-            .min(MOST_OF_A_KIND) as u64
-      } else {
-         0
-      };
-      (0..count).map(move |number| {
-         let name = (place as u64) << 32 | number;
-         let near = dice(name, 1);
-         let radius = between(kind.radius, near);
-         let way = height + 2.0 * radius;
-         let lean = WIND * way;
-         let beside = radius + kind.swing;
-         Fall {
-            name,
-            kind: place,
-            radius,
-            alpha: between(kind.alpha, dice(name, 0)),
-            way,
-            time: way / between(kind.speed, near),
-            start: dice(name, 2),
-            lean,
-            swing: kind.swing,
-            turn_time: between([8.0, 18.0], dice(name, 3)),
-            turn: dice(name, 4),
-            spin: if kind.turns() {
-               between([0.07, 0.025], near) * if number % 2 == 0 { 1.0 } else { -1.0 }
-            } else {
-               0.0
-            },
-            from: [-lean - beside, width + beside],
-         }
-      })
-   })
+/// A flake at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Flake {
+   pub(crate) kind:   usize,
+   /// The middle of it.
+   pub(crate) x:      f32,
+   /// From the top.
+   pub(crate) y:      f32,
+   /// Sine and cosine of how far it has turned to the right.
+   pub(crate) turned: (f32, f32),
 }
 
 impl Fall {
-   /// Where it starts when it falls for the `round`th time.
-   pub(crate) fn from(&self, round: u32) -> f32 {
-      between(self.from, dice(self.name, 5 + u64::from(round)))
+   #[cfg_attr(target_os = "macos", allow(dead_code))]
+   pub(crate) fn after(&self, time: f64) -> Flake {
+      let part =
+         |start: f32, all: f32| (f64::from(start) + time / f64::from(all)).rem_euclid(1.0) as f32;
+      let (sin, cos) = (self.side * TAU * part(self.turn, self.turn_time)).sin_cos();
+      let [right, down] = self.arm;
+      let y = part(self.start, self.time) * self.way - self.out - (right * sin + down * cos);
+      Flake {
+         kind: self.kind,
+         x: self.x - (right * cos - down * sin) + WIND * y,
+         y,
+         turned: (sin, cos),
+      }
    }
 }
 
@@ -200,42 +277,10 @@ pub(crate) use painted::*;
 mod painted {
    use super::{
       COLOR,
-      Fall,
+      Flake,
       KINDS,
       snowfall,
    };
-
-   /// A flake at one moment.
-   #[derive(Clone, Copy, Debug, PartialEq)]
-   pub(crate) struct Flake {
-      kind:              usize,
-      pub(crate) x:      f32,
-      /// From the top.
-      pub(crate) y:      f32,
-      pub(crate) radius: f32,
-      alpha:             f32,
-      /// Sine and cosine of how far it has turned.
-      turned:            (f32, f32),
-   }
-
-   impl Fall {
-      pub(crate) fn after(&self, time: f64) -> Flake {
-         let ways = f64::from(self.start) + time / f64::from(self.time);
-         let part = ways.fract() as f32;
-         let turn = (f64::from(self.turn) + time / f64::from(self.turn_time)).fract() as f32;
-         let spin = (time * f64::from(self.spin)).fract() as f32;
-         Flake {
-            kind:   self.kind,
-            x:      self.from(ways as u32)
-               + self.lean * part
-               + self.swing * (turn * std::f32::consts::TAU).sin(),
-            y:      part * self.way - self.radius,
-            radius: self.radius,
-            alpha:  self.alpha,
-            turned: (spin * std::f32::consts::TAU).sin_cos(),
-         }
-      }
-   }
 
    /// A part of the picture, right and bottom are outside.
    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -247,10 +292,12 @@ mod painted {
    }
 
    impl Area {
-      fn of(flake: &Flake, width: usize, height: usize) -> Option<Self> {
-         let from = |middle: f32| (middle - flake.radius).floor().max(0.0) as usize;
-         let to =
-            |middle: f32, end: usize| ((middle + flake.radius).ceil().max(0.0) as usize).min(end);
+      /// Of a flake with the size `half` in pixels, as its places are.
+      fn of(flake: &Flake, half: f32, width: usize, height: usize) -> Option<Self> {
+         // Half a pixel more is the soft edge.
+         let reach = half + 0.5;
+         let from = |middle: f32| (middle - reach).floor().max(0.0) as usize;
+         let to = |middle: f32, end: usize| ((middle + reach).ceil().max(0.0) as usize).min(end);
          let area = Self {
             left:   from(flake.x),
             top:    from(flake.y),
@@ -327,13 +374,13 @@ mod painted {
             let mut flake = fall.after(time);
             flake.x *= scale;
             flake.y *= scale;
-            flake.radius *= scale;
-            if let Some(area) = Area::of(&flake, width, height) {
+            let half = KINDS[flake.kind].half * scale;
+            if let Some(area) = Area::of(&flake, half, width, height) {
                for y in area.top..area.bottom {
                   let row = (y * width + area.left) * 4..(y * width + area.right) * 4;
                   self.under.extend_from_slice(&picture[row]);
                }
-               paint(picture, width, &flake, area);
+               paint(picture, width, &flake, half, area);
                self.lying.push(Lying { number, area });
             }
          }
@@ -391,21 +438,20 @@ mod painted {
       }
    }
 
-   fn paint(picture: &mut [u8], width: usize, flake: &Flake, area: Area) {
+   fn paint(picture: &mut [u8], width: usize, flake: &Flake, half: f32, area: Area) {
       let kind = &KINDS[flake.kind];
-      let one = 1.0 / flake.radius;
+      let one = 1.0 / half;
       let (sin, cos) = flake.turned;
       for y in area.top..area.bottom {
          let row = &mut picture[(y * width + area.left) * 4..(y * width + area.right) * 4];
          let dy = y as f32 + 0.5 - flake.y;
          for (pixel, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(area.left..) {
             let dx = x as f32 + 0.5 - flake.x;
-            let there = flake.alpha
-               * kind.cover(
-                  (dx * cos + dy * sin) * one,
-                  (dy * cos - dx * sin) * one,
-                  one,
-               );
+            let there = kind.cover(
+               (dx * cos + dy * sin) * one,
+               (dy * cos - dx * sin) * one,
+               one,
+            );
             if there == 0.0 {
                continue;
             }

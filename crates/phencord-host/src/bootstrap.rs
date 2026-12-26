@@ -235,6 +235,9 @@ pub(crate) fn apply_all_user_config_scoped(paths: &PhencordPaths, scope: watcher
    }
 
    if scope.contains(watcher::ReloadScope::CONFIG) || scope.contains(watcher::ReloadScope::ASSETS) {
+      if scope.contains(watcher::ReloadScope::ASSETS) {
+         crate::lying_snow::pictures::look_again();
+      }
       if let Err(e) = ThemeEngine::global().reload_from_config(paths, &cfg_arc) {
          log::error!("themes: reload failed: {e}");
       }

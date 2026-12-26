@@ -235,8 +235,11 @@ unsafe fn before_div_with(
    // Injected `::before` / `::after` pseudo-elements push a lightweight
    // non-counted frame so sibling ordinals stay intact, no rules or plugins
    // re-run, and `after_text` leaves the pseudo-element's own `color` (or
-   // GPUI-inherited host color) untouched.
-   if id.is_some_and(|i| i.name.starts_with(crate::gpui::THEME_PSEUDO_ID_PREFIX)) {
+   // GPUI-inherited host color) untouched. So do the frames inside of them, or
+   // a rule for everything would go on in its own snow without an end.
+   let is_inside_one = || STACK.with_borrow(|s| s.last().is_some_and(|f| !f.meta.counted));
+   if id.is_some_and(|i| i.name.starts_with(crate::gpui::THEME_PSEUDO_ID_PREFIX)) || is_inside_one()
+   {
       STACK.with_borrow_mut(|s| {
          s.push(Frame {
             inter,

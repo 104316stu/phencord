@@ -24,6 +24,8 @@ pub(crate) use listen::{
    after_plugin_click,
    ask_for_settings,
    attach_snow_listeners,
+   attach_snowman_listeners,
+   can_see_the_mouse,
 };
 #[cfg(target_os = "macos")] mod mac_window;
 mod node;
@@ -88,6 +90,7 @@ use phencord_themes::ThemeEngine;
 pub(crate) use raw::{
    ElementId,
    IdPath,
+   current_view,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

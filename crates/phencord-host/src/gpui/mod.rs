@@ -43,6 +43,7 @@ mod os_dialogs;
 #[forbid(unsafe_code)] pub(crate) mod popups;
 mod press;
 mod pseudo_snow;
+mod pseudo_snowman;
 mod raw_div;
 pub(crate) mod select_text;
 #[forbid(unsafe_code)] pub(crate) mod spotify_player;

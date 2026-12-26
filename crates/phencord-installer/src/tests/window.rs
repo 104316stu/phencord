@@ -164,6 +164,17 @@ impl Stage {
       cx.read(|cx| read(window.read(cx).unwrap()))
    }
 
+   /// Changes something, and the window is drawn again.
+   pub(super) fn update(&mut self, change: impl FnOnce(&mut Installer)) {
+      let window = self.window.downcast::<Installer>().unwrap();
+      let change = |installer: &mut Installer, _: &mut _, cx: &mut gpui::Context<Installer>| {
+         change(installer);
+         cx.notify();
+      };
+      window.update(&mut *self.cx, change).unwrap();
+      self.cx.run_until_parked();
+   }
+
    fn sheet(&mut self) -> Sheet {
       self.read(|installer| installer.model.sheet)
    }

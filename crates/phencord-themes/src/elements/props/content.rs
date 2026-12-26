@@ -34,7 +34,12 @@ pub(super) fn parse_object_fit(val: &str) -> Result<ObjectFitVal, String> {
 pub(super) fn parse_pseudo_effect(val: &str) -> Result<PseudoEffect, String> {
    match val.to_ascii_lowercase().as_str() {
       "snow" => Ok(PseudoEffect::Snow),
-      _ => Err(format!("-phencord-effect must be snow; got '{val}'")),
+      "snowman" => Ok(PseudoEffect::Snowman),
+      _ => {
+         Err(format!(
+            "-phencord-effect must be snow or snowman; got '{val}'"
+         ))
+      },
    }
 }
 

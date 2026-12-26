@@ -1,12 +1,11 @@
 use std::{
-   f64::consts::TAU,
    ptr,
    time::Duration,
 };
 
 use super::*;
 use crate::{
-   snow::Fall,
+   snow::snowfall,
    windows::{
       snow_math::{
          kind_side,
@@ -31,24 +30,19 @@ fn angle_diff_deg(a: f32, b: f32) -> f32 {
    d.min(360.0 - d)
 }
 
-/// Evaluates `macos/snow.rs::new_flake` at time `t` (converting macOS Y-up
-/// into Windows Y-down and multiplying by `scale` px/pt).
-fn macos_expected_px(fall: &Fall, height_pts: f32, scale: f32, t: f64) -> (f32, f32, Option<f32>) {
-   let part = wrap_unit(f64::from(fall.start) + t / f64::from(fall.time)) as f32;
-   let top = height_pts + fall.radius;
-   let y_up = top - part * fall.way;
-   let y_down_px = (height_pts - y_up) * scale;
-   let turn = wrap_unit(f64::from(fall.turn) + t / f64::from(fall.turn_time));
-   let x_wind_px = (fall.from(0) + part * fall.lean) * scale;
-   let swing_px = fall.swing * scale * ((turn * TAU).sin() as f32);
-   let angle_deg = if fall.spin != 0.0 {
-      let rate = f64::from(fall.spin.abs());
-      let spin_part = wrap_unit(f64::from(fall.turn) + t * rate);
-      Some((spin_part * 360.0 * f64::from(fall.spin.signum())) as f32)
-   } else {
-      None
-   };
-   (x_wind_px + swing_px, y_down_px, angle_deg)
+/// Where DWM shows the middle of a sprite in pixels, when its upper left corner
+/// is `offset_y` below the upper edge and it is turned by `angle_deg`.
+fn shown_middle(spec: &FlakeSpec, side: u32, offset_y: f32, angle_deg: f32) -> [f32; 2] {
+   let half = side as f32 / 2.0;
+   let (sin, cos) = angle_deg.to_radians().sin_cos();
+   let [cx, cy] = spec.center;
+   let (dx, dy) = (half - cx, half - cy);
+   let x = spec.offset_x + cx + dx * cos - dy * sin;
+   let y = offset_y + cy + dx * sin + dy * cos;
+   let (row, column, part) = LEAN;
+   let mut matrix = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]];
+   matrix[row as usize][column as usize] = part;
+   [0, 1].map(|column| x * matrix[0][column] + y * matrix[1][column] + matrix[2][column])
 }
 
 fn assert_valid_repeat(anim: RepeatLinear) {
@@ -64,37 +58,18 @@ fn assert_valid_repeat(anim: RepeatLinear) {
 }
 
 #[test]
-fn animation_coefficients_match_macos_formula_at_any_time() {
-   let (w_pts, h_pts) = (1280.0f32, 800.0f32);
+fn dwm_moves_flakes_as_the_model_says_at_any_time() {
    for dpi in [96u32, 144, 192] {
       let scale = dpi as f32 / 96.0;
-      let sides = KINDS.each_ref().map(|k| kind_side(k, scale));
-      let falls: Vec<Fall> = snowfall(w_pts, h_pts).collect();
-      assert!(!falls.is_empty());
-
-      let mut saw_dot = false;
-      let mut saw_star = false;
-      for fall in &falls {
-         let spec = FlakeSpec::from_fall(fall, scale, sides[fall.kind]);
-         assert!(
-            (spec.scale_ratio - fall.radius / KINDS[fall.kind].radius[1]).abs() < 1.0e-6,
-            "scale ratio must match radius / max_radius"
-         );
-         assert_eq!(spec.alpha, fall.alpha);
-
-         let ox = spec.offset_x_anim(0.0);
-         let oy = spec.offset_y_anim(0.0);
-         let sw = spec.swing_anim(0.0);
-         let sp = spec.spin_anim(0.0);
-         assert_valid_repeat(ox);
-         assert_valid_repeat(oy);
-         if let Some(spin) = sp {
-            assert_valid_repeat(spin);
-            saw_star = true;
-         } else {
-            assert_eq!(fall.spin, 0.0);
-            saw_dot = true;
-         }
+      let mut turned = [false; 2];
+      for fall in snowfall(1280.0, 800.0) {
+         let side = kind_side(&KINDS[fall.kind], scale);
+         let spec = FlakeSpec::from_fall(&fall, scale, side);
+         let down = spec.offset_y_anim(0.0);
+         let turn = spec.turn_anim(0.0);
+         assert_valid_repeat(down);
+         assert_valid_repeat(turn);
+         turned[usize::from(fall.side > 0.0)] = true;
 
          for t in [0.0, 0.016, 1.3, 7.5, 35.2, 120.0, 1000.0] {
             let part = wrap_unit(f64::from(fall.start) + t / f64::from(fall.time));
@@ -103,112 +78,72 @@ fn animation_coefficients_match_macos_formula_at_any_time() {
             if !(1.0e-4..0.9999).contains(&part) {
                continue;
             }
-            let (exp_x, exp_y, exp_angle) = macos_expected_px(fall, h_pts, scale, t);
-            let got_x = ox.eval(t) + sw.eval(t) + spec.half;
-            let got_y = oy.eval(t);
+            let model = fall.after(t);
+            let [x, y] = shown_middle(&spec, side, down.eval(t), turn.eval(t));
             assert!(
-               (got_x - exp_x).abs() < 0.05,
-               "x mismatch at dpi={dpi} t={t}: got={got_x} exp={exp_x}"
+               (x - model.x * scale).abs() < 0.05 && (y - model.y * scale).abs() < 0.05,
+               "{x}, {y} instead of {model:?} at dpi={dpi} t={t}"
             );
+            let angle = model.turned.0.atan2(model.turned.1).to_degrees();
             assert!(
-               (got_y - exp_y).abs() < 0.05,
-               "y mismatch at dpi={dpi} t={t}: got={got_y} exp={exp_y}"
+               angle_diff_deg(turn.eval(t), angle) < 0.25,
+               "angle mismatch at dpi={dpi} t={t}: got={} exp={angle}",
+               turn.eval(t)
             );
-            match (sp.map(|a| a.eval(t)), exp_angle) {
-               (Some(got_deg), Some(exp_deg)) => {
-                  assert!(
-                     angle_diff_deg(got_deg, exp_deg) < 0.25,
-                     "angle mismatch at dpi={dpi} t={t}: got={got_deg} exp={exp_deg}"
-                  );
-               },
-               (None, None) => {},
-               other => panic!("unexpected spin state: {other:?}"),
-            }
          }
       }
-      assert!(saw_dot && saw_star, "must exercise both dots and stars");
+      assert_eq!(turned, [true; 2], "must turn to the left and to the right");
    }
 }
 
 #[test]
 fn pause_and_resume_continue_without_jump_across_multiple_cycles() {
    let scale = 2.0f32;
-   let sides = KINDS.each_ref().map(|k| kind_side(k, scale));
    let specs: Vec<FlakeSpec> = snowfall(1280.0, 800.0)
       .step_by(7)
-      .map(|fall| FlakeSpec::from_fall(&fall, scale, sides[fall.kind]))
+      .map(|fall| FlakeSpec::from_fall(&fall, scale, kind_side(&KINDS[fall.kind], scale)))
       .collect();
    assert!(specs.len() > 20);
 
    let t0 = Instant::now();
+   let after = |seconds: f64| t0 + Duration::from_secs_f64(seconds);
    let mut clock = SnowClock::default();
-   clock.reset(t0, true);
+   assert_eq!(clock.go_on(t0, true), 0.0);
    assert!(clock.is_running());
 
    // Run 4.25 s, then pause for 30 s.
-   let t_pause1 = t0 + Duration::from_secs_f64(4.25);
-   let e1 = clock.pause(t_pause1).expect("first pause");
+   let e1 = clock.go_on(after(4.25), false);
    assert!((e1 - 4.25).abs() < 1.0e-6);
    assert!(!clock.is_running());
-   // Pausing again while paused is a no-op and does not advance time.
-   assert!(clock.pause(t_pause1 + Duration::from_secs(30)).is_none());
+   // Pausing again while paused does not advance time.
+   assert_eq!(clock.go_on(after(34.25), false), e1);
 
    // Resume after 30 s pause, run 6.75 s (total active = 11.0 s), pause 15 s.
-   let t_resume1 = t_pause1 + Duration::from_secs(30);
-   let r1 = clock.resume(t_resume1).expect("first resume");
-   assert_eq!(r1, e1);
-   assert!(clock.resume(t_resume1 + Duration::from_secs(1)).is_none());
-
-   let t_pause2 = t_resume1 + Duration::from_secs_f64(6.75);
-   let e2 = clock.pause(t_pause2).expect("second pause");
+   assert_eq!(clock.go_on(after(34.25), true), e1);
+   // New flakes for another size of the window do not stop the time.
+   assert!((clock.go_on(after(38.0), true) - 8.0).abs() < 1.0e-6);
+   let e2 = clock.go_on(after(41.0), false);
    assert!((e2 - 11.0).abs() < 1.0e-6);
 
    // Resume again and run 11.5 s (total active = 22.5 s).
-   let t_resume2 = t_pause2 + Duration::from_secs(15);
-   let r2 = clock.resume(t_resume2).expect("second resume");
-   assert_eq!(r2, e2);
+   assert_eq!(clock.go_on(after(56.0), true), e2);
 
    for spec in &specs {
-      // At pause 1, frozen pose must equal running animation at t=4.25.
-      let pose1 = spec.pose_at(e1);
-      let orig_ox = spec.offset_x_anim(0.0);
-      let orig_oy = spec.offset_y_anim(0.0);
-      let orig_sw = spec.swing_anim(0.0);
-      let orig_sp = spec.spin_anim(0.0);
-      assert!((pose1.offset_x - orig_ox.eval(e1)).abs() < 0.05);
-      assert!((pose1.offset_y - orig_oy.eval(e1)).abs() < 0.05);
-      assert!((pose1.swing_x - orig_sw.eval(e1)).abs() < 0.05);
-      if let (Some(p_ang), Some(sp)) = (pose1.angle_deg, orig_sp) {
-         assert!(angle_diff_deg(p_ang, sp.eval(e1)) < 0.25);
-      }
+      let down = spec.offset_y_anim(0.0);
+      let turn = spec.turn_anim(0.0);
+      for (elapsed, runs_for) in [(e1, 6.75), (e2, 11.5)] {
+         // The frozen pose is that of the animation that never stopped.
+         let pose = spec.pose_at(elapsed);
+         assert!((pose.offset_y - down.eval(elapsed)).abs() < 0.05);
+         assert!(angle_diff_deg(pose.angle_deg, turn.eval(elapsed)) < 0.25);
 
-      // Resumed animations at dt=0 match frozen pose exactly (no jump).
-      let res1_ox = spec.offset_x_anim(r1);
-      let res1_oy = spec.offset_y_anim(r1);
-      let res1_sw = spec.swing_anim(r1);
-      let res1_sp = spec.spin_anim(r1);
-      assert!((res1_ox.eval(0.0) - pose1.offset_x).abs() < 1.0e-3);
-      assert!((res1_oy.eval(0.0) - pose1.offset_y).abs() < 1.0e-3);
-      assert!((res1_sw.eval(0.0) - pose1.swing_x).abs() < 1.0e-3);
-
-      // After dt=6.75, resumed animations match uninterrupted t=11.0.
-      assert!((res1_ox.eval(6.75) - orig_ox.eval(11.0)).abs() < 0.05);
-      assert!((res1_oy.eval(6.75) - orig_oy.eval(11.0)).abs() < 0.05);
-      assert!((res1_sw.eval(6.75) - orig_sw.eval(11.0)).abs() < 0.05);
-      if let (Some(sp1), Some(sp0)) = (res1_sp, orig_sp) {
-         assert!(angle_diff_deg(sp1.eval(6.75), sp0.eval(11.0)) < 0.25);
-      }
-
-      // After second resume + 11.5 s, matches uninterrupted t=22.5.
-      let res2_ox = spec.offset_x_anim(r2);
-      let res2_oy = spec.offset_y_anim(r2);
-      let res2_sw = spec.swing_anim(r2);
-      let res2_sp = spec.spin_anim(r2);
-      assert!((res2_ox.eval(11.5) - orig_ox.eval(22.5)).abs() < 0.05);
-      assert!((res2_oy.eval(11.5) - orig_oy.eval(22.5)).abs() < 0.05);
-      assert!((res2_sw.eval(11.5) - orig_sw.eval(22.5)).abs() < 0.05);
-      if let (Some(sp2), Some(sp0)) = (res2_sp, orig_sp) {
-         assert!(angle_diff_deg(sp2.eval(11.5), sp0.eval(22.5)) < 0.25);
+         // The next animations begin there and run as if there was no pause.
+         let (next_down, next_turn) = (spec.offset_y_anim(elapsed), spec.turn_anim(elapsed));
+         assert!((next_down.eval(0.0) - pose.offset_y).abs() < 1.0e-3);
+         assert!(angle_diff_deg(next_turn.eval(0.0), pose.angle_deg) < 1.0e-2);
+         let later = elapsed + runs_for;
+         assert!((next_down.eval(runs_for) - down.eval(later)).abs() < 0.05);
+         assert!(angle_diff_deg(next_turn.eval(runs_for), turn.eval(later)) < 0.25);
       }
    }
 }
@@ -314,15 +249,23 @@ fn live_dcomp_layers_rebuild_on_resize_and_dpi_and_pause_resume_cleanly() {
    assert_eq!(layers.flakes.len(), snowfall(1200.0, 800.0).count());
    assert!(layers.clock.is_running());
 
-   // Same size/DPI and running state must not rebuild visuals.
+   // The same size, or nearly the same, must not rebuild visuals.
    let first_raw = layers.flakes[0].visual.as_raw();
-   // SAFETY: `hwnd` is live on this thread.
-   unsafe { layers.sync(hwnd, k1, true) }.expect("noop sync");
-   assert_eq!(
-      layers.flakes[0].visual.as_raw(),
-      first_raw,
-      "same SceneKey must not rebuild flake visuals"
-   );
+   for (width_px, height_px) in [(1200, 800), (1190, 790), (1200, 800)] {
+      let key = SceneKey {
+         width_px,
+         height_px,
+         dpi: 96,
+      };
+      // SAFETY: `hwnd` is live on this thread.
+      unsafe { layers.sync(hwnd, key, true) }.expect("small sync");
+      assert_eq!(layers.key, key);
+      assert_eq!(
+         layers.flakes[0].visual.as_raw(),
+         first_raw,
+         "a little change of the size must not rebuild flake visuals"
+      );
+   }
 
    // Pause, sleep while paused, resume, sleep while running, pause again.
    std::thread::sleep(Duration::from_millis(30));
@@ -356,9 +299,14 @@ fn live_dcomp_layers_rebuild_on_resize_and_dpi_and_pause_resume_cleanly() {
       dpi:       96,
    };
    let surf0_raw = layers.surfaces[0].as_raw();
+   let elapsed = layers.clock.elapsed;
    // SAFETY: `hwnd` is live on this thread.
    unsafe { layers.sync(hwnd, k2, true) }.expect("resize sync");
    assert_eq!(layers.flakes.len(), snowfall(700.0, 900.0).count());
+   assert!(
+      layers.clock.elapsed >= elapsed,
+      "new flakes go on where the old ones were"
+   );
    assert_eq!(
       layers.surfaces[0].as_raw(),
       surf0_raw,

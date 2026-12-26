@@ -640,6 +640,62 @@ fn pseudo_element_pushes_non_counted_frame_and_preserves_text_color_and_ordinals
    drop(_g_host);
 }
 
+#[test]
+fn rules_do_not_reach_into_a_pseudo_element() {
+   use phencord_themes::{
+      ThemeMode,
+      parse_theme_sheet,
+   };
+
+   use crate::ui_tap::{
+      THEME_GENERATION,
+      THEME_RULES,
+   };
+
+   let _g = crate::ui_tap::refresh::tests::setup_with_theme_lock(Some(true), Some(true));
+   let sheet = parse_theme_sheet(
+      "* > * { color: #ff0000; }",
+      "everything.theme.css",
+      None,
+      &Default::default(),
+   );
+   *THEME_RULES.write().unwrap_or_else(PoisonError::into_inner) =
+      Some(Arc::new(sheet.for_mode(ThemeMode::Dark).elements.clone()));
+   THEME_GENERATION.fetch_add(1, Ordering::AcqRel);
+   STACK.with_borrow_mut(Vec::clear);
+   let has_color = || STACK.with_borrow(|s| s.last().unwrap().meta.theme_text_color.is_some());
+
+   let mut root = make_div(Some("root"), None, 1);
+   let _g_root = enter(&mut root);
+   let mut host = make_div(Some("host"), None, 1);
+   let _g_host = enter(&mut host);
+   assert!(has_color(), "the rule is for everything");
+
+   // Snow has frames inside. A rule for everything with `::before` would put
+   // snow into each of them, and frames into that snow, without an end.
+   let pseudo_id = format!("{}before", crate::gpui::THEME_PSEUDO_ID_PREFIX);
+   let mut pseudo = make_div(Some(&pseudo_id), None, 1);
+   {
+      let _g_pseudo = enter(&mut pseudo);
+      let mut frame = make_div(None, None, 1);
+      let _g_frame = enter(&mut frame);
+      assert!(!has_color());
+      let mut inner = make_div(Some("inner"), None, 0);
+      let _g_inner = enter(&mut inner);
+      assert!(!has_color());
+      STACK.with_borrow(|s| {
+         assert_eq!(s.len(), 5);
+         assert!(s[2..].iter().all(|f| !f.meta.counted));
+         assert_eq!(s[1].meta.calls, 0, "they are no children of the host");
+      });
+   }
+
+   let mut child = make_div(None, None, 0);
+   let _g_child = enter(&mut child);
+   assert!(has_color(), "what comes after it has rules again");
+   STACK.with_borrow(|s| assert_eq!(s.last().unwrap().meta.ordinal, 1));
+}
+
 /// Moves its arguments into the model like Discord, to the place `layout`
 /// points at.
 unsafe extern "C-unwind" fn build_model(

@@ -117,6 +117,52 @@ pub(super) unsafe fn resolve_rem(window: *const c_void, syms: &PaintSyms, need_r
    unsafe { read_rem_size(window, syms.window_rem_size_off, syms.window_rem_stack_off) }
 }
 
+/// How a window shows lengths.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Screen {
+   /// Pixels of a point.
+   pub(crate) scale: f32,
+   /// Points of a `rem`, more of them the larger Discord's zoom is.
+   pub(crate) rem:   f32,
+}
+
+impl Screen {
+   /// Pixels of a length of one point in Discord's own unit, which grows with
+   /// the zoom.
+   pub(crate) fn pixels(self) -> f32 {
+      self.scale * self.rem / 16.0
+   }
+
+   /// The nearest place between two pixels, in points like `at`.
+   pub(crate) fn between_pixels(self, at: f32) -> f32 {
+      (at * self.scale).round() / self.scale
+   }
+
+   /// Of the window that is laid out on this thread now. `None` when the
+   /// scanner has not found where Discord keeps it.
+   pub(crate) fn now() -> Option<Self> {
+      let syms = super::current_syms()?;
+      let scale_off = syms.window_scale_off.filter(|&off| off != 0)?;
+      let window = crate::theme_node::current_window();
+      if window.is_null() {
+         return None;
+      }
+      // SAFETY: the window is live during its layout, and the scanner has found
+      // `Window::scale_factor: f32` and the `rem` fields at these offsets.
+      let (scale, rem) = unsafe {
+         (
+            window
+               .cast::<u8>()
+               .add(scale_off)
+               .cast::<f32>()
+               .read_unaligned(),
+            read_rem_size(window, syms.window_rem_size_off, syms.window_rem_stack_off),
+         )
+      };
+      (0.5..=8.0).contains(&scale).then_some(Self { scale, rem })
+   }
+}
+
 /// Tells where on the screen Discord paints now. Without a path nothing tells
 /// the main screen from a menu, so the answer is [`Place::Above`].
 ///

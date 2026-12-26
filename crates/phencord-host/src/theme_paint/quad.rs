@@ -26,6 +26,7 @@ pub(crate) struct PaintSyms {
    pub(crate) paint_glyph:          Option<usize>,
    pub(crate) window_id_stack_off:  usize,
    pub(crate) window_opacity_off:   Option<usize>,
+   pub(crate) window_scale_off:     Option<usize>,
    pub(crate) window_rem_size_off:  Option<usize>,
    pub(crate) window_rem_stack_off: Option<usize>,
 }
@@ -40,6 +41,7 @@ impl PaintSyms {
          paint_glyph:          p.paint_glyph_rva.map(at),
          window_id_stack_off:  id_stack_off,
          window_opacity_off:   p.window_opacity_off,
+         window_scale_off:     p.window_scale_factor_off,
          window_rem_size_off:  p.window_rem_size_off,
          window_rem_stack_off: p.window_rem_size_stack_off,
       }

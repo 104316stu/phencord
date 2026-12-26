@@ -15,7 +15,9 @@ use phencord_themes::{
    Color,
    ElementRules,
    ElementStyle,
+   MatchedDivStyles,
    PathNode,
+   PseudoEffect,
 };
 
 use super::{
@@ -350,6 +352,36 @@ pub(super) unsafe fn apply_for_div(
    }
 }
 
+/// The key of a pseudo-element, if it needs one, and that of the snow on the
+/// other side of the same element, if it is a snowman who stands there.
+fn pseudo_keys(
+   matched: &MatchedDivStyles,
+   is_before: bool,
+   instance_key: &impl Fn(bool) -> Option<u64>,
+) -> [Option<u64>; 2] {
+   let (own, other) = if is_before {
+      (&matched.before, &matched.after)
+   } else {
+      (&matched.after, &matched.before)
+   };
+   let effect = |style: &Option<ElementStyle>| style.as_ref().and_then(|style| style.effect);
+   let has_picks = own
+      .as_ref()
+      .is_some_and(|style| !style.content_pick_paths.is_empty());
+   let needs_key = effect(own).is_some() || has_picks;
+   let has_picture = |style: &ElementStyle| {
+      style.content_image_path.is_some() || !style.content_pick_paths.is_empty()
+   };
+   let has_snow = other.as_ref().is_some_and(|style| {
+      style.effect == Some(PseudoEffect::Snow) && !style.display_none && has_picture(style)
+   });
+   let is_on_snow = effect(own) == Some(PseudoEffect::Snowman) && has_snow;
+   [
+      needs_key.then(|| instance_key(is_before)).flatten(),
+      is_on_snow.then(|| instance_key(!is_before)).flatten(),
+   ]
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn apply_for_div_with(
    rules: &ElementRules,
@@ -401,29 +433,20 @@ unsafe fn apply_for_div_with(
       }
    }
 
-   if let Some(ref before) = matched.before {
-      let key = if before.effect.is_some() || !before.content_pick_paths.is_empty() {
-         instance_key(true)
+   for (is_before, place) in [(true, 0), (false, usize::MAX)] {
+      let side = if is_before {
+         &matched.before
       } else {
-         None
+         &matched.after
       };
-      if let Some(elem) = crate::gpui::build_pseudo_element(before, true, key) {
+      let Some(style) = side else {
+         continue;
+      };
+      let [own, snow] = pseudo_keys(&matched, is_before, &instance_key);
+      if let Some(elem) = crate::gpui::build_pseudo_element(style, is_before, own, snow) {
          // SAFETY: `div` is a live `Div` not yet laid out; `elem` was built in
          // this frame.
-         let _ = unsafe { raw::insert_child(div, 0, elem) };
-      }
-   }
-
-   if let Some(ref after) = matched.after {
-      let key = if after.effect.is_some() || !after.content_pick_paths.is_empty() {
-         instance_key(false)
-      } else {
-         None
-      };
-      if let Some(elem) = crate::gpui::build_pseudo_element(after, false, key) {
-         // SAFETY: `div` is a live `Div` not yet laid out; `elem` was built in
-         // this frame.
-         let _ = unsafe { raw::insert_child(div, usize::MAX, elem) };
+         let _ = unsafe { raw::insert_child(div, place, elem) };
       }
    }
 
@@ -1187,6 +1210,65 @@ mod tests {
       // `old_arc` + `hover_ptr` both allocated and freed cleanly.
       assert_eq!(_alloc.stats(), (2, 2, 0, 0));
       TEST_STYLE_TEMPLATE.with_borrow_mut(|slot| *slot = None);
+   }
+
+   #[test]
+   fn a_snowman_gets_the_key_of_the_snow_on_the_other_side() {
+      let with = |effect: Option<PseudoEffect>, picks: usize| {
+         Some(ElementStyle {
+            effect,
+            content_image_path: Some("/b.png".to_owned()),
+            content_pick_paths: vec!["/a.png".to_owned(); picks],
+            ..ElementStyle::default()
+         })
+      };
+      let (snow, man) = (Some(PseudoEffect::Snow), Some(PseudoEffect::Snowman));
+      let keys = |before: Option<ElementStyle>, after: Option<ElementStyle>| {
+         let matched = MatchedDivStyles {
+            before,
+            after,
+            ..MatchedDivStyles::default()
+         };
+         [true, false].map(|is_before| {
+            pseudo_keys(&matched, is_before, &|is_before| {
+               Some(if is_before { 1 } else { 2 })
+            })
+         })
+      };
+      assert_eq!(keys(with(snow, 0), with(man, 0)), [[Some(1), None], [
+         Some(2),
+         Some(1)
+      ]]);
+      assert_eq!(keys(with(man, 0), with(snow, 0)), [[Some(1), Some(2)], [
+         Some(2),
+         None
+      ]]);
+      // Nobody stands on the snow, or there is none.
+      assert_eq!(keys(with(snow, 0), with(None, 1)), [[Some(1), None], [
+         Some(2),
+         None
+      ]]);
+      assert_eq!(keys(with(None, 0), with(man, 0)), [[None, None], [
+         Some(2),
+         None
+      ]]);
+      assert_eq!(keys(None, with(man, 0)), [[None, None], [Some(2), None]]);
+      // It cannot be seen, or its picture is missing.
+      let hidden = with(snow, 0).map(|style| {
+         ElementStyle {
+            display_none: true,
+            ..style
+         }
+      });
+      let missing = with(snow, 0).map(|style| {
+         ElementStyle {
+            content_image_path: None,
+            ..style
+         }
+      });
+      for snow in [hidden, missing] {
+         assert_eq!(keys(snow, with(man, 0))[1], [Some(2), None]);
+      }
    }
 
    #[test]

@@ -67,7 +67,7 @@ fn make_interactivity(has_element_id: bool) -> Vec<u8> {
    inter
 }
 
-fn make_mouse_event(
+pub(super) fn make_mouse_event(
    clicks: u64,
    button: MouseButton,
    ctrl: bool,
@@ -129,7 +129,7 @@ unsafe fn drop_rc_vec(vec_ptr: *mut u8) {
 
 /// Simulates Discord dropping a `Vec<Box<dyn Fn>>` using each entry's vtable
 /// `(drop, size, align)`.
-unsafe fn drop_box_vec(vec_ptr: *mut u8) {
+pub(super) unsafe fn drop_box_vec(vec_ptr: *mut u8) {
    let Some((cap, ptr, len)) = (unsafe { read_vec(vec_ptr) }) else {
       return;
    };

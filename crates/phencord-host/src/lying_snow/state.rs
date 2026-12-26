@@ -1,9 +1,10 @@
 //! State machine, clocks, mouse-sweep dispatch, and frame pacing for lying snow
 //! (`Pile` physics stays untouched in `pile.rs`, `memory.rs` decides which
-//! snow is kept).
+//! snow is kept, `men.rs` has the snowmen).
 #![forbid(unsafe_code)]
 
 mod memory;
+mod men;
 
 use std::{
    collections::HashMap,
@@ -13,11 +14,17 @@ use std::{
    },
 };
 
-use memory::PileEntry;
-#[cfg(test)]
-pub(crate) use memory::{
-   EVICT_AFTER,
-   MAX_PILES,
+#[cfg(test)] pub(crate) use memory::MAX_PILES;
+use memory::{
+   Drawn,
+   PileEntry,
+};
+use men::ManEntry;
+pub(crate) use men::{
+   FOOT,
+   ManInput,
+   ManPlan,
+   PAINTED,
 };
 
 pub(crate) use super::geom::SnowStretches;
@@ -27,7 +34,6 @@ use super::{
       classify_stretches,
       clip_segment_to_rect,
       in_host_square,
-      is_pile_full,
       point_in_rect,
       segment_enters_host_square,
       segment_overlaps_rect,
@@ -35,8 +41,13 @@ use super::{
    pile::Grain,
 };
 
-/// Minimum interval between self-scheduled growth wakeups.
-pub(crate) const GROW_WAKEUP_INTERVAL: Duration = Duration::from_secs(4);
+/// Growing snow is drawn again when it has won or lost so many pixels
+/// somewhere. Nobody sees less.
+const UNSEEN: f32 = 0.225;
+/// It waits no shorter and no longer than this for it, in seconds.
+pub(crate) const GROW_PAUSE: [f32; 2] = [1.0 / 20.0, 4.0];
+/// A snowman who only turns his head is drawn so often.
+pub(crate) const LOOK_PAUSE: Duration = Duration::from_millis(33);
 /// Minimum interval between grain-animation frames (60 Hz cap).
 pub(crate) const GRAIN_FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 /// Edges narrower than this (server/folder/DM icons) drop all snow at once when
@@ -62,7 +73,7 @@ impl SnowSettings {
       less_motion: false,
    };
 
-   fn is_live(self) -> bool {
+   pub(super) fn is_live(self) -> bool {
       self.lying && !self.less_motion
    }
 }
@@ -103,15 +114,20 @@ pub(crate) struct MouseMoveInput {
 }
 
 pub(crate) struct SnowStore {
-   piles:                HashMap<u64, PileEntry>,
-   mouse:                MouseTracker,
-   settings:             SnowSettings,
-   access_seq:           u64,
-   last_grow:            Option<Instant>,
-   last_fall:            Option<Instant>,
-   last_repaint:         Option<Instant>,
-   scheduled_wake:       Option<Instant>,
-   scheduled_for_grains: bool,
+   piles:          HashMap<u64, PileEntry>,
+   men:            HashMap<u64, ManEntry>,
+   mouse:          MouseTracker,
+   settings:       SnowSettings,
+   access_seq:     u64,
+   /// For how long it has snowed.
+   snowed:         Duration,
+   /// Everything is as it was at this moment. `None` while time stands still,
+   /// that is when Discord is in the background and nothing flies.
+   clock:          Option<Instant>,
+   /// Something looks different from the last frame that was asked for.
+   is_stale:       bool,
+   last_repaint:   Option<Instant>,
+   scheduled_wake: Option<Instant>,
 }
 
 impl Default for SnowStore {
@@ -123,15 +139,16 @@ impl Default for SnowStore {
 impl SnowStore {
    pub(crate) fn new() -> Self {
       Self {
-         piles:                HashMap::new(),
-         mouse:                MouseTracker::default(),
-         settings:             SnowSettings::OFF,
-         access_seq:           0,
-         last_grow:            None,
-         last_fall:            None,
-         last_repaint:         None,
-         scheduled_wake:       None,
-         scheduled_for_grains: false,
+         piles:          HashMap::new(),
+         men:            HashMap::new(),
+         mouse:          MouseTracker::default(),
+         settings:       SnowSettings::OFF,
+         access_seq:     0,
+         snowed:         Duration::ZERO,
+         clock:          None,
+         is_stale:       false,
+         last_repaint:   None,
+         scheduled_wake: None,
       }
    }
 
@@ -156,11 +173,12 @@ impl SnowStore {
          return TimerAction::Keep;
       }
       self.piles.clear();
-      self.last_grow = None;
-      self.last_fall = None;
+      self.men.clear();
+      self.snowed = Duration::ZERO;
+      self.clock = None;
+      self.is_stale = false;
       self.last_repaint = None;
       self.scheduled_wake = None;
-      self.scheduled_for_grains = false;
       if !settings.is_live() {
          self.mouse.clear();
       }
@@ -181,19 +199,17 @@ impl SnowStore {
       if !settings.is_live() {
          return mode_timer;
       }
+      // Until now it was the other way round.
+      self.advance(now, !in_front);
       if !in_front {
-         self.advance_growth(now, true);
-         self.last_grow = None;
          self.mouse.clear();
-         if !self.has_any_grains() {
-            self.scheduled_wake = None;
-            self.scheduled_for_grains = false;
-            return TimerAction::Cancel;
+         self.men_lose_the_mouse();
+         if !self.is_lively() {
+            self.clock = None;
          }
-         return TimerAction::Keep;
+         return self.plan_timer(now, false);
       }
-      self.last_grow = None;
-      self.advance_growth(now, true);
+      self.clock = Some(now);
       self.plan_timer(now, true)
    }
 
@@ -213,7 +229,7 @@ impl SnowStore {
 
       let edge_default = css_edge_px.max(0.0);
       if settings.less_motion {
-         let entry = self.get_or_insert(key, css_width_hint, edge_default, now, true);
+         let entry = self.get_or_insert(key, css_width_hint, edge_default, now, None);
          let w = entry.width.max(1.0);
          let raw = entry.pile.stretches(w);
          let depth = raw.first().map_or(1.0, |s| s.depth);
@@ -227,16 +243,15 @@ impl SnowStore {
          );
       }
 
-      self.advance_growth(now, in_front);
-      self.advance_fall(now);
+      self.advance(now, in_front);
 
-      // When falling snow is off, newly created piles start full; existing
-      // piles keep their current depth and swept holes without jumping.
-      let start_full = !settings.falling;
-      let entry = self.get_or_insert(key, css_width_hint, edge_default, now, start_full);
+      // A new pile has all the snow that fell since there is any. When none
+      // falls it is full. Existing piles keep their depth and their holes.
+      let snowed_for = self.snowed_for();
+      let entry = self.get_or_insert(key, css_width_hint, edge_default, now, snowed_for);
+      entry.drawn.now();
       let query_w = if entry.width > 0.0 { entry.width } else { 1.0 };
       let raw = entry.pile.stretches(query_w);
-      entry.last_stretches.clone_from(&raw);
       let stretches = classify_stretches(raw, entry.width, query_w);
       let grains = entry.pile.grains().to_vec();
       let edge_px = entry.edge;
@@ -250,6 +265,11 @@ impl SnowStore {
          }),
          timer,
       )
+   }
+
+   /// For how long it has been snowing, `None` when it does not.
+   fn snowed_for(&self) -> Option<Duration> {
+      self.settings.falling.then_some(self.snowed)
    }
 
    pub(crate) fn on_mouse_move(
@@ -314,6 +334,7 @@ impl SnowStore {
       // Only what is on the screen hears the mouse, however long ago it was
       // drawn.
       entry.last_seen = now;
+      entry.left = Some(bx);
       entry.width = bw;
       entry.edge = live_edge;
 
@@ -348,43 +369,74 @@ impl SnowStore {
       let local_to = [input.pos[0] - edge_origin[0], input.pos[1] - edge_origin[1]];
       let local_mask = [mx - edge_origin[0], my - edge_origin[1], mw, mh];
 
-      let mut changed = false;
-      if bw < SMALL_ICON_MAX_WIDTH && !in_host_square(local_from, bw) {
-         if let Some(hit) = segment_enters_host_square(local_from, local_to, bw) {
-            if point_in_rect(hit, local_mask) {
-               let push = (local_to[0] - local_from[0]) / dt.max(1.0 / 240.0) * MOUSE_PUSH_SCALE;
-               changed |= entry.pile.drop_all(push, [bw, live_edge]);
-            }
-         }
-      }
-
+      let is_dropped = bw < SMALL_ICON_MAX_WIDTH
+         && !in_host_square(local_from, bw)
+         && segment_enters_host_square(local_from, local_to, bw)
+            .is_some_and(|hit| point_in_rect(hit, local_mask));
       let sweep_rect = [
          -SWEEP_X_PAD,
          -live_edge - SWEEP_Y_PAD,
          bw + 2.0 * SWEEP_X_PAD,
          live_edge + 2.0 * SWEEP_Y_PAD,
       ];
-      if segment_overlaps_rect(local_from, local_to, sweep_rect) {
-         if let Some((c_from, c_to)) = clip_segment_to_rect(local_from, local_to, local_mask) {
-            changed |= entry.pile.sweep([c_from, c_to], dt, [bw, live_edge]);
-         }
-      }
-
-      if !changed {
+      let way = segment_overlaps_rect(local_from, local_to, sweep_rect)
+         .then(|| clip_segment_to_rect(local_from, local_to, local_mask))
+         .flatten();
+      // Every element with snow hears every move of the mouse, and nearly all
+      // of them are somewhere else.
+      if !is_dropped && way.is_none() {
          return TickOutcome {
             repaint: false,
             timer:   TimerAction::Keep,
          };
       }
 
-      if self.last_fall.is_none() && !entry.pile.grains().is_empty() {
-         self.last_fall = Some(now);
+      self.advance(now, in_front);
+      let man = self.man_on(input.key).map(|x| x - bx);
+      let mut changed = false;
+      if let Some(entry) = self.piles.get_mut(&input.key) {
+         let size = [bw, live_edge];
+         if is_dropped {
+            let push = (local_to[0] - local_from[0]) / dt.max(1.0 / 240.0) * MOUSE_PUSH_SCALE;
+            changed |= entry.pile.drop_all(push, size);
+         }
+         if let Some((from, to)) = way {
+            changed |= entry.pile.sweep([from, to], dt, size, man);
+         }
+         entry.drawn.has_changed(changed);
+      }
+      if !changed {
+         return TickOutcome {
+            repaint: false,
+            timer:   TimerAction::Keep,
+         };
       }
       self.on_visual_change(now, in_front)
    }
 
-   pub(crate) fn on_mouse_exit(&mut self, window: usize) {
+   pub(crate) fn on_mouse_exit(
+      &mut self,
+      window: usize,
+      now: Instant,
+      settings: SnowSettings,
+      in_front: bool,
+   ) -> TickOutcome {
+      let mode_timer = self.sync_settings(settings);
       self.mouse.on_exit(window);
+      if !settings.is_live() {
+         return TickOutcome {
+            repaint: false,
+            timer:   mode_timer,
+         };
+      }
+      self.advance(now, in_front);
+      if self.men_lose_the_mouse() {
+         return self.on_visual_change(now, in_front);
+      }
+      TickOutcome {
+         repaint: false,
+         timer:   self.plan_timer(now, in_front),
+      }
    }
 
    pub(crate) fn on_timer(
@@ -402,27 +454,9 @@ impl SnowStore {
       }
       if self.scheduled_wake.is_some_and(|w| now >= w) {
          self.scheduled_wake = None;
-         self.scheduled_for_grains = false;
       }
-      let had_grains = self.has_any_grains();
-      self.advance_fall(now);
-      let has_grains = self.has_any_grains();
-
-      self.advance_growth(now, in_front);
-      if in_front {
-         self.evict_stale();
-      }
-      let mut growth_changed = false;
-      for entry in self.piles.values_mut() {
-         let w = if entry.width > 0.0 { entry.width } else { 1.0 };
-         let cur = entry.pile.stretches(w);
-         if cur != entry.last_stretches {
-            entry.last_stretches = cur;
-            growth_changed = true;
-         }
-      }
-
-      let repaint = had_grains || has_grains || growth_changed;
+      self.advance(now, in_front);
+      let repaint = std::mem::take(&mut self.is_stale);
       if repaint {
          self.last_repaint = Some(now);
       }
@@ -430,102 +464,137 @@ impl SnowStore {
       TickOutcome { repaint, timer }
    }
 
+   /// Somebody has changed how something looks.
    fn on_visual_change(&mut self, now: Instant, in_front: bool) -> TickOutcome {
-      let can_repaint_now = self
-         .last_repaint
-         .is_none_or(|last| now.saturating_duration_since(last) >= GRAIN_FRAME_INTERVAL);
-      if can_repaint_now {
-         self.last_repaint = Some(now);
-         let timer = self.plan_timer(now, in_front);
-         TickOutcome {
-            repaint: true,
-            timer,
-         }
-      } else {
-         let last = self.last_repaint.unwrap_or(now);
-         let target = last + GRAIN_FRAME_INTERVAL;
-         let timer = self.schedule_by(now, target, true);
-         TickOutcome {
+      let last = self.last_repaint;
+      let next = last.map_or(now, |last| last + GRAIN_FRAME_INTERVAL);
+      self.is_stale = now < next;
+      if self.is_stale {
+         let timer = self.schedule_by(now, next);
+         return TickOutcome {
             repaint: false,
             timer,
-         }
+         };
+      }
+      self.last_repaint = Some(now);
+      let timer = self.plan_timer(now, in_front);
+      TickOutcome {
+         repaint: true,
+         timer,
       }
    }
 
    fn plan_timer(&mut self, now: Instant, in_front: bool) -> TimerAction {
-      if self.has_any_grains() {
-         let base = self.last_repaint.unwrap_or(now).max(now);
-         let target = base + GRAIN_FRAME_INTERVAL;
-         return self.schedule_by(now, target, true);
+      if self.is_lively() {
+         return self.schedule_by(now, now + GRAIN_FRAME_INTERVAL);
       }
-      if in_front && self.any_can_grow() {
-         let target = now + GROW_WAKEUP_INTERVAL;
-         return self.schedule_by(now, target, false);
+      // What has just come to an end is drawn once more, in the background too.
+      let last = self.is_stale.then_some(GRAIN_FRAME_INTERVAL);
+      let next = if in_front {
+         let growth = self.any_can_grow().then(|| self.grow_pause());
+         let looks = self.any_man_looks_around().then_some(LOOK_PAUSE);
+         let changes = growth.into_iter().chain(looks).min();
+         let pauses = [changes.or(last), self.next_man_wakes_in()];
+         pauses.into_iter().flatten().min()
+      } else {
+         last
+      };
+      if let Some(pause) = next {
+         return self.schedule_by(now, now + pause);
       }
       if self.scheduled_wake.take().is_some() {
-         self.scheduled_for_grains = false;
          TimerAction::Cancel
       } else {
          TimerAction::Keep
       }
    }
 
-   fn schedule_by(&mut self, now: Instant, target: Instant, for_grains: bool) -> TimerAction {
-      if let Some(existing) = self.scheduled_wake {
-         if self.scheduled_for_grains == for_grains && existing <= target && existing > now {
-            return TimerAction::Keep;
-         }
+   /// Keeps a wake that is planned already and comes early enough, or frames
+   /// for other reasons would put it off again and again.
+   fn schedule_by(&mut self, now: Instant, target: Instant) -> TimerAction {
+      let is_planned = self
+         .scheduled_wake
+         .is_some_and(|wake| wake > now && wake <= target);
+      if is_planned {
+         return TimerAction::Keep;
       }
       self.scheduled_wake = Some(target);
-      self.scheduled_for_grains = for_grains;
       TimerAction::Schedule(target.saturating_duration_since(now))
    }
 
-   fn advance_growth(&mut self, now: Instant, in_front: bool) {
-      if !in_front {
-         self.last_grow = None;
+   /// Time goes on for everything. Snow piles up and snowmen wait only while
+   /// Discord is in front, what flies comes down in any case.
+   ///
+   /// Whoever changes something calls this first. A window where nothing
+   /// changes is not drawn for minutes, and they would count for his change
+   /// too, a new hole would be full at once.
+   fn advance(&mut self, now: Instant, in_front: bool) {
+      let was_lively = self.is_lively();
+      let goes_on = in_front || was_lively;
+      let last = std::mem::replace(&mut self.clock, goes_on.then_some(now));
+      let time = last.map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+      if !goes_on || time.is_zero() {
          return;
       }
-      if let Some(prev) = self.last_grow {
-         let dt = now.saturating_duration_since(prev).as_secs_f32();
-         if dt > 0.0 {
-            for entry in self.piles.values_mut() {
-               entry.pile.grow(dt);
-            }
-         }
-      } else {
-         // Discord comes back to the front. It drew little in the background,
-         // that is no sign for anybody having left.
-         for entry in self.piles.values_mut() {
-            entry.last_seen = now;
+      self.is_stale |= was_lively || self.any_man_looks_around();
+      let seconds = time.as_secs_f32();
+      if in_front {
+         self.is_stale |= self.any_can_grow();
+         self.snowed += time;
+         for entry in self.piles.values_mut().filter(|e| !e.pile.is_full()) {
+            let pixels = entry.pace() * seconds;
+            entry.drawn.has_grown(pixels);
+            entry.pile.grow(seconds);
+            entry.drawn.has_changed(entry.pile.is_full());
          }
       }
-      self.last_grow = Some(now);
+      for entry in self.piles.values_mut() {
+         entry.drawn.has_changed(!entry.pile.grains().is_empty());
+         entry.pile.fall(seconds);
+      }
+      self.men_pass(seconds);
+      let is_lively = self.is_lively();
+      self.is_stale |= is_lively;
+      if !in_front && !is_lively {
+         // Nobody may ask again until Discord is in front, and nothing grows
+         // until then.
+         self.clock = None;
+      }
    }
 
-   fn advance_fall(&mut self, now: Instant) {
-      if !self.has_any_grains() {
-         self.last_fall = None;
-         return;
+   /// Discord draws this pile now, as a part of that view. Full snow is so many
+   /// `pixels` high there.
+   pub(crate) fn pile_is_in(&mut self, key: u64, view: Option<u64>, pixels: f32) {
+      if let Some(entry) = self.piles.get_mut(&key) {
+         entry.drawn.is_in(view);
+         entry.pixels = pixels;
       }
-      if let Some(prev) = self.last_fall {
-         let dt = now.saturating_duration_since(prev).as_secs_f32();
-         if dt > 0.0 {
-            for entry in self.piles.values_mut() {
-               if !entry.pile.grains().is_empty() {
-                  entry.pile.fall(dt);
-               }
-            }
-         }
-      }
-      self.last_fall = self.has_any_grains().then_some(now);
    }
 
-   fn has_any_grains(&self) -> bool {
-      self.piles.values().any(|e| !e.pile.grains().is_empty())
+   /// The views in which something looks different from what Discord has drawn.
+   /// `None` when it is not known of one of them.
+   pub(crate) fn stale_views(&self) -> Option<Vec<u64>> {
+      let piles = self.piles.values().map(|entry| &entry.drawn);
+      let stale = piles.chain(self.drawn_men()).filter_map(Drawn::stale_view);
+      let mut views = stale.collect::<Option<Vec<_>>>()?;
+      views.sort_unstable();
+      views.dedup();
+      Some(views)
+   }
+
+   /// Whether every frame is another picture.
+   fn is_lively(&self) -> bool {
+      self.piles.values().any(|e| !e.pile.grains().is_empty()) || self.any_man_moves()
    }
 
    fn any_can_grow(&self) -> bool {
-      self.piles.values().any(|e| !is_pile_full(&e.pile, e.width))
+      self.piles.values().any(|e| !e.pile.is_full())
+   }
+
+   /// Until the growing snow looks different.
+   fn grow_pause(&self) -> Duration {
+      let paces = self.piles.values().map(PileEntry::pace);
+      let pause = UNSEEN / paces.fold(0.0, f32::max);
+      Duration::from_secs_f32(pause.clamp(GROW_PAUSE[0], GROW_PAUSE[1]))
    }
 }

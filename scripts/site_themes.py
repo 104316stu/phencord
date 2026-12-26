@@ -69,7 +69,7 @@ WITH_WALLPAPER = (
     Wallpaper("last-light", "Last Light", "Dunes at the end of the day, with the moon already up.", ("#2a150d", "#a8562a", "#f2a04a", "#ecc79a", "#6b3418")),
     Wallpaper("rainy-evening", "Rainy Evening", "City lights behind a wet window.", ("#141d28", "#5fc6cc", "#33475a", "#e0a05a", "#c9484c")),
     Wallpaper("above-the-clouds", "Above the Clouds", "Peaks over a sea of clouds in the first sun.", ("#f4f8fa", "#c3dae7", "#8fb2c6", "#ffb070", "#5d7d92"), mode="light"),
-    Wallpaper("new-year", "New Year", "A knitted sweater, a garland of pompoms, and snow you can sweep away with the mouse.", ("#bd352a", "#f4f1ea", "#1c6b4f", "#f2b84b", "#0e2e37"),
+    Wallpaper("new-year", "New Year", "A knitted sweater, a snowman who looks at your mouse, and snow you can sweep away.", ("#bd352a", "#f4f1ea", "#1c6b4f", "#f2b84b", "#0e2e37"),
               "In light mode Discord wears another sweater, ice blue with white snow.",
               "From December 15 to January 25 Phencord puts this theme on by itself, once, and asks if you want to keep it. The falling snow and the snow that lies on the edges have a switch each."),
 )
