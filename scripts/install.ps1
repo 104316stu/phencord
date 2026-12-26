@@ -8,7 +8,7 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
-$Repo = if ($env:PHENCORD_REPO) { $env:PHENCORD_REPO } else { "aerosstube/phencord" }
+$Repo = if ($env:PHENCORD_REPO) { $env:PHENCORD_REPO } else { "104316stu/phencord" }
 if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' -or $Repo -match '(^|/)\.\.?(/|$)') {
     throw "Invalid PHENCORD_REPO: $Repo"
 }

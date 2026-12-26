@@ -49,7 +49,7 @@ use crate::helpers::{
 };
 
 /// How many plugins there are.
-const PLUGINS: usize = 144;
+const PLUGINS: usize = 148;
 
 fn gw(name: &str, payload: Value, user_id: Option<&str>) -> GatewayEvent {
    GatewayEvent {

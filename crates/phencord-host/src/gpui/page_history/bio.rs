@@ -45,12 +45,7 @@ const COLLAPSED_PX: f32 = 132.0;
 
 /// The lines of `text` with their markdown, `scale` times as large as in a bio.
 /// A click opens a link. `key` tells the text from others on screen.
-pub(in crate::gpui) fn written(
-   b: &Builder,
-   text: &str,
-   scale: f32,
-   key: impl Hash,
-) -> Vec<RawDiv> {
+pub(in crate::gpui) fn written(b: &Builder, text: &str, scale: f32, key: impl Hash) -> Vec<RawDiv> {
    let mut all = Text::new(key);
    let lines = markdown::lines(text)
       .into_iter()
@@ -74,12 +69,7 @@ pub(super) fn change(b: &Builder, sides: &[Vec<Line>; 2], info: &BioInfo, bios: 
    for (i, (label, color)) in [("Before", RED), ("After", GREEN)].into_iter().enumerate() {
       let mut all = Text::new((info.key, i, formatted.is_some()));
       let text = match formatted {
-         Some(sides) => {
-            sides[i]
-               .iter()
-               .map(|l| text_line(b, l, &mut all))
-               .collect()
-         },
+         Some(sides) => sides[i].iter().map(|l| text_line(b, l, &mut all)).collect(),
          None => {
             sides[i]
                .iter()

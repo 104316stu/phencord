@@ -43,10 +43,13 @@ fn sanitize_replaces_nan_and_infinity_and_clamps_ranges() {
    // forks.
    cfg.updates.github_repo = "phencord/phencord".to_owned();
    cfg.sanitize();
-   assert_eq!(cfg.updates.github_repo, "aerosstube/phencord");
+   assert_eq!(cfg.updates.github_repo, UPDATE_REPO);
+   cfg.updates.github_repo = "aerosstube/phencord".to_owned();
+   cfg.sanitize();
+   assert_eq!(cfg.updates.github_repo, UPDATE_REPO, "not from upstream");
    cfg.updates.github_repo = "   ".to_owned();
    cfg.sanitize();
-   assert_eq!(cfg.updates.github_repo, "aerosstube/phencord");
+   assert_eq!(cfg.updates.github_repo, UPDATE_REPO);
    cfg.updates.github_repo = " custom/fork ".to_owned();
    cfg.sanitize();
    assert_eq!(cfg.updates.github_repo, "custom/fork");

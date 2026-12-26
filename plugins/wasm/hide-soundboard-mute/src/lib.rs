@@ -37,7 +37,7 @@ const DM_BADGE_RGBA: u32 = 0xDA3E_44FF;
 /// `POLICY_HIDE_SOUNDBOARD_MUTE` in `phencord_host::plugin_bus::wave3_policy`:
 /// avatars in a direct call get neither the badge nor the hole for it. Where
 /// that is not possible, hiding the badge is what is left.
-pub const POLICY_HIDE_SOUNDBOARD_MUTE: u32 = 1 << 30;
+pub const POLICY_HIDE_SOUNDBOARD_MUTE: u32 = 1 << 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
 pub struct HideSoundboardMuteSettings {

@@ -66,7 +66,7 @@ use phencord_sdk::{
 use serde::Deserialize;
 
 /// Matches `phencord_host::plugin_bus::wave3_policy`.
-pub const POLICY_KEEP_DELETED: u32 = 1 << 29;
+pub const POLICY_KEEP_DELETED: u32 = 1 << 25;
 /// Id of a message on Discord 2.0.102170, with the message as its number.
 const ROW: &str = "msg";
 /// Automation id of a message before that:

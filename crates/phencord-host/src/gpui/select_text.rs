@@ -169,7 +169,10 @@ impl State {
    /// The byte of the text `selected` that is nearest to the mouse.
    fn nearest(&self, selected: &Selection, [x, y]: [f32; 2]) -> Option<usize> {
       let away = |at: f32, start: f32, len: f32| (start - at).max(at - start - len).max(0.0);
-      let words = self.words.iter().filter(|(word, _)| word.text == selected.text);
+      let words = self
+         .words
+         .iter()
+         .filter(|(word, _)| word.text == selected.text);
       let (word, bounds) = words.min_by(|(_, a), (_, b)| {
          let distance = |b: &Bounds| (away(y, b[1], b[3]), away(x, b[0], b[2]));
          let (a, b) = (distance(a), distance(b));
@@ -214,10 +217,7 @@ impl State {
          selected.from.min(selected.to),
          selected.from.max(selected.to),
       );
-      selected
-         .whole
-         .get(from..to)
-         .filter(|text| !text.is_empty())
+      selected.whole.get(from..to).filter(|text| !text.is_empty())
    }
 }
 
@@ -312,7 +312,12 @@ impl Text {
          .collect()
    }
 
-   fn word(&mut self, b: &Builder, text: &str, (px, weight, color): (f32, Option<f32>, Hsla)) -> RawDiv {
+   fn word(
+      &mut self,
+      b: &Builder,
+      text: &str,
+      (px, weight, color): (f32, Option<f32>, Hsla),
+   ) -> RawDiv {
       let start = self.whole.len();
       self.whole.push_str(text);
       let word = Word {
@@ -329,15 +334,16 @@ impl Text {
       });
       if let Some((from, to)) = with_state(|state| state.part(self.key, start, word.end)) {
          let whole = width_of(text).max(f32::MIN_POSITIVE);
-         let part = |from: usize, to: usize| {
-            gpui_frac(width_of(&self.whole[from..to]) / whole)
-         };
+         let part = |from: usize, to: usize| gpui_frac(width_of(&self.whole[from..to]) / whole);
          let mut row = b.style_div(b.flex(b.raw_div()), |s| {
             s.position(POSITION_ABSOLUTE);
             s.inset(0.0, 0.0, 0.0, 0.0);
             s.size(gpui_frac(1.0), gpui_frac(1.0));
          });
-         row = b.push_div(row, b.style_div(b.raw_div(), |s| s.width(part(start, from))));
+         row = b.push_div(
+            row,
+            b.style_div(b.raw_div(), |s| s.width(part(start, from))),
+         );
          let mark = b.style_div(b.raw_div(), |s| {
             s.size(part(from, to), gpui_frac(1.0));
             s.bg(faded(b.pal.accent, 0.45));
@@ -379,8 +385,16 @@ unsafe extern "C" fn word_mouse_down(
    let (word, x, bounds) = unsafe {
       (
          word.read(),
-         event.cast::<u8>().add(POSITION_OFF).cast::<f32>().read_unaligned(),
-         hitbox.cast::<u8>().add(BOUNDS_OFF).cast::<Bounds>().read_unaligned(),
+         event
+            .cast::<u8>()
+            .add(POSITION_OFF)
+            .cast::<f32>()
+            .read_unaligned(),
+         hitbox
+            .cast::<u8>()
+            .add(BOUNDS_OFF)
+            .cast::<Bounds>()
+            .read_unaligned(),
       )
    };
    if phase == CAPTURE {

@@ -94,7 +94,7 @@ fn avatars_in_direct_calls_follow_the_call_setting() {
    const ON: Option<(u32, Option<u32>, Option<u8>)> =
       Some((POLICY_HIDE_SOUNDBOARD_MUTE, None, None));
    const OFF: Option<(u32, Option<u32>, Option<u8>)> = Some((0, None, None));
-   assert_eq!(POLICY_HIDE_SOUNDBOARD_MUTE, 1 << 30);
+   assert_eq!(POLICY_HIDE_SOUNDBOARD_MUTE, 1 << 31);
    let mut h = TestHarnessV2::<HideSoundboardMute>::new();
    h.enable().unwrap();
    assert_eq!(h.host().wave3_client_policy, ON);

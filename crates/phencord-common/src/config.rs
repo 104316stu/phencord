@@ -93,6 +93,12 @@ impl Default for PanelConfig {
    }
 }
 
+/// Where updates come from.
+pub const UPDATE_REPO: &str = "104316stu/phencord";
+/// What this is a fork of. Its releases lack what the fork adds, so a copy that
+/// was set up for them gets the ones of the fork.
+const UPSTREAM_REPO: &str = "aerosstube/phencord";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateConfig {
@@ -161,7 +167,7 @@ impl Default for UpdateConfig {
          auto_check:                true,
          check_every_hours:         1,
          notify_on_update:          true,
-         github_repo:               "aerosstube/phencord".to_owned(),
+         github_repo:               UPDATE_REPO.to_owned(),
          channel:                   "beta".to_owned(),
          dismissed_version:         None,
          last_phoenix_sha:          None,
@@ -326,7 +332,10 @@ impl PhencordConfig {
          UpdateConfig::clamp_check_every_hours(self.updates.check_every_hours);
       self.updates.channel = self.updates.normalized_channel().to_owned();
       let repo = self.updates.github_repo.trim();
-      if repo.is_empty() || repo.eq_ignore_ascii_case("phencord/phencord") {
+      let is_known = ["phencord/phencord", UPSTREAM_REPO]
+         .into_iter()
+         .any(|known| repo.eq_ignore_ascii_case(known));
+      if repo.is_empty() || is_known {
          self.updates.github_repo = UpdateConfig::default().github_repo;
       } else if repo.len() != self.updates.github_repo.len() {
          self.updates.github_repo = repo.to_owned();

@@ -4919,6 +4919,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-last-online"
+version = "0.3.10"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-loading-quotes"
 version = "0.3.10"
 dependencies = [
@@ -5188,6 +5197,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-pin-dms"
+version = "0.3.10"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-plain-folder-icon"
 version = "0.3.10"
 dependencies = [
@@ -5207,6 +5225,15 @@ dependencies = [
 
 [[package]]
 name = "phencord-plugin-preview-message"
+version = "0.3.10"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-profile-history"
 version = "0.3.10"
 dependencies = [
  "phencord-sdk",
@@ -5594,6 +5621,15 @@ dependencies = [
 
 [[package]]
 name = "phencord-plugin-view-raw"
+version = "0.3.10"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-voice-download"
 version = "0.3.10"
 dependencies = [
  "phencord-sdk",
