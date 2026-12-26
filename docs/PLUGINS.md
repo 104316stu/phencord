@@ -2,7 +2,7 @@
 
 [Install Phencord](../README.md#install) · [Manual](ADVANCED.md)
 
-Phencord comes with 141 built-in plugins, and each of them works on at least one system. [FakeNitro](#emoji-stickers-and-gifs) and [NoTrack](#privacy) are on by default. All the others stay off until you turn them on in **User Settings > Phencord Settings > Plugins**. Most start right away, and Phencord tells you when one needs a restart. Discord draws some things once and keeps them, so if a message looks the same after you turn a plugin on or off, open another channel and come back. If that is not enough, restart Discord.
+Phencord comes with 149 built-in plugins, and each of them works on at least one system. [FakeNitro](#emoji-stickers-and-gifs) and [NoTrack](#privacy) are on by default. All the others stay off until you turn them on in **User Settings > Phencord Settings > Plugins**. Most start right away, and Phencord tells you when one needs a restart. Discord draws some things once and keeps them, so if a message looks the same after you turn a plugin on or off, open another channel and come back. If that is not enough, restart Discord.
 
 Names and ideas come from [Vencord](https://github.com/Vendicated/Vencord), so a plugin you know from there has the same name here. These versions are written in Rust for Phoenix, and some do less than the original. The list says what each one does **here**.
 
@@ -24,7 +24,7 @@ A few Vencord plugins are missing because Discord now does the same on its own, 
 
 | | Windows | Mac, Apple Silicon | Mac, Intel | Linux |
 |---|:--:|:--:|:--:|:--:|
-| Plugins that do something useful today | 141 | 140 | 69 | 50 |
+| Plugins that do something useful today | 149 | 140 | 69 | 50 |
 
 ✓ works, *part* partly works, - does not work there. Windows and Linux here mean standard 64-bit PCs. On Windows on ARM and Linux on ARM, Phencord has no settings pages yet, so plugins cannot be turned on there.
 
@@ -39,19 +39,20 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **FullSearchContext** | Adds jump, copy link and copy ID to the right-click menu of search results. *No reply, reaction, edit or delete entries.* | ✓ | ✓ | - | - |
 | **iLoveSpam** | Shows messages from accounts Discord marked as spammers instead of collapsing them. *Only messages that arrive while Discord is open. Older ones stay collapsed.* | ✓ | ✓ | ✓ | - |
 | **JumpToTop** | Puts a button in the channel header that opens the oldest message | ✓ | ✓ | - | - |
+| **KeepDeleted** | Keeps deleted messages on screen and marks them, also over restarts. | ✓ | - | - | - |
 | **MentionAvatars** | Puts a small picture into each mention, the avatar or the role's icon | ✓ | ✓ | - | - |
 | **MessageLatency** | Shows the delay on messages that arrived two or more seconds late. *Marks only messages from other people, not your own.* | ✓ | ✓ | ✓ | - |
 | **MessageLinkEmbeds** | Shows the author and text of a linked message under the link. *A message that Discord had not loaded before is shown as plain lines without a card. On an Intel Mac it is not shown at all.* | ✓ | ✓ | part | - |
-| **MessageLogger** | Shows the crossed-out old text above messages that other people edited. *Keeps edits, not deleted messages, and forgets them after a restart.* | ✓ | ✓ | ✓ | - |
+| **MessageLogger** | Logs edited messages, also over restarts. | ✓ | ✓ | ✓ | - |
 | **NoBlockedMessages** | Hides chat messages from people you have blocked or ignored. *On an Intel Mac only Ignore Messages works, and it leaves empty messages.* | ✓ | ✓ | part | - |
 | **NoUnblockToJump** | Takes you straight to messages from blocked or ignored people, without a warning window | ✓ | ✓ | ✓ | ✓ |
 | **ReplyTimestamp** | Shows above a reply when the original message was written | ✓ | ✓ | - | - |
 | **RevealAllSpoilers** | Reveals every spoiler in a message when you Ctrl-click. Add Shift for the whole channel. | ✓ | ✓ | - | - |
 | **ShikiCodeblocks** | Colors code in chat like a code editor, with ten themes or your own. *Only for code blocks that name their language.* | ✓ | ✓ | - | ✓ |
 | **ShowAllMessageButtons** | Shows the full row of buttons when you hover over a message, without holding Shift | ✓ | ✓ | ✓ | - |
-| **Translate** | Shows a translation below a message when you right-click it and choose Translate, and turns your draft into another language with a button in the message box. *The text goes to Google, DeepL or Kagi, and the last two need your key. Type languages as codes like en or de in the settings.* | ✓ | ✓ | - | - |
-| **ValidReply** | Shows the original above a reply when Discord says it could not be loaded. *On an Intel Mac only if Discord has read the original since it started.* | ✓ | ✓ | part | - |
+| **Translate** | Translate messages with Google Translate, DeepL or Kagi. | ✓ | ✓ | - | - |
 | **UserMessagesPronouns** | Shows people's pronouns next to the time of their messages. *Asks PronounDB, and uses the ones from Discord for people whose profile you have opened.* | ✓ | ✓ | - | - |
+| **ValidReply** | Shows the original above a reply when Discord says it could not be loaded. *On an Intel Mac only if Discord has read the original since it started.* | ✓ | ✓ | part | - |
 | **ValidUser** | Replaces unknown-user mentions in messages with the person's name | ✓ | ✓ | - | - |
 | **WhoReacted** | Shows the names of up to three people next to each reaction | ✓ | ✓ | - | - |
 
@@ -65,9 +66,9 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **NoMaskedUrlPaste** | Pastes a link over selected text as is, without making the text clickable | ✓ | ✓ | ✓ | - |
 | **NoReplyMention** | Turns off the ping in every reply, except for people and roles you list. *Click @ OFF above the message box to ping anyway. On an Intel Mac Discord shows @ ON all the time and you cannot ping. On Linux your lists do nothing.* | ✓ | ✓ | part | part |
 | **PreviewMessage** | Adds an eye button that shows your unsent message in a small pop-up. *One short line of text, without images or embeds.* | ✓ | ✓ | - | - |
-| **QuickMention** | Adds a button to messages that inserts a mention of the author into your text | ✓ | ✓ | - | - |
+| **QuickMention** | Adds a quick mention button to the message actions bar | ✓ | ✓ | - | - |
 | **QuickReply** | Lets you use Ctrl+Up and Ctrl+Down to choose a message to reply to. Add Shift to flip whether the reply pings. *Only a small notice shows which message you chose. macOS may already use these keys.* | ✓ | ✓ | - | - |
-| **SendTimestamps** | Turns a time you type into one that everyone sees in their own time zone. Type it in backticks or after /ts. *There is no button.* | ✓ | ✓ | ✓ | ✓ |
+| **SendTimestamps** | Turns a time you type into one that everyone sees in their own time zone. Type it in backticks or after /ts. *There is no button.* | ✓ | ✓ | part | ✓ |
 | **SilentMessageToggle** | Puts a bell button by the message box for sending without a notification | ✓ | ✓ | - | ✓ |
 | **SpotifyShareCommands** | Makes a Spotify link from an address or ID typed after /track, /album or /artist. *It cannot read the current song, so always add an address or ID after the command.* | ✓ | ✓ | ✓ | ✓ |
 | **TextReplace** | Swaps words in the messages you send, following rules you write yourself. *It comes without rules. You type one in as find=>replace.* | ✓ | ✓ | ✓ | ✓ |
@@ -102,7 +103,7 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **Dearrow** | Swaps clickbait YouTube titles and pictures for ones suggested by DeArrow users, and a button on the card brings the title back. *Pictures change only in messages that load while it is on.* | ✓ | ✓ | part | - |
 | **DirectFileDownload** | Saves attachments straight to your Downloads folder, without a browser tab. *Works with common picture, audio and video files, PDF, TXT, JSON and ZIP, up to 64 MB. On an Intel Mac there is no menu entry and no message.* | ✓ | ✓ | part | - |
 | **FixImagesQuality** | Loads images up to about 2000 x 1200 pixels in full quality, and lossless previews of larger ones. *Uses more data. Pictures that are already loaded stay as they are. On Linux only the previews are better.* | ✓ | ✓ | ✓ | part |
-| **HideMedia** | Adds a button that hides the pictures, files, stickers and embeds of one message | ✓ | ✓ | - | ✓ |
+| **HideMedia** | Hide attachments and embeds for individual messages via hover button | ✓ | ✓ | - | ✓ |
 | **ImageFilename** | Writes the file name, or the full link, below pictures and GIFs in chat | ✓ | ✓ | - | - |
 | **ImageLink** | Keeps the address visible when a message holds nothing but a picture link. *Messages from before you turned it on change only after a restart. When you send such a link, an invisible character goes out with it.* | ✓ | ✓ | ✓ | part |
 | **ImageZoom** | Zooms in on images in the viewer up to 50x, with adjustable scroll speed | ✓ | ✓ | ✓ | ✓ |
@@ -110,21 +111,24 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **OpenInApp** | Opens Spotify, Steam, Epic Games, Tidal and Apple Music links in their desktop apps | ✓ | ✓ | ✓ | - |
 | **PictureInPicture** | Keeps a playing video or sound in a small floating player when you scroll away or change the channel. *The player opens over the top of the channel list and has no close button. Go back to the message to put it away.* | ✓ | ✓ | ✓ | ✓ |
 | **ReplaceGoogleSearch** | Opens Google search links in another engine, such as DuckDuckGo or your own. *Changes nothing until you choose an engine in the settings.* | ✓ | ✓ | ✓ | - |
-| **ReverseImageSearch** | Adds Google Lens, TinEye, Yandex and three more searches to the menu of a picture, in chat and in the viewer | ✓ | ✓ | - | - |
-| **UnsuppressEmbeds** | Adds a message button that hides link previews or brings them back. *On other people's messages it works only where you are allowed to manage messages.* | ✓ | ✓ | - | - |
+| **ReverseImageSearch** | Adds ImageSearch to image context menus | ✓ | ✓ | - | - |
+| **UnsuppressEmbeds** | Allows you to unsuppress embeds in messages | ✓ | ✓ | - | - |
 
 ## Voice and sound
 
 | Plugin | What it does | Windows | Apple Silicon | Intel Mac | Linux |
 |---|---|:--:|:--:|:--:|:--:|
-| **BiggerStreamPreview** | Adds an option to the menu of a person who streams that opens the preview picture in full size. *It opens in your browser.* | ✓ | ✓ | - | - |
+| **AutoRing** | Adds 'Auto Ring until joined' to the user menu in DM and group calls, which rings somebody again whenever the ring runs out. | ✓ | - | - | - |
+| **BiggerStreamPreview** | This plugin allows you to enlarge stream previews | ✓ | ✓ | - | - |
 | **CallTimer** | Tells you in a pop-up how long a call lasted once you leave. *There is no running timer during the call. If you turn the plugin on during a call, the time comes out too short.* | part | part | part | - |
 | **DisableCallIdle** | Keeps you in a quiet call and stops the move to the AFK channel. *On Linux only the direct call part works.* | ✓ | ✓ | ✓ | part |
+| **HideSoundboardMute** | Hides the soundboard mute icon on people in voice channels and calls. | ✓ | - | - | - |
 | **SecretRingToneEnabler** | Plays Discord's rare ringtone for calls, or the Snow Halation one if you choose | ✓ | ✓ | - | - |
-| **SpotifyControls** | Adds Previous, Play and Next buttons for the Spotify app to Phencord settings. *The track title does not show, and the buttons sit only in settings.* | part | part | part | - |
+| **SpotifyControls** | Adds a Spotify player above the account panel | part | part | part | - |
 | **UserVoiceShow** | Shows which voice channel people are in, in the member list, on their profiles and after their names in chat | ✓ | ✓ | - | - |
 | **VcNarrator** | Says out loud who joins or leaves your voice channel, and when you mute yourself | ✓ | ✓ | ✓ | - |
 | **VoiceChatDoubleClick** | Connects you to a voice channel only after two quick clicks | ✓ | ✓ | ✓ | - |
+| **VoiceDownload** | Adds a download to voice messages. | ✓ | - | - | - |
 | **VoiceMessages** | Lets you record voice messages on your computer. The plus button gets the entry Record Voice Message. | ✓ | ✓ | ✓ | - |
 | **VolumeBooster** | Makes people and streams much louder once their volume slider passes 100%. *The slider still ends at 200%, but the real volume reaches 400% by default.* | ✓ | ✓ | ✓ | - |
 
@@ -133,17 +137,18 @@ The list was written from the code of each plugin and checked against Discord 2.
 | Plugin | What it does | Windows | Apple Silicon | Intel Mac | Linux |
 |---|---|:--:|:--:|:--:|:--:|
 | **BetterFolders** | Closes the other server folders when you open one. *There is no separate folder sidebar.* | ✓ | ✓ | ✓ | ✓ |
-| **ForceOwnerCrown** | Shows the owner's gold crown in the member list of servers where Discord leaves it out. *Discord does so where administrators have a group of their own in the list.* | ✓ | ✓ | - | - |
+| **ForceOwnerCrown** | Force the owner crown next to usernames even if the server is large. | ✓ | ✓ | - | - |
 | **KeepCurrentChannel** | Reopens your last channel when Discord starts or you switch accounts | ✓ | ✓ | - | - |
-| **MemberCount** | Shows how many members a server has, are online and in voice above the member list, and counts in the tooltip of its icon. *Knows who is online once you have opened the server.* | ✓ | ✓ | - | - |
+| **MemberCount** | Shows the number of online members, total members, and users in voice channels on the server in the member list and tooltip. | ✓ | ✓ | - | - |
 | **MutedServersActivityBadge** | Shows the small activity icon, such as for voice chats, on muted servers too. *After you turn it on, the icon appears once you open the server or something happens there.* | ✓ | ✓ | ✓ | ✓ |
 | **OverrideForumDefaults** | Opens forums as a list or gallery, sorted the way you choose | ✓ | ✓ | ✓ | ✓ |
 | **PauseInvitesForever** | Adds server menu entries that pause invites for a day or resume them. *Lasts 24 hours, not forever, and needs the Manage Server permission.* | ✓ | ✓ | - | - |
+| **PinDMs** | Allows you to pin private channels to the top of your DM list. To pin/unpin or re-order pins, right click DMs | ✓ | - | - | - |
 | **PlainFolderIcon** | Shows closed server folders as one folder symbol in the folder's color | ✓ | ✓ | - | ✓ |
 | **ServerInfo** | Shows the owner, the member, channel and role counts, the boost level and the dates of your servers on the Phencord page. *The option in a server's menu shows only a short pop-up.* | ✓ | ✓ | - | - |
 | **ServerListIndicators** | Shows how many friends are online, how many servers you have, or both | ✓ | ✓ | - | - |
 | **ShowHiddenChannels** | Lists channels you have no access to and shows who is in the voice channels. *The channels' names, topics and messages stay hidden, because Discord does not send them.* | ✓ | ✓ | part | part |
-| **ShowHiddenThings** | Marks timed-out people, says in a server's tooltip when its invites are paused, and adds Open in Mod View to every member's menu. *On an Intel Mac and on Linux it only adds the menu item.* | ✓ | ✓ | part | part |
+| **ShowHiddenThings** | Displays various hidden & moderator-only things regardless of permissions. | ✓ | ✓ | part | part |
 | **TypingIndicator** | Shows who is typing in your channels, as pictures and dots in the channel list and as dots beside servers and direct messages. *The dots do not move.* | ✓ | ✓ | - | - |
 | **TypingTweaks** | Shows pictures of the people who are typing and colors their names by role. *When more than three people type it names two of them and counts the rest.* | ✓ | ✓ | - | - |
 
@@ -158,9 +163,11 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **FakeProfileThemes** | Turns two colors into invisible text for your bio with the /fakeprofiletheme command. *Profiles in Phencord stay uncolored. Only other client mods can show the colors.* | part | part | part | - |
 | **FriendInvites** | Makes, lists and cancels friend invite links. Type /friendinvite create, view or revoke in the message box. | ✓ | ✓ | - | - |
 | **ImplicitRelationships** | Shows how much you have to do with people who are not your friends. The member list gets a score, and /implicit-relationships names the closest ones. *It counts messages from the moment Discord starts.* | ✓ | ✓ | - | - |
-| **MutualGroupDMs** | Lists the group chats you share with someone on their small profile, and opens them from the right-click menu. *The profile names up to five, the menu four.* | ✓ | ✓ | - | - |
+| **LastOnline** | Shows how long ago somebody was online, under their name. Counts from the moment you turn it on. | ✓ | - | - | - |
+| **MutualGroupDMs** | Shows mutual group dms in profiles | ✓ | ✓ | - | - |
 | **NoProfileThemes** | Shows profiles in the normal Discord colors instead of their Nitro ones. *Your own profile loses its colors on your screen too.* | ✓ | ✓ | - | - |
 | **PlatformIndicators** | Shows whether people use Discord on a computer, a phone or in a browser, in the member list, on profiles and after names in chat. *Not for yourself.* | ✓ | ✓ | - | - |
+| **ProfileHistory** | Lists what your friends changed about their profile, and who added or removed you. | ✓ | - | - | - |
 | **ReviewDB** | Shows a person's ReviewDB reviews on their profile. *You can only read reviews, not write them.* | part | part | - | part |
 | **ShowConnections** | Shows linked accounts as icons on small profiles and next to direct messages. Click an icon to open the account's page. *The icons are plain symbols, not brand logos. If an account has no page, a click copies its name.* | ✓ | ✓ | - | part |
 | **ShowMeYourName** | Shows usernames beside nicknames in chat, or only one of the two. *Works in chat only, not in the member list.* | ✓ | ✓ | - | - |
@@ -188,7 +195,7 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **BlurNSFW** | Puts spoiler covers on pictures and videos in age-restricted channels. *Covers only uploaded files in newly loaded messages. Pictures and GIFs from links and your own uploads stay visible.* | ✓ | ✓ | ✓ | - |
 | **ClearURLs** | Strips tracking parts from links in messages you send or edit | ✓ | ✓ | ✓ | ✓ |
 | **NoTrack** | Stops Discord from sending usage statistics and crash reports about you, and takes tracking parts out of Discord links in messages you send. *On by default. Enable Sentry is the switch for crash reports.* | ✓ | ✓ | ✓ | ✓ |
-| **SilentTyping** | Stops others from seeing that you are typing, except in channels you list | ✓ | ✓ | ✓ | ✓ |
+| **SilentTyping** | Stops others from seeing that you are typing, except in channels you list | ✓ | ✓ | part | ✓ |
 | **StreamerModeOnStream** | Turns Streamer Mode on while you share your screen and off again afterwards | ✓ | ✓ | ✓ | - |
 
 ## Look and feel
@@ -202,6 +209,7 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **ColorSighted** | Draws online, idle, busy and offline status as plain colored dots without symbols | ✓ | ✓ | ✓ | ✓ |
 | **IrcColors** | Gives every person's name its own steady color in chat and the member list. *On Linux the setting that limits it to direct messages leaves all names uncolored.* | ✓ | ✓ | - | part |
 | **LoadingQuotes** | Replaces the lines on the loading screen with jokes or your own text. *Discord shows that screen only when it has nothing saved yet, for example after you log in.* | ✓ | ✓ | ✓ | ✓ |
+| **NoAds** | Hides quests, Shop marketing, and Nitro promotions. Does not change any network requests. | ✓ | - | - | - |
 | **NoF1** | Stops the F1 key from opening Discord's help | ✓ | ✓ | ✓ | - |
 | **NoTypingAnimation** | Freezes the moving dots shown while someone types | ✓ | ✓ | ✓ | - |
 | **oneko** | Adds a small cat that runs after your mouse pointer in the Discord window | ✓ | ✓ | ✓ | - |
@@ -218,7 +226,7 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **NotificationVolume** | Makes message, call and interface sounds quieter than voices, by the percentage you set. *On an Intel Mac it only changes the ringing of calls and the notifications of macOS.* | ✓ | ✓ | part | - |
 | **ReadAllNotificationsButton** | Puts a check mark above the Home button that marks every server as read | ✓ | ✓ | - | - |
 | **OnePingPerDM** | Plays one sound per direct or group chat until you read it | ✓ | ✓ | - | - |
-| **RelationshipNotifier** | Tells you who unfriended you and which servers or groups you lost. *Also reports friends you removed, requests you declined and servers you left yourself.* | ✓ | ✓ | ✓ | - |
+| **RelationshipNotifier** | Notifies you when a friend, group chat, or server removes you. | ✓ | ✓ | ✓ | - |
 | **XSOverlay** | Sends new messages to XSOverlay so you can read them in VR. *Needs XSOverlay, a Windows app. Messages from muted channels come through too.* | ✓ | - | - | - |
 
 ## Tools for moderators and developers
@@ -227,9 +235,9 @@ The list was written from the code of each plugin and checked against Discord 2.
 |---|---|:--:|:--:|:--:|:--:|
 | **BetterRoleContext** | Adds entries to a role's menu that copy its color and its list of permissions. *Discord shows this menu only with Developer Mode on. Right-click a role in a small profile.* | ✓ | ✓ | - | - |
 | **Experiments** | Shows Discord's hidden Experiments, Build Overrides and Developer Options pages in settings | ✓ | ✓ | ✓ | ✓ |
-| **PermissionsViewer** | Lists what a member or a role may do, and what @everyone may do in a channel, from the right-click menu. *The pop-up names the first few and says how many more there are. Copy Permissions gives the full list for a member or channel. A role has its own menu only with Developer Mode on.* | ✓ | ✓ | - | - |
-| **ShowTimeoutDuration** | Shows how long a timeout still lasts, in the member list and after the name in chat. *Knows the people Discord has listed or told about since it started. With In the Tooltip there is only a clock in the member list, point at it to see the time.* | ✓ | ✓ | - | - |
-| **ViewRaw** | Copies the data behind a message, server, channel or person as JSON text. *Opens no viewer.* | ✓ | ✓ | - | - |
+| **PermissionsViewer** | View the permissions a user or channel has, and the roles of a server | ✓ | ✓ | - | - |
+| **ShowTimeoutDuration** | Shows how much longer a user's timeout will last, either in the timeout icon tooltip or next to it | ✓ | ✓ | - | - |
+| **ViewRaw** | Copy and view the raw content/data of any message, channel or guild | ✓ | ✓ | - | - |
 
 ## Your own plugins
 

@@ -151,7 +151,7 @@ curl -fsSL https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/in
 
 ```powershell
 # Windows, PowerShell
-$env:PHENCORD_CHANNEL = "nightly"; irm https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/install.ps1 | iex
+$env:PHENCORD_CHANNEL = "nightly"; irm https://raw.githubusercontent.com/104316stu/phencord/main/scripts/install.ps1 | iex
 ```
 
 ## Command line

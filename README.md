@@ -10,9 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-windows-x86_64.exe"><img src="docs/media/get-windows.svg" height="60" alt="Get it for Windows"></a>
+  <a href="https://github.com/104316stu/phencord/releases/latest/download/PhencordInstaller-windows-x86_64.exe"><img src="docs/media/get-windows.svg" height="60" alt="Get it for Windows"></a>
   <a href="https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-macos-universal.dmg"><img src="docs/media/get-macos.svg" height="60" alt="Get it for macOS"></a>
   <a href="https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-linux-x86_64"><img src="docs/media/get-linux.svg" height="60" alt="Get it for Linux"></a>
+</p>
+
+<p align="center">
+  This is a fork of <a href="https://github.com/aerosstube/phencord">aerosstube/phencord</a> with more plugins, made for Windows. It updates from here.<br>
+  The downloads for macOS and Linux are the ones of the main project.
 </p>
 
 <p align="center">
@@ -47,13 +52,13 @@ Windows and Macs with Apple Silicon get everything below. Linux and Intel Macs g
 
 ## Plugins, themes and wallpapers
 
-### 141 plugins with the names you know
+### 149 plugins with the names you know
 
-Most of the plugins start and stop while Discord is running, and Phencord tells you when one needs a restart. All 141 built-in plugins work on at least one system, fully or partly.
+Most of the plugins start and stop while Discord is running, and Phencord tells you when one needs a restart. All 149 built-in plugins work on at least one system, fully or partly.
 
 - **FakeNitro** sends emoji and stickers from any server. Others see them as pictures.
 - **ShowHiddenChannels** lists channels you cannot open and shows who is in the voice channels. Channel names and messages stay hidden, because Discord does not send them.
-- **MessageLogger** keeps what a message said before it was edited. It does not keep deleted messages.
+- **MessageLogger** keeps what a message said before it was edited, and **KeepDeleted** keeps deleted messages.
 - **WhoReacted** shows up to three names next to each reaction.
 - **SilentTyping** hides that you are typing.
 - **NoTrack** stops the usage reports Discord sends about you.
@@ -89,7 +94,7 @@ Pick one of the seven built-in wallpaper themes on **User Settings > Phencord Se
 
 | | Windows | Mac, Apple Silicon | Mac, Intel | Linux |
 |---|:--:|:--:|:--:|:--:|
-| Plugins that do something today, of 141 | 141 | 140 | 69 | 50 |
+| Plugins that do something today, of 149 | 149 | 140 | 69 | 50 |
 | Themes | ✓ | ✓ | - | ✓ |
 | Wallpaper | ✓ | ✓ | - | - |
 
@@ -101,7 +106,7 @@ With all plugins on, Discord opens 0.3 seconds later on Windows and 0.1 seconds 
 
 > Phencord needs its own copy of Discord Phoenix. It does not work yet with a Phoenix you turned on inside your regular Discord.
 
-1. Get the installer for [Windows](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-windows-x86_64.exe), [macOS](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-macos-universal.dmg) or [Linux](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-linux-x86_64) and open it.
+1. Get the installer for [Windows](https://github.com/104316stu/phencord/releases/latest/download/PhencordInstaller-windows-x86_64.exe), [macOS](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-macos-universal.dmg) or [Linux](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-linux-x86_64) and open it.
 2. Click **Download and install**. Discord Phoenix comes straight from Discord, 240 to 370 MB.
 3. Click **Start Discord** and sign in. The new pages are in **User Settings**, under **Phencord Settings**.
 
@@ -119,7 +124,7 @@ The command downloads the release, verifies its checksum and opens the installer
 
 ```powershell
 # Windows, PowerShell
-irm https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/104316stu/phencord/main/scripts/install.ps1 | iex
 ```
 
 ```sh

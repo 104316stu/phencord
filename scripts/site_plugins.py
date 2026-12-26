@@ -86,7 +86,7 @@ OWN_POWERS = {
     "music-rich-presence": "Send the username and API key you enter to ws.audioscrobbler.com, or the username to api.listenbrainz.org or a ListenBrainz server you choose, to learn which song is playing",
     "review-db": "Send your own ID, the IDs of people whose profiles you open and your ReviewDB key, if you enter one, to manti.vendicated.dev",
     "shiki-codeblocks": "Load your own theme from raw.githubusercontent.com, unpkg.com or cdn.jsdelivr.net",
-    "translate": "Send the messages and drafts you want translated to translate.googleapis.com, or with your key to api-free.deepl.com, api.deepl.com or translate.kagi.com",
+    "translate": "Send the messages and drafts you want translated to translate.googleapis.com or translate-pa.googleapis.com, or with your key to api-free.deepl.com, api.deepl.com or translate.kagi.com",
     "user-messages-pronouns": "Send the IDs of people whose messages you load to pronoundb.org",
     "usrbg": "Send the IDs of people whose profiles you open to usrbg.is-hardly.online",
 }
@@ -240,7 +240,7 @@ def setting_of(entry):
         kind = {"default": kind}
     default = kind["default_val"] if "default_val" in kind else kind["default"]
     pairs = [tuple(option.values()) if isinstance(option, dict) else tuple(option) for option in kind.get("options", ())]
-    labels = {pair[-1]: pair[0] for pair in pairs}
+    labels = {pair[-1]: pair[0].replace(" \u2014 ", ", ") for pair in pairs}
     if isinstance(default, bool):
         spoken = "on" if default else "off"
     elif isinstance(default, float):

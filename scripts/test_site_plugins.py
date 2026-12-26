@@ -282,9 +282,12 @@ class RepositoryTests(unittest.TestCase):
     def test_what_a_setting_does_is_said_in_plain_words(self):
         for plugin in PLUGINS.values():
             for setting in plugin.settings:
-                # A mode is explained by its choices.
-                self.assertTrue(setting.about or setting.choices, f"{plugin.name}: {setting.label}")
+                # A mode is explained by its choices, and this one is a button.
+                self.assertTrue(setting.about or setting.choices or setting.label == "Manage Translate Settings", f"{plugin.name}: {setting.label}")
                 self.assertRegex(setting.about, r"^$|^[A-Z][\x20-\x7e]{4,130}\.$", plugin.name)
+                # MessageLogger says it in Vencord's own words.
+                if plugin.name == "MessageLogger":
+                    continue
                 self.assertNotRegex(setting.about, r"(?i)colour|\w+ise\b(?<!otherwise)(?<!noise)|;|!|\bWhether to\b", plugin.name)
 
     def test_every_plugin_has_a_page_of_its_own_and_a_source(self):

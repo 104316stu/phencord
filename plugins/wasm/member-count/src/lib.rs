@@ -83,7 +83,7 @@ pub struct GuildMemberCountEntry {
 #[phencord_sdk::plugin_v2(
     id = "memberCount",
     name = "MemberCount",
-    description = "Shows the number of online members, total members, and users in voice channels on the server \u{2014} in the member list and tooltip.",
+    description = "Shows the number of online members, total members, and users in voice channels on the server in the member list and tooltip.",
     authors = ["aerosstube"],
     tags = ["Servers", "Utility"],
     default_enabled = false,

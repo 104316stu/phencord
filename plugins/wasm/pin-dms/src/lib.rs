@@ -63,7 +63,7 @@ pub struct PinDmsSettings {
    #[setting(
       key = "categories",
       label = "Categories",
-      description = "Their names from top to bottom, with commas between them. A colour can follow a name: Friends #5865f2, Work",
+      description = "Their names from top to bottom, with commas between them. A color can follow a name: Friends #5865f2, Work",
       default = "Pinned"
    )]
    pub categories: String,
