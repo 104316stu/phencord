@@ -212,8 +212,11 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
    unsafe { before_div_with(window, closure, syms) }
 }
 
+/// The id Discord gives to elements that have a name only for screen readers.
+const UNNAMED: &str = "el";
+
 /// Shows what a message said before, if `div` is the box of its text. That has
-/// no id, but is the first thing inside the component with the id
+/// no id of its own, but is the first thing inside the component with the id
 /// `message-content-<message>`.
 ///
 /// # Safety
@@ -295,7 +298,9 @@ unsafe fn before_div_with(
    if let Some(id) = id {
       // SAFETY: `div` is live and not laid out yet, in the live `window`.
       unsafe { own::add(id, path, div, window) };
-   } else if crate::gpui::old_edits::is_any() {
+   }
+   // With `keep_boxes`, the box of a text has a name for screen readers.
+   if id.is_none_or(|id| id.name == UNNAMED) && crate::gpui::old_edits::is_any() {
       // SAFETY: as above.
       unsafe { add_old_edits(div, window, syms) };
    }

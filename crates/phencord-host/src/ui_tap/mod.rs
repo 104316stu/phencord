@@ -600,6 +600,25 @@ fn wanted_wasm_ui() -> bool {
       || crate::plugin_bus::server_hints::shows_crowns()
 }
 
+/// Whether a plugin runs that finds its place among the elements as Discord
+/// draws them without a screen reader. `keep_boxes` adds more around them.
+fn needs_plain_elements() -> bool {
+   const PLUGINS: [&str; 9] = [
+      "hideAttachments",
+      "keepDeleted",
+      "messageLogger",
+      "quickMention",
+      "sendTimestamps",
+      "silentTyping",
+      "translate",
+      "unsuppressEmbeds",
+      "viewRaw",
+   ];
+   PLUGINS
+      .into_iter()
+      .any(crate::wasm_bridge::is_plugin_active)
+}
+
 fn apply_wanted_locked(theme_changed: bool) {
    let wanted_plugins = WANTED_PLUGINS.load(Ordering::Acquire);
    let wanted_wasm_ui = wanted_wasm_ui();
@@ -614,7 +633,8 @@ fn apply_wanted_locked(theme_changed: bool) {
       } else {
          attach()
       };
-   let want_boxes = live && (wanted_plugins || wanted_wasm_ui || wanted_theme);
+   let want_boxes =
+      live && (wanted_plugins || wanted_wasm_ui || wanted_theme) && !needs_plain_elements();
    let boxes_changed = if keep_boxes::needs_sync(want_boxes) {
       if keep_boxes_waits_for_ui_thread() {
          defer_attach();
