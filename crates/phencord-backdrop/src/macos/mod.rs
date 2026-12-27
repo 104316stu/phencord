@@ -204,6 +204,8 @@ fn render_worker(state: Arc<WorkerState>) {
       let mut probe = WindowProbe {
          device:    metal.device,
          enable:    enabled,
+         wallpaper: wallpaper.clone(),
+         fit:       cfg.fit,
          snow:      cfg.snow,
          layer:     ptr::null_mut(),
          window:    0,

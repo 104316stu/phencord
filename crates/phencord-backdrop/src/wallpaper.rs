@@ -21,6 +21,8 @@ use std::{
 };
 
 use anyhow::Result;
+#[cfg(any(target_os = "macos", test))]
+use phencord_common::BackdropFit;
 
 use crate::picture::{
    DecodedImage,
@@ -34,6 +36,9 @@ pub(crate) const KEPT_FOR: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub struct Wallpaper {
    path:   PathBuf,
+   /// How many pixels the file has, width first.
+   #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+   size:   [u32; 2],
    pixels: Mutex<Pixels>,
 }
 
@@ -65,8 +70,24 @@ impl Wallpaper {
       );
       Ok(Self {
          path:   path.to_path_buf(),
+         size:   [picture.width, picture.height],
          pixels: Mutex::new(Pixels::here(picture)),
       })
+   }
+
+   /// How many pixels it is worth drawing for a window that has so many. With
+   /// more than are in the file it would only be larger in memory and not
+   /// sharper, so macOS enlarges it instead, as the graphics card would.
+   #[cfg(any(target_os = "macos", test))]
+   pub(crate) fn pixels_for(&self, window: [u32; 2], fit: BackdropFit) -> [u32; 2] {
+      let [across, down] = [0, 1].map(|i| window[i] as f32 / self.size[i].max(1) as f32);
+      let larger = match fit {
+         BackdropFit::Cover => [across.max(down); 2],
+         BackdropFit::Stretch => [across, down],
+         // The bars beside it have sharp edges.
+         BackdropFit::Contain => [1.0; 2],
+      };
+      [0, 1].map(|i| (window[i] as f32 / larger[i].max(1.0)).round().max(1.0) as u32)
    }
 
    /// Its pixels, from the file if they are away. `None` when that is gone.
@@ -219,6 +240,30 @@ mod tests {
       assert!(asked > 0, "it has waited for the file");
       assert_eq!(TOLD.load(Ordering::SeqCst), 1, "one thread is enough");
       let _ = fs::remove_file(path);
+   }
+
+   #[test]
+   fn a_window_gets_no_more_pixels_than_the_file_has() {
+      let of = |size: [u32; 2], window: [u32; 2], fit: BackdropFit| {
+         let wallpaper = Wallpaper {
+            path: PathBuf::new(),
+            size,
+            pixels: Mutex::new(Pixels::Away),
+         };
+         wallpaper.pixels_for(window, fit)
+      };
+      let file = [2560, 1440];
+      // A small window is drawn as sharp as it is.
+      assert_eq!(of(file, [2000, 1300], BackdropFit::Cover), [2000, 1300]);
+      // The whole height of the file, and as much of its width as is seen.
+      assert_eq!(of(file, [2560, 1600], BackdropFit::Cover), [2304, 1440]);
+      assert_eq!(of(file, [5120, 2880], BackdropFit::Cover), file);
+      assert_eq!(of(file, [5120, 1440], BackdropFit::Cover), [2560, 720]);
+      assert_eq!(of(file, [1000, 2880], BackdropFit::Cover), [500, 1440]);
+      assert_eq!(of(file, [5120, 1000], BackdropFit::Stretch), [2560, 1000]);
+      assert_eq!(of(file, [5120, 2880], BackdropFit::Contain), [5120, 2880]);
+      assert_eq!(of([1, 1], [900, 700], BackdropFit::Cover), [1, 1]);
+      assert_eq!(of(file, [1, 1], BackdropFit::Stretch), [1, 1]);
    }
 
    #[test]
