@@ -96,6 +96,41 @@ fn compatibility_gate_fails_closed_on_up_to_date_or_unsupported_builds() {
    assert!(
       validate_discord_update_target(Some("2.0.101686"), "2.0.102043", Some(""), true).is_err()
    );
+
+   // Both Discord-only and combined updates fetch from DISCORD_CHANNEL
+   // ("stable"), and a Canary newer than Stable is never downgraded.
+   let mut requested_channel = String::new();
+   let manifest = fetch_target_phoenix_manifest_with(|plat, arch, ch| {
+      requested_channel = ch.to_owned();
+      Ok(PhoenixManifest {
+         version:  "2.0.102170".to_owned(),
+         platform: plat.to_owned(),
+         arch:     arch.to_owned(),
+         url:      "https://dl.discordapp.net/distro/full.distro".to_owned(),
+         sha256:   "ab".repeat(32),
+         size:     1024,
+      })
+   })
+   .unwrap();
+   assert_eq!(requested_channel, DISCORD_CHANNEL);
+   assert!(
+      validate_discord_update_target(
+         Some("2.0.102043"),
+         &manifest.version,
+         Some("2.0.102204"),
+         true,
+      )
+      .is_ok()
+   );
+   assert!(
+      validate_discord_update_target(
+         Some("2.0.102500"),
+         &manifest.version,
+         Some("2.0.102204"),
+         true,
+      )
+      .is_err()
+   );
 }
 
 #[test]

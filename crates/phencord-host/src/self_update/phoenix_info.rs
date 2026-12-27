@@ -18,6 +18,7 @@ use std::{
 
 use phencord_common::{
    PhencordPaths,
+   discord::DISCORD_CHANNEL,
    exe_hash::file_sha256_cached,
    health,
 };
@@ -238,7 +239,7 @@ pub(crate) fn detect_installed_phoenix(
 
    InstalledPhoenixInfo {
       version,
-      channel: channel.unwrap_or_else(|| "development".to_owned()),
+      channel: channel.unwrap_or_else(|| DISCORD_CHANNEL.to_owned()),
       sha,
    }
 }
@@ -321,6 +322,11 @@ mod tests {
       assert_eq!(info.version.as_deref(), Some("2.0.101686"));
       assert_eq!(info.channel, "development");
       assert_eq!(info.sha.as_deref(), Some("abc123"));
+
+      // Without metadata files, fallback channel is DISCORD_CHANNEL ("stable").
+      fs::remove_file(res.join("build_info.json")).unwrap();
+      let fallback = detect_installed_phoenix(Some(&exe), None);
+      assert_eq!(fallback.channel, DISCORD_CHANNEL);
 
       let _ = fs::remove_dir_all(&root);
    }
