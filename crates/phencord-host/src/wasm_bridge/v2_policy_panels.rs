@@ -17,6 +17,8 @@ use crate::{
       self,
       PIN_DMS_PANEL_ID,
       PIN_DMS_PLUGIN_ID,
+      STREAM_CLIPS_PANEL_ID,
+      STREAM_CLIPS_PLUGIN_ID,
    },
    wasm_v2_io::deferred::{
       IO_DIRTY_BUS_RESYNC,
@@ -209,6 +211,11 @@ pub(super) fn sync_panel_published(plugin_id: &str, panel_id: &str, snapshot_jso
       (PIN_DMS_PLUGIN_ID, PIN_DMS_PANEL_ID) if plugin_bus::set_dm_pins(snapshot_json) => {
          mark_io_dirty(IO_DIRTY_BUS_RESYNC);
       },
+      (STREAM_CLIPS_PLUGIN_ID, STREAM_CLIPS_PANEL_ID)
+         if plugin_bus::set_stream_clips(snapshot_json) =>
+      {
+         mark_io_dirty(IO_DIRTY_BUS_RESYNC);
+      },
       _ => {},
    }
 }
@@ -218,6 +225,7 @@ pub(super) fn sync_panel_cleared(plugin_id: &str, panel_id: &str) {
       (SHIKI_PLUGIN_ID, SHIKI_PANEL_ID) => plugin_bus::clear_shiki_theme(),
       (IMAGE_ZOOM_PLUGIN_ID, IMAGE_ZOOM_PANEL_ID) => reset_image_zoom_defaults(),
       (PIN_DMS_PLUGIN_ID, PIN_DMS_PANEL_ID) => plugin_bus::clear_dm_pins(),
+      (STREAM_CLIPS_PLUGIN_ID, STREAM_CLIPS_PANEL_ID) => plugin_bus::clear_stream_clips(),
       _ => {},
    }
 }
@@ -227,6 +235,7 @@ pub(super) fn sync_plugin_revoked(plugin_id: &str) {
       SHIKI_PLUGIN_ID => plugin_bus::clear_shiki_theme(),
       IMAGE_ZOOM_PLUGIN_ID => reset_image_zoom_defaults(),
       PIN_DMS_PLUGIN_ID => plugin_bus::clear_dm_pins(),
+      STREAM_CLIPS_PLUGIN_ID => plugin_bus::clear_stream_clips(),
       _ => {},
    }
 }

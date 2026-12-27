@@ -315,6 +315,8 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
             media_pip_gate_2_rva: Some(0x988),
             media_pip_gate_3_rva: Some(0x990),
             media_pip_settings_rva: Some(0x998),
+            stream_picture_rva: Some(0x9A0),
+            stream_announced_rva: Some(0x9A8),
             avatar_render_rva: Some(0x970),
             avatar_status_off: Some(0x17A),
             avatar_mobile_off: Some(0x16C),
@@ -1162,6 +1164,11 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
                .media_pip_settings_rva = None
          },
          |s| !s.media_pip,
+      ),
+      (
+         "stream pictures",
+         |r| r.plugin_hooks.as_mut().unwrap().wave3.stream_picture_rva = None,
+         |s| !s.stream_clips && s.media_pip,
       ),
       (
          "avatar status dot",

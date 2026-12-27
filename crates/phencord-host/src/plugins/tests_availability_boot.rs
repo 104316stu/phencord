@@ -391,7 +391,7 @@ type Lose = fn(&mut ScanAvailability);
 fn plugins_of_the_bundle_say_that_their_hook_is_missing() {
    let _env = TestEnvGuard::acquire();
    set_platform_for_tests(Some(TargetPlatform::WINDOWS_X64));
-   let without: [(&str, Lose); 10] = [
+   let without: [(&str, Lose); 11] = [
       ("betterGifPicker", |s| s.gif_picker_new = false),
       ("colorSighted", |s| s.avatar_dot = false),
       ("customIdle", |s| s.idle_task_poll = false),
@@ -403,6 +403,7 @@ fn plugins_of_the_bundle_say_that_their_hook_is_missing() {
       ("moreQuickReactions", |s| s.quick_reactions_take = false),
       ("noMosaic", |s| s.mosaic_layout = false),
       ("pictureInPicture", |s| s.media_pip = false),
+      ("streamClips", |s| s.stream_clips = false),
       ("stickerPaste", |s| {
          s.sticker_picked = false;
          s.sticker_picker_send = false;

@@ -2,7 +2,7 @@
 
 [Install Phencord](../README.md#install) · [Manual](ADVANCED.md)
 
-Phencord comes with 149 built-in plugins, and each of them works on at least one system. [FakeNitro](#emoji-stickers-and-gifs) and [NoTrack](#privacy) are on by default. All the others stay off until you turn them on in **User Settings > Phencord Settings > Plugins**. Most start right away, and Phencord tells you when one needs a restart. Discord draws some things once and keeps them, so if a message looks the same after you turn a plugin on or off, open another channel and come back. If that is not enough, restart Discord.
+Phencord comes with 150 built-in plugins, and each of them works on at least one system. [FakeNitro](#emoji-stickers-and-gifs) and [NoTrack](#privacy) are on by default. All the others stay off until you turn them on in **User Settings > Phencord Settings > Plugins**. Most start right away, and Phencord tells you when one needs a restart. Discord draws some things once and keeps them, so if a message looks the same after you turn a plugin on or off, open another channel and come back. If that is not enough, restart Discord.
 
 Names and ideas come from [Vencord](https://github.com/Vendicated/Vencord), so a plugin you know from there has the same name here. These versions are written in Rust for Phoenix, and some do less than the original. The list says what each one does **here**.
 
@@ -24,7 +24,7 @@ A few Vencord plugins are missing because Discord now does the same on its own, 
 
 | | Windows | Mac, Apple Silicon | Mac, Intel | Linux |
 |---|:--:|:--:|:--:|:--:|
-| Plugins that do something useful today | 149 | 140 | 69 | 50 |
+| Plugins that do something useful today | 150 | 140 | 69 | 50 |
 
 ✓ works, *part* partly works, - does not work there. Windows and Linux here mean standard 64-bit PCs. On Windows on ARM and Linux on ARM, Phencord has no settings pages yet, so plugins cannot be turned on there.
 
@@ -125,6 +125,7 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **HideSoundboardMute** | Hides the soundboard mute icon on people in voice channels and calls. | ✓ | - | - | - |
 | **SecretRingToneEnabler** | Plays Discord's rare ringtone for calls, or the Snow Halation one if you choose | ✓ | ✓ | - | - |
 | **SpotifyControls** | Adds a Spotify player above the account panel | part | part | part | - |
+| **StreamClips** | Keeps the last minutes of every screen share you watch. Alt+C saves them as a clip, only the stream and without sound. *The clips are in Videos, "Discord Clips". Switch it on before the stream begins* | ✓ | - | - | - |
 | **UserVoiceShow** | Shows which voice channel people are in, in the member list, on their profiles and after their names in chat | ✓ | ✓ | - | - |
 | **VcNarrator** | Says out loud who joins or leaves your voice channel, and when you mute yourself | ✓ | ✓ | ✓ | - |
 | **VoiceChatDoubleClick** | Connects you to a voice channel only after two quick clicks | ✓ | ✓ | ✓ | - |

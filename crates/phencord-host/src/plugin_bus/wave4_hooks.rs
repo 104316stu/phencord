@@ -128,6 +128,8 @@ pub(super) unsafe fn sync_wave4_hooks(
       super::server_hints_hooks::sync_server_hint_hooks(
          base_live, sigs, attach_all, outcome, summary,
       );
+      #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+      super::stream_clips::hooks::sync(base_live, sigs, attach_all, outcome, summary);
       super::old_edits_hooks::sync_old_edit_hooks(base_live, sigs, attach_all, outcome, summary);
       super::hidden_channels_hooks::sync_hidden_channel_hooks(
          base_live, sigs, attach_all, outcome, summary,

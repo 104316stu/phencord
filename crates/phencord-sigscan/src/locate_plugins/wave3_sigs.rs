@@ -221,6 +221,12 @@ pub struct Wave3HookSigs {
    pub dm_menu_pin_tag:                    Option<usize>,
    /// Builds the menu of a group: `(sret; channel_id, &app)` (`pinDms`).
    pub group_dm_menu_rva:                  Option<u64>,
+   /// Draws a picture of a stream or a camera: `(sret; &str, &picture,
+   /// &colours, &(width, height), &app)` (`streamClips`).
+   pub stream_picture_rva:                 Option<u64>,
+   /// A stream or a camera begins: `(key, key, user_id, &String, is_screen,
+   /// &app)` (`streamClips`).
+   pub stream_announced_rva:               Option<u64>,
    /// Draw a member: `(sret; &row, _, _, _)`, each with the offset of the id
    /// of the member in the row (`forceOwnerCrown`).
    pub member_rows:                        Vec<(u64, u32)>,
@@ -300,7 +306,7 @@ pub struct Wave3HookSigs {
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 86;
+   pub const TOTAL_FIELDS: usize = 88;
    pub const TOTAL_OFFSET_FIELDS: usize = 19;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -421,6 +427,8 @@ impl Wave3HookSigs {
          ("dm_list_ids_rva", self.dm_list_ids_rva),
          ("dm_menu_rows_rva", self.dm_menu_rows_rva),
          ("group_dm_menu_rva", self.group_dm_menu_rva),
+         ("stream_picture_rva", self.stream_picture_rva),
+         ("stream_announced_rva", self.stream_announced_rva),
          ("guild_tooltip_rva", self.guild_tooltip_rva),
          ("timeout_until_rva", self.timeout_until_rva),
          ("timeout_now_rva", self.timeout_now_rva),
@@ -508,6 +516,11 @@ impl Wave3HookSigs {
          && self.gif_view_load_rva.is_some()
          && self.gif_view_struct_len.is_some()
          && self.gif_view_page_off.is_some()
+   }
+
+   /// Whether all that `streamClips` changes resolved.
+   pub const fn has_stream_clips(&self) -> bool {
+      self.stream_picture_rva.is_some() && self.stream_announced_rva.is_some()
    }
 
    /// Whether all of the floating media player resolved.

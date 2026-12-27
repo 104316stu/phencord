@@ -263,6 +263,7 @@ const WASM_AVAILABILITY_IDS: &[&str] = &[
    "pictureInPicture",
    "showHiddenChannels",
    "stickerPaste",
+   "streamClips",
    "superReactionTweaks",
 ];
 

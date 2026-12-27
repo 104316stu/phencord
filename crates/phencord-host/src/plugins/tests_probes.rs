@@ -134,6 +134,7 @@ pub(super) fn availability_probe(id: &'static str) -> PluginSpec {
       "silentTyping" => HookCaps::DYNAMIC_THEME.union(HookCaps::TYPING),
       "spotifyControls" => HookCaps::NONE,
       "stickerPaste" => HookCaps(HookCaps::PICKER_SEND.0 | HookCaps::OUTGOING_MESSAGE.0),
+      "streamClips" => HookCaps::NONE,
       "streamerModeOnStream" => {
          HookCaps(HookCaps::GATEWAY.0 | HookCaps::NOTIFICATIONS.0 | HookCaps::STREAMER_MODE.0)
       },

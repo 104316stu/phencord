@@ -4386,10 +4386,12 @@ name = "phencord-host"
 version = "0.3.11"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "getrandom 0.2.17",
  "image",
  "libc",
  "log",
+ "memchr",
  "notify",
  "phencord-backdrop",
  "phencord-common",
@@ -4407,6 +4409,7 @@ dependencies = [
  "sha2 0.11.3",
  "ureq",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "winreg",
 ]
@@ -5464,6 +5467,15 @@ name = "phencord-plugin-sticker-paste"
 version = "0.3.11"
 dependencies = [
  "phencord-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-stream-clips"
+version = "0.3.11"
+dependencies = [
+ "phencord-sdk",
+ "serde",
  "serde_json",
 ]
 

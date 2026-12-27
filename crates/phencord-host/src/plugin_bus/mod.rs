@@ -44,9 +44,9 @@ mod message_gates;
 mod message_page;
 mod message_page_hook;
 mod messages;
+mod mosaic_targets_hook;
 mod old_edits_hooks;
 mod own_text;
-mod mosaic_targets_hook;
 mod presence;
 mod presence_loop;
 mod relative_time_hook;
@@ -61,6 +61,7 @@ mod shiki_hook;
 #[cfg(test)] mod shiki_hook_tests;
 mod spoiler_reveal;
 mod sticker_picked_hook;
+mod stream_clips;
 pub(crate) mod telemetry;
 #[cfg(test)] mod tests_detours;
 #[cfg(test)] mod tests_gateway;
@@ -166,6 +167,12 @@ pub use spoiler_reveal::{
    record_message_channel,
    reveal_channel,
    reveal_message,
+};
+pub(crate) use stream_clips::{
+   STREAM_CLIPS_PANEL_ID,
+   STREAM_CLIPS_PLUGIN_ID,
+   clear_stream_clips,
+   set_stream_clips,
 };
 #[cfg(test)]
 pub use tests_gateway::{

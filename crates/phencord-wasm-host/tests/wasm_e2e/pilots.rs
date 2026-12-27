@@ -49,7 +49,7 @@ use crate::helpers::{
 };
 
 /// How many plugins there are.
-const PLUGINS: usize = 148;
+const PLUGINS: usize = 149;
 
 fn gw(name: &str, payload: Value, user_id: Option<&str>) -> GatewayEvent {
    GatewayEvent {
@@ -97,9 +97,9 @@ fn zero_wasmtime_discovery_loads_all_plugins_and_schemas() {
       "rejected: {:?}",
       report.rejected
    );
-   assert_eq!(report.discovered.len(), 148);
+   assert_eq!(report.discovered.len(), 149);
    let unique: BTreeSet<&str> = report.discovered.iter().map(String::as_str).collect();
-   assert_eq!(unique.len(), 148, "duplicate plugin IDs found");
+   assert_eq!(unique.len(), 149, "duplicate plugin IDs found");
    let expected: BTreeSet<&str> = EXPECTED_PILOT_IDS.iter().copied().collect();
    assert_eq!(unique, expected);
    assert!(!host.has_engine(), "scan_dir must never allocate Wasmtime");
@@ -146,7 +146,7 @@ fn zero_wasmtime_discovery_loads_all_plugins_and_schemas() {
    let bundle_plugins = bundle_json["plugins"]
       .as_array()
       .expect("plugins array in plugins-manifest.json");
-   assert_eq!(bundle_plugins.len(), 148);
+   assert_eq!(bundle_plugins.len(), 149);
 
    let keys = |id: &str| -> Vec<&str> {
       host
@@ -228,7 +228,7 @@ fn all_plugins_enable_disable_smoke() {
    let mut host = WasmPluginHost::new(backend);
    let report = host.scan_dir(&fx.pilots_dir).expect("scan plugins dir");
    assert!(report.rejected.is_empty());
-   assert_eq!(report.discovered.len(), 148);
+   assert_eq!(report.discovered.len(), 149);
 
    for id in EXPECTED_PILOT_IDS {
       host

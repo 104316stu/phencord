@@ -289,6 +289,11 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
          "floating media player hooks",
       ),
       (
+         "streamClips",
+         |s| s.stream_clips = false,
+         "the hooks for the pictures of streams",
+      ),
+      (
          "colorSighted",
          |s| s.avatar_dot = false,
          "avatar status dot hook",

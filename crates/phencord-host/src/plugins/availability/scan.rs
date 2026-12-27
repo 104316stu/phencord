@@ -88,6 +88,7 @@ pub struct ScanAvailability {
    pub embed_player:                 bool,
    pub avatar_dot:                   bool,
    pub media_pip:                    bool,
+   pub stream_clips:                 bool,
    pub relative_time:                bool,
    pub mosaic_targets:               bool,
    pub lossy_preview:                bool,
@@ -227,6 +228,7 @@ impl ScanAvailability {
          out.embed_player = ph.document_script_rva.is_some();
          out.avatar_dot = ph.wave3.has_avatar_render();
          out.media_pip = ph.wave3.has_media_pip();
+         out.stream_clips = ph.wave3.has_stream_clips();
          out.relative_time = ph.wave3.has_relative_time();
          out.mosaic_targets = ph.wave3.mosaic_targets_rva.is_some();
          out.lossy_preview = ph.wave3.lossy_preview_rva.is_some();
@@ -353,6 +355,7 @@ impl ScanAvailability {
          embed_player:                 true,
          avatar_dot:                   true,
          media_pip:                    true,
+         stream_clips:                 true,
          relative_time:                true,
          mosaic_targets:               true,
          lossy_preview:                true,

@@ -202,6 +202,9 @@ pub(super) fn apply_plugin_scan_rules(
         "pictureInPicture" if !s.media_pip => {
             push_unique(scan_missing, "the floating media player hooks");
         }
+        "streamClips" if !s.stream_clips => {
+            push_unique(scan_missing, "the hooks for the pictures of streams");
+        }
         "colorSighted" if !s.avatar_dot => {
             push_unique(scan_missing, "the avatar status dot hook");
         }

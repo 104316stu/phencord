@@ -79,6 +79,7 @@ pub(crate) struct Wave3Anchors {
    channel_list:           super::channel_list::ChannelListAnchors,
    dm_pins:                super::dm_pins::DmPinAnchors,
    server_hints:           super::server_hints::ServerHintAnchors,
+   stream_clips:           super::stream_clips::StreamClipAnchors,
    expression_view:        super::expression_view::ExpressionViewAnchors,
    relative_time:          super::relative_time::RelativeTimeAnchors,
    media_address:          super::media_address::MediaAddressAnchors,
@@ -118,6 +119,7 @@ impl Wave3Anchors {
          channel_list:           super::channel_list::ChannelListAnchors::collect(img),
          dm_pins:                super::dm_pins::DmPinAnchors::collect(img),
          server_hints:           super::server_hints::ServerHintAnchors::collect(img),
+         stream_clips:           super::stream_clips::StreamClipAnchors::collect(img),
          expression_view:        super::expression_view::ExpressionViewAnchors::collect(img),
          relative_time:          super::relative_time::RelativeTimeAnchors::collect(img),
          media_address:          super::media_address::MediaAddressAnchors::collect(img),
@@ -150,6 +152,7 @@ impl Wave3Anchors {
       self.channel_list.extend_targets(out);
       self.dm_pins.extend_targets(out);
       self.server_hints.extend_targets(out);
+      self.stream_clips.extend_targets(out);
       self.expression_view.extend_targets(out);
       self.relative_time.extend_targets(out);
       self.media_address.extend_targets(out);
@@ -319,6 +322,7 @@ pub(crate) fn locate_wave3_with_gpui(
    super::channel_list::populate_channel_list(img, &anchors.channel_list, all_refs, &mut sigs);
    super::dm_pins::populate_dm_pins(img, &anchors.dm_pins, all_refs, &mut sigs);
    super::server_hints::populate_server_hints(img, &anchors.server_hints, all_refs, &mut sigs);
+   super::stream_clips::populate_stream_clips(img, &anchors.stream_clips, all_refs, &mut sigs);
    super::old_edits::populate_old_edits(img, &mut sigs);
    sigs
 }
