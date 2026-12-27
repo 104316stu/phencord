@@ -47,7 +47,10 @@ use anyhow::{
    ensure,
 };
 use memmap2::Mmap;
-use phencord_common::private_file::write_private_atomic;
+use phencord_common::private_file::{
+   is_symlink,
+   write_private_atomic,
+};
 use sha2::{
    Digest,
    Sha256,
@@ -230,6 +233,8 @@ fn from_memory(engine: &Engine, compiled: &[u8]) -> wasmtime::Result<Component> 
 
 /// Opens the file at `path` if it still holds all that was written to it.
 fn open_whole(path: &Path) -> Result<File> {
+   // Windows has no flag for that.
+   ensure!(!is_symlink(path), "{} is a symlink", path.display());
    let mut options = File::options();
    options.read(true);
    #[cfg(unix)]

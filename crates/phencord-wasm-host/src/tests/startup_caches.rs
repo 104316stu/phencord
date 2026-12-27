@@ -394,6 +394,26 @@ fn a_file_that_cannot_be_written_leaves_the_code_in_memory() {
    let _ = fs::remove_dir_all(&code.root);
 }
 
+/// What lies there is run, and a symlink may lead to a file that others change.
+#[test]
+fn a_symlink_to_whole_code_is_not_followed() {
+   let code = Code::new("compile-cache-symlink");
+   let wasm = component_with_code(&sample_manifest("symlink"));
+   assert_eq!(code.prepare(&wasm), 1);
+   let path = code.path(&wasm);
+   let outside = code.root.join("outside");
+   fs::rename(&path, &outside).unwrap();
+   #[cfg(unix)]
+   std::os::unix::fs::symlink(&outside, &path).unwrap();
+   #[cfg(windows)]
+   if std::os::windows::fs::symlink_file(&outside, &path).is_err() {
+      // Not everybody may make one there.
+      return;
+   }
+   assert_eq!(code.load(&wasm), 2);
+   let _ = fs::remove_dir_all(&code.root);
+}
+
 /// Plugin directory with an index next to it.
 struct Plugins {
    root:  PathBuf,
