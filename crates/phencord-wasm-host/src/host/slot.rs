@@ -40,10 +40,7 @@ use phencord_sdk::{
    },
 };
 use serde::Deserialize;
-use wasmtime::{
-   Engine,
-   component::Component,
-};
+use wasmtime::component::Component;
 
 use super::{
    DiscoveredPlugin,
@@ -61,6 +58,7 @@ use crate::{
       CircuitBreaker,
       PluginHealth,
    },
+   engine::EngineRuntime,
    instance::{
       ActiveInstance,
       compile_and_audit_for_abi,
@@ -502,7 +500,7 @@ impl PluginSlot {
 
    /// Reads, checks and compiles the plugin unless that is done already. Slow;
    /// a second caller waits for the first one.
-   pub(super) fn compile(&self, engine: &Engine) -> Result<Arc<Component>, HostInitError> {
+   pub(super) fn compile(&self, runtime: &EngineRuntime) -> Result<Arc<Component>, HostInitError> {
       let mut code = lock(&self.code);
       if let Some(compiled) = &code.compiled {
          return Ok(Arc::clone(compiled));
@@ -518,7 +516,8 @@ impl PluginSlot {
             loaded_bytes.as_slice()
          },
       };
-      let compiled = compile_and_audit_for_abi(engine, bytes, self.manifest.abi_version())?;
+      let compiled =
+         compile_and_audit_for_abi(runtime, bytes, &self.sha256, self.manifest.abi_version())?;
       code.wasm_bytes = None;
       code.compiled = Some(Arc::clone(&compiled));
       Ok(compiled)

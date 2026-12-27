@@ -13,15 +13,21 @@ use std::{
    },
    sync::{
       Arc,
+      Barrier,
       Mutex,
+      atomic::Ordering,
    },
+   thread,
    time::{
       Duration,
       SystemTime,
    },
 };
 
-use phencord_common::private_file::FileStamp;
+use phencord_common::{
+   paths::sha256_bytes,
+   private_file::FileStamp,
+};
 use phencord_sdk::types::{
    Grant,
    PluginManifest,
@@ -30,7 +36,10 @@ use serde_json::{
    Value,
    json,
 };
-use wasmtime::component::Component;
+use wasmtime::{
+   Config,
+   Engine,
+};
 
 use super::{
    append_custom_section,
@@ -39,11 +48,8 @@ use super::{
    temp_dir,
 };
 use crate::{
-   engine::{
-      build_engine,
-      build_pulley_engine_with_cache,
-      open_compile_cache,
-   },
+   code_files::CodeFiles,
+   engine::build_pulley_engine,
    host::{
       ScanReport,
       WasmPluginHost,
@@ -57,12 +63,25 @@ use crate::{
 
 /// Component with one core function, so there is code to compile.
 fn component_with_code(manifest: &PluginManifest) -> Vec<u8> {
-   let core = [
+   component_with_data(manifest, 0)
+}
+
+/// The same with `len` bytes of data, which are part of the compiled plugin.
+fn component_with_data(manifest: &PluginManifest, len: usize) -> Vec<u8> {
+   let mut core = vec![
       0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, // core module header
       0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type section: () -> ()
       0x03, 0x02, 0x01, 0x00, // function section: 1 func of type 0
+      0x05, 0x03, 0x01, 0x00, 0x10, // memory section: 16 pages
       0x0A, 0x04, 0x01, 0x02, 0x00, 0x0B, // code section: 1 empty body
    ];
+   let mut data = vec![0x01, 0x00, 0x41, 0x00, 0x0B]; // one segment at 0
+   push_leb_u32(&mut data, len);
+   data.extend((0..len).map(|i| i as u8));
+   core.push(0x0B);
+   push_leb_u32(&mut core, data.len());
+   core.extend(data);
+
    let mut wasm = vec![0x00, 0x61, 0x73, 0x6D, 0x0D, 0x00, 0x01, 0x00, 0x01];
    push_leb_u32(&mut wasm, core.len());
    wasm.extend_from_slice(&core);
@@ -74,69 +93,254 @@ fn component_with_code(manifest: &PluginManifest) -> Vec<u8> {
    wasm
 }
 
-/// Files under `dir` holding compiled code, without the usage statistics.
-fn compiled_files(dir: &Path) -> Vec<PathBuf> {
-   let mut found = Vec::new();
-   let mut queue = vec![dir.join("modules")];
-   while let Some(next) = queue.pop() {
-      for entry in fs::read_dir(next).into_iter().flatten() {
-         let path = entry.unwrap().path();
-         if path.is_dir() {
-            queue.push(path);
-         } else if path.extension().is_none() {
-            found.push(path);
-         }
-      }
-   }
-   found
+/// Compiled plugins in a directory of their own, as one process sees them.
+struct Code {
+   root:   PathBuf,
+   files:  CodeFiles,
+   engine: Engine,
 }
 
-#[test]
-fn compiled_component_is_loaded_from_the_cache_next_time() {
-   let root = temp_dir("compile-cache");
-   let dir = root.join("cache/wasmtime");
-   let wasm = component_with_code(&sample_manifest("cached"));
+impl Code {
+   fn new(label: &str) -> Self {
+      Self::of_a_process(temp_dir(label))
+   }
 
-   let cold = open_compile_cache(&dir).unwrap();
-   let engine = build_engine(Some(cold.clone())).unwrap();
-   Component::from_binary(&engine, &wasm).unwrap();
-   assert_eq!((cold.cache_hits(), cold.cache_misses()), (0, 1));
-   let files = compiled_files(&dir);
-   assert_eq!(files.len(), 1);
+   fn of_a_process(root: PathBuf) -> Self {
+      Self {
+         files: CodeFiles::open(&root.join("cache/plugin-code")).unwrap(),
+         engine: build_pulley_engine().unwrap(),
+         root,
+      }
+   }
+
+   /// A new process has a new engine and the same directory.
+   fn next_process(&self) -> Self {
+      Self::of_a_process(self.root.clone())
+   }
+
+   /// Loads the plugin, and says how many were compiled until then.
+   fn load(&self, wasm: &[u8]) -> usize {
+      let loaded = self.files.load(&self.engine, wasm, &sha256_bytes(wasm));
+      drop(loaded.unwrap());
+      self.compiled()
+   }
+
+   /// The same without running it.
+   fn prepare(&self, wasm: &[u8]) -> usize {
+      let prepared = self.files.prepare(&self.engine, wasm, &sha256_bytes(wasm));
+      prepared.unwrap();
+      self.compiled()
+   }
+
+   fn compiled(&self) -> usize {
+      self.files.compiled.load(Ordering::Relaxed)
+   }
+
+   fn path(&self, wasm: &[u8]) -> PathBuf {
+      self.files.path(&self.engine, &sha256_bytes(wasm))
+   }
+}
+
+fn number_of_files(dir: &Path) -> usize {
+   fs::read_dir(dir).unwrap().count()
+}
+
+/// Makes `path` look as if it had been changed so long ago.
+fn set_age(path: &Path, age: Duration) -> SystemTime {
+   let changed = SystemTime::now() - age;
+   let file = fs::File::options().write(true).open(path).unwrap();
+   file.set_modified(changed).unwrap();
+   fs::metadata(path).unwrap().modified().unwrap()
+}
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[test]
+fn compiled_component_is_loaded_from_its_file_next_time() {
+   let code = Code::new("compile-cache");
+   let wasm = component_with_code(&sample_manifest("cached"));
+   assert_eq!(code.load(&wasm), 1);
+   assert_eq!(code.load(&wasm), 1);
+   let path = code.path(&wasm);
    #[cfg(unix)]
    {
       use std::os::unix::fs::PermissionsExt;
-      let mode = fs::metadata(&dir).unwrap().permissions().mode();
-      assert_eq!(mode & 0o777, 0o700);
+      let mode = |path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+      assert_eq!(mode(path.parent().unwrap()), 0o700);
+      assert_eq!(mode(&path), 0o600);
    }
+   assert_eq!(number_of_files(path.parent().unwrap()), 1);
 
-   // A new process has a new engine and the same directory.
-   let warm = open_compile_cache(&dir).unwrap();
-   let engine = build_engine(Some(warm.clone())).unwrap();
-   Component::from_binary(&engine, &wasm).unwrap();
-   assert_eq!((warm.cache_hits(), warm.cache_misses()), (1, 0));
+   let next = code.next_process();
+   assert_eq!(next.load(&wasm), 0);
+   // Another version of the plugin is another plugin.
+   let manifest = PluginManifest {
+      version: "9.9.9".to_owned(),
+      ..sample_manifest("cached")
+   };
+   assert_eq!(next.load(&component_with_code(&manifest)), 1);
+   assert_eq!(number_of_files(path.parent().unwrap()), 2);
+   let _ = fs::remove_dir_all(&code.root);
+}
 
-   // Damaged code is compiled again and replaced.
-   fs::write(&files[0], b"not compiled code").unwrap();
-   let damaged = open_compile_cache(&dir).unwrap();
-   let engine = build_engine(Some(damaged.clone())).unwrap();
-   Component::from_binary(&engine, &wasm).unwrap();
-   assert_eq!((damaged.cache_hits(), damaged.cache_misses()), (0, 1));
-   Component::from_binary(&engine, &wasm).unwrap();
-   assert_eq!((damaged.cache_hits(), damaged.cache_misses()), (1, 1));
-
-   let _ = fs::remove_dir_all(&root);
+/// macOS gives a program 256 open files, and Discord needs a hundred itself.
+#[cfg(unix)]
+#[test]
+fn no_file_stays_open_while_its_plugin_runs() {
+   use std::os::unix::fs::MetadataExt;
+   let code = Code::new("compile-cache-open");
+   let wasm = component_with_code(&sample_manifest("open"));
+   let load = |code: &Code| {
+      let loaded = code.files.load(&code.engine, &wasm, &sha256_bytes(&wasm));
+      loaded.unwrap()
+   };
+   let path = code.path(&wasm);
+   let times_open = || {
+      let file = fs::metadata(&path).unwrap();
+      let is_it = |entry: &fs::DirEntry| {
+         let open = fs::metadata(entry.path());
+         open.is_ok_and(|open| (open.ino(), open.len()) == (file.ino(), file.len()))
+      };
+      let open = fs::read_dir("/dev/fd").unwrap().flatten();
+      open.filter(is_it).count()
+   };
+   let next = code.next_process();
+   let _running = [load(&code), load(&next)];
+   assert_eq!(times_open(), 0);
+   let _open = fs::File::open(&path).unwrap();
+   assert_eq!(times_open(), 1, "this is how it would look");
+   let _ = fs::remove_dir_all(&code.root);
 }
 
 #[test]
-fn unusable_cache_directory_only_turns_the_cache_off() {
+fn damaged_code_is_compiled_again_and_replaced() {
+   let code = Code::new("compile-cache-damaged");
+   let wasm = component_with_data(&sample_manifest("damaged"), 200_000);
+   assert_eq!(code.prepare(&wasm), 1);
+   let path = code.path(&wasm);
+   let good = fs::read(&path).unwrap();
+   let len = good.len();
+   let changed_at = |at: usize| {
+      let mut bytes = good.clone();
+      bytes[at] ^= 1;
+      bytes
+   };
+   let damaged = [
+      changed_at(0),
+      changed_at(len / 2),
+      changed_at(len - 33),
+      changed_at(len - 1),
+      good[..len - 1].to_vec(),
+      good[..len / 2].to_vec(),
+      good[..20].to_vec(),
+      Vec::new(),
+      [&good[..], b"more"].concat(),
+   ];
+   for (at, bytes) in damaged.iter().enumerate() {
+      fs::write(&path, bytes).unwrap();
+      assert_eq!(code.prepare(&wasm), 2 + at, "damage {at} is not seen");
+      assert!(fs::read(&path).unwrap() == good, "damage {at} stays");
+   }
+   assert_eq!(code.prepare(&wasm), 10);
+   fs::write(&path, &damaged[1]).unwrap();
+   assert_eq!(code.load(&wasm), 11);
+   assert_eq!(code.next_process().load(&wasm), 0);
+   let _ = fs::remove_dir_all(&code.root);
+}
+
+#[test]
+fn an_engine_with_other_settings_has_files_of_its_own() {
+   let code = Code::new("compile-cache-settings");
+   let mut other = code.next_process();
+   let mut settings = Config::new();
+   settings.target("pulley64").unwrap();
+   other.engine = Engine::new(&settings).unwrap();
+   let wasm = component_with_code(&sample_manifest("settings"));
+   assert_eq!(other.prepare(&wasm), 1);
+   assert_ne!(code.path(&wasm), other.path(&wasm));
+
+   // Under the wrong name its code is whole, and still not run.
+   fs::copy(other.path(&wasm), code.path(&wasm)).unwrap();
+   assert_eq!(code.load(&wasm), 1);
+   let _ = fs::remove_dir_all(&code.root);
+}
+
+#[test]
+fn two_threads_load_the_same_plugin() {
+   let code = Code::new("compile-cache-race");
+   let wasm = component_with_code(&sample_manifest("race"));
+   let barrier = Barrier::new(2);
+   thread::scope(|scope| {
+      for _ in 0..2 {
+         scope.spawn(|| {
+            barrier.wait();
+            code.load(&wasm);
+         });
+      }
+   });
+   assert_eq!(code.next_process().load(&wasm), 0);
+   assert_eq!(number_of_files(code.path(&wasm).parent().unwrap()), 1);
+   let _ = fs::remove_dir_all(&code.root);
+}
+
+#[test]
+fn unused_code_goes_after_two_weeks_or_above_the_size_limit() {
+   let code = Code::new("compile-cache-prune");
+   let made = ["a", "b", "c", "d"].map(|id| {
+      let wasm = component_with_code(&sample_manifest(id));
+      code.prepare(&wasm);
+      code.path(&wasm)
+   });
+   let ages = [15 * DAY, 13 * DAY, 2 * DAY, HOUR];
+   for (path, age) in made.iter().zip(ages) {
+      set_age(path, age);
+   }
+   let len = |path: &PathBuf| fs::metadata(path).unwrap().len();
+   let limit = len(&made[2]) + len(&made[3]);
+   let there_after = |limit| {
+      code.files.prune(limit);
+      made.each_ref().map(|path| path.exists())
+   };
+   assert_eq!(there_after(u64::MAX), [false, true, true, true]);
+   assert_eq!(there_after(limit), [false, false, true, true]);
+   assert_eq!(there_after(limit - 1), [false, false, false, true]);
+   let _ = fs::remove_dir_all(&code.root);
+}
+
+#[test]
+fn code_in_use_is_marked_once_a_day() {
+   let code = Code::new("compile-cache-marked");
+   let wasm = component_with_code(&sample_manifest("marked"));
+   code.prepare(&wasm);
+   let path = code.path(&wasm);
+   let changed = || fs::metadata(&path).unwrap().modified().unwrap();
+
+   let an_hour_ago = set_age(&path, HOUR);
+   assert_eq!(code.next_process().load(&wasm), 0);
+   assert_eq!(changed(), an_hour_ago);
+   set_age(&path, 13 * DAY);
+   assert_eq!(code.next_process().load(&wasm), 0);
+   assert!(changed() > an_hour_ago);
+   let _ = fs::remove_dir_all(&code.root);
+}
+
+#[test]
+fn unusable_code_directory_only_turns_the_cache_off() {
    let root = temp_dir("compile-cache-off");
    let wasm = component_with_code(&sample_manifest("uncached"));
+   let runs_with = |dir: &Path| {
+      assert!(CodeFiles::open(dir).is_err());
+      let mut host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
+      host.set_cache_dir(dir.to_path_buf());
+      host.register_wasm_bytes(wasm.clone()).unwrap();
+      // It has no exports, so it is compiled and then fails to start.
+      let started = host.enable_plugin("uncached");
+      assert!(matches!(started, Err(HostInitError::Trap(_))));
+   };
    let file = root.join("file");
    fs::write(&file, b"keep").unwrap();
-   assert!(open_compile_cache(&file).is_err());
-   let engine = build_pulley_engine_with_cache(Some(&file)).unwrap();
-   Component::from_binary(&engine, &wasm).unwrap();
+   runs_with(&file);
    assert_eq!(fs::read(&file).unwrap(), b"keep");
 
    #[cfg(unix)]
@@ -145,12 +349,31 @@ fn unusable_cache_directory_only_turns_the_cache_off() {
       fs::create_dir(&target).unwrap();
       let link = root.join("link");
       std::os::unix::fs::symlink(&target, &link).unwrap();
-      assert!(open_compile_cache(&link).is_err());
-      let engine = build_pulley_engine_with_cache(Some(&link)).unwrap();
-      Component::from_binary(&engine, &wasm).unwrap();
-      assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+      runs_with(&link);
+      assert_eq!(number_of_files(&target), 0);
    }
    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_file_that_cannot_be_written_leaves_the_code_in_memory() {
+   let code = Code::new("compile-cache-unwritten");
+   let wasm = component_with_code(&sample_manifest("unwritten"));
+   let path = code.path(&wasm);
+   fs::create_dir(&path).unwrap();
+   assert_eq!(code.load(&wasm), 1, "once is enough");
+   assert!(path.is_dir());
+
+   #[cfg(unix)]
+   {
+      let outside = code.root.join("outside");
+      fs::write(&outside, b"keep").unwrap();
+      fs::remove_dir(&path).unwrap();
+      std::os::unix::fs::symlink(&outside, &path).unwrap();
+      assert_eq!(code.load(&wasm), 2);
+      assert_eq!(fs::read(&outside).unwrap(), b"keep");
+   }
+   let _ = fs::remove_dir_all(&code.root);
 }
 
 /// Plugin directory with an index next to it.
@@ -458,7 +681,7 @@ fn one_file_in_two_directories_uses_one_entry() {
 #[test]
 fn host_compiles_into_the_configured_directory() {
    let plugins = Plugins::new("host-cache-dir");
-   let cache = plugins.root.join("wasmtime");
+   let cache = plugins.root.join("cache");
    plugins.write("a.wasm", &sample_manifest("alpha"));
    let (mut host, _) = plugins.start();
    host.set_cache_dir(cache.clone());
@@ -468,13 +691,35 @@ fn host_compiles_into_the_configured_directory() {
    );
    // The component has no exports, it compiles and then fails to instantiate.
    assert!(host.enable_plugin("alpha").is_err());
-   assert_eq!(compiled_files(&cache).len(), 1);
+   assert_eq!(number_of_files(&cache), 1);
+}
+
+#[test]
+fn unused_code_goes_once_all_plugins_have_started() {
+   let plugins = Plugins::new("host-cache-prune");
+   let cache = plugins.root.join("cache");
+   for id in ["alpha", "beta"] {
+      plugins.write(&format!("{id}.wasm"), &sample_manifest(id));
+   }
+   let (mut host, _) = plugins.start();
+   host.set_cache_dir(cache.clone());
+   host.choose(&BTreeSet::from(["alpha", "beta"].map(str::to_owned)));
+   fs::create_dir(&cache).unwrap();
+   let unused = cache.join("unused.cwasm");
+   fs::write(&unused, b"code").unwrap();
+   set_age(&unused, 30 * DAY);
+
+   assert_eq!(host.start_chosen(1, || false), 1);
+   assert!(unused.exists(), "it may be the file of the other one");
+   assert_eq!(host.start_chosen(1, || true), 1);
+   assert!(!unused.exists());
+   assert_eq!(number_of_files(&cache), 2);
 }
 
 #[test]
 fn precompiled_components_are_loaded_from_the_cache_next_time() {
    let plugins = Plugins::new("precompile");
-   let cache = plugins.root.join("wasmtime");
+   let cache = plugins.root.join("cache");
    let builtin = plugins.root.join("builtin");
    fs::create_dir_all(&builtin).unwrap();
    for id in ["alpha", "beta", "gamma", "off"] {
@@ -513,13 +758,17 @@ fn precompiled_components_are_loaded_from_the_cache_next_time() {
       seen
    };
    assert_eq!(compile("2.0.0", true), [(1, 3), (2, 3), (3, 3)]);
-   assert_eq!(compiled_files(&cache).len(), 3);
-   let next_start = open_compile_cache(&cache).unwrap();
-   let engine = build_engine(Some(next_start.clone())).unwrap();
+   assert_eq!(number_of_files(&cache), 3);
+   let next_start = CodeFiles::open(&cache).unwrap();
+   let engine = build_pulley_engine().unwrap();
+   let updated = update("2.0.0");
    for id in ["alpha", "beta", "gamma"] {
-      Component::from_binary(&engine, &update("2.0.0")[id]).unwrap();
+      let bytes = &updated[id];
+      next_start
+         .load(&engine, bytes, &sha256_bytes(bytes))
+         .unwrap();
    }
-   assert_eq!(next_start.cache_hits(), 3);
+   assert_eq!(next_start.compiled.load(Ordering::Relaxed), 0);
 
    // Told to stop, no thread takes another one.
    assert!(compile("3.0.0", false).len() <= 2);
