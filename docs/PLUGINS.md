@@ -28,7 +28,7 @@ A few Vencord plugins are missing because Discord now does the same on its own, 
 
 ✓ works, *part* partly works, - does not work there. Windows and Linux here mean standard 64-bit PCs. On Windows on ARM and Linux on ARM, Phencord has no settings pages yet, so plugins cannot be turned on there.
 
-The list was written from the code of each plugin and checked against Discord 2.0.102043. On Windows we also tried all of them in Discord, except some that only make sounds, need a real call or work in other programs, and on a Mac with Apple Silicon we tried most of them too. Nobody has tried every plugin on every system, and on an Intel Mac nobody has tried any yet. If one behaves differently for you, please [open an issue](https://github.com/aerosstube/phencord/issues/new/choose).
+The list was written from the code of each plugin and checked against Discord 2.0.102170. On Windows we also tried all of them in Discord, except some that only make sounds, need a real call or work in other programs, and on a Mac with Apple Silicon we tried most of them too. Nobody has tried every plugin on every system, and on an Intel Mac nobody has tried any yet. If one behaves differently for you, please [open an issue](https://github.com/aerosstube/phencord/issues/new/choose).
 
 ## Reading chat
 

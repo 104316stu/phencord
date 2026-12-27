@@ -1,6 +1,6 @@
 # Phencord — Agent & Developer Guide
 
-Phencord is a cross-platform (`macOS arm64 + x86_64`, `Windows x86_64 + arm64`, `Linux x86_64 + arm64`) native Rust mod loader for **Discord Phoenix** (currently shipped on the `Discord Development` channel). It injects a thin native library (`libphencord.dylib` / `phencord.dll` / `libphencord.so`) into the GPUI-based Discord binary, delegates runtime logic to `phencord-host`, renders native Vencord-style Settings tabs directly inside Discord's GPUI tree, runs **141 built-in plugins** (native `FakeNitro` plus **140** sandboxed WebAssembly Component plugins via Wasmtime/Pulley64), applies `.theme.css` themes onto `ManaTheme`, and renders a zero-idle native wallpaper backdrop (Metal on macOS, Win32 on Windows).
+Phencord is a cross-platform (`macOS arm64 + x86_64`, `Windows x86_64 + arm64`, `Linux x86_64 + arm64`) native Rust mod loader for **Discord Phoenix** (Discord's `Stable` channel, the only one that is supported since v0.3.13). It injects a thin native library (`libphencord.dylib` / `phencord.dll` / `libphencord.so`) into the GPUI-based Discord binary, delegates runtime logic to `phencord-host`, renders native Vencord-style Settings tabs directly inside Discord's GPUI tree, runs **141 built-in plugins** (native `FakeNitro` plus **140** sandboxed WebAssembly Component plugins via Wasmtime/Pulley64), applies `.theme.css` themes onto `ManaTheme`, and renders a zero-idle native wallpaper backdrop (Metal on macOS, Win32 on Windows).
 
 > `CLAUDE.md` and `GEMINI.md` are symlinks to this file. Keep all repository-wide instructions here so every AI agent reads the exact same source of truth.
 
@@ -133,6 +133,7 @@ WASM plugin toolchain & SDK:
 
 ### macOS Keychain / Hot-Swap Rule
 - **NEVER re-sign `/Applications/Discord Development.app`** and **NEVER run `phencord install --app "/Applications/Discord Development.app"`** against an already-patched dev install. Re-signing the main app bundle changes its CDHash and triggers a blocking macOS `SecurityAgent` Keychain password prompt.
+- A copy that was installed with v0.3.13 or later is called `/Applications/Discord Phoenix.app` and has `Contents/MacOS/Discord` inside. The same rules apply to it.
 - **NEVER modify `/Applications/Discord.app` or `~/Library/Application Support/Vencord`.**
 - To deploy a freshly built `libphencord.dylib` during local macOS testing, hot-swap **only** the dylib and verify `SECURITY_AGENT=false`:
 
@@ -197,7 +198,7 @@ cargo check --target x86_64-apple-darwin --workspace
 
 # 5. Release build + live Discord Phoenix signature verification
 cargo build --release --workspace
-./target/release/phencord check --app "/Applications/Discord Development.app"
+./target/release/phencord check   # add --app <path> for a Discord in another place
 
 # 6. Verify embedded standalone installer cfg compiles cleanly
 PHENCORD_EMBED_LOADER_PATH="$PWD/target/release/libphencord.dylib" \

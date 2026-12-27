@@ -31,7 +31,7 @@ Phencord keeps its settings, themes, plugins and log in one folder.
 | `backgrounds` | Wallpapers, built-in theme backdrops and theme decorations |
 | `plugins` | Your own `.wasm` plugins. The built-in ones are in `plugins/builtin` |
 | `logs/phencord.log` | What Phencord did, with the newest lines at the end |
-| `phoenix` | The Discord that the installer downloaded, on Windows and Linux. On macOS it is `Discord Development.app` in Applications |
+| `phoenix` | The Discord that the installer downloaded, on Windows and Linux. On macOS it is `Discord Phoenix.app` in Applications, or `Discord Development.app` if you had Phencord before version 0.3.13 |
 
 The Phencord, Plugins and Themes pages in the settings have buttons that open these folders.
 
@@ -120,9 +120,9 @@ Outside the holidays, or after taking it off, you can turn **New Year** on or of
 
 ## Remove everything
 
-1. In the installer, choose **More**, then **Uninstall**. This takes Phencord out of Discord Phoenix. On Windows it also takes Discord Development out of the Start menu and the list of installed apps.
+1. In the installer, choose **More**, then **Uninstall**. This takes Phencord out of Discord Phoenix. On Windows it also takes Discord Phoenix out of the Start menu and the list of installed apps.
 2. Delete the [Phencord folder](#files-and-folders). It holds your settings, your themes, your own plugins and the log. On Windows and Linux it also holds the downloaded Discord Phoenix.
-3. On macOS, move **Discord Development** and **Phencord Installer** from Applications to the Trash. Then open **Keychain Access** and delete the certificate **Phencord Local Signer** with its key.
+3. On macOS, move **Discord Phoenix** (**Discord Development** if you had Phencord before version 0.3.13) and **Phencord Installer** from Applications to the Trash. Then open **Keychain Access** and delete the certificate **Phencord Local Signer** with its key.
 4. If you used the terminal command, delete the shortcuts **Phencord** and **Phencord (Safe Mode)** from the Start menu on Windows, or the folder `~/.local/opt/phencord` on Linux.
 
 To keep Discord Phoenix without Phencord on a Mac, replace the changed copy with a fresh one from Discord after the first step.

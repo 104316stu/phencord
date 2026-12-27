@@ -14,7 +14,7 @@
 cargo build --release --bin phencord
 ./target/release/phencord check
 # или конкретный бинарник
-./target/release/phencord check --app "/Applications/Discord Development.app/Contents/MacOS/Discord Development"
+./target/release/phencord check --app "/Applications/Discord Phoenix.app/Contents/MacOS/Discord"
 ```
 
 На **Windows (PowerShell)**:
@@ -73,7 +73,7 @@ cargo build --release --bin phencord
 
 ```bash
 lldb -b \
-  -o "target create --no-dependents -a arm64 '/Applications/Discord Development.app/Contents/MacOS/Discord Development'" \
+  -o "target create --no-dependents -a arm64 '/Applications/Discord Phoenix.app/Contents/MacOS/Discord'" \
   -o "disassemble -s 0x10dac2000 -c 60"
 ```
 
@@ -82,7 +82,7 @@ lldb -b \
 ```python
 import struct
 
-path = "/Applications/Discord Development.app/Contents/MacOS/Discord Development"
+path = "/Applications/Discord Phoenix.app/Contents/MacOS/Discord"
 with open(path, "rb") as f:
     hdr = f.read(4096)
     ncmds = struct.unpack_from("<I", hdr, 16)[0]
