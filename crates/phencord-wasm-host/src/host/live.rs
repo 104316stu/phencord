@@ -36,6 +36,7 @@ use wasmtime::component::Component;
 
 use super::{
    PluginSource,
+   discovery::sha256_bytes,
    discovery_index,
    drawn::{
       Drawn,
@@ -53,6 +54,7 @@ use super::{
 use crate::{
    backend::HostBackend,
    breaker::BreakerOutcome,
+   code_files::SIZE_LIMIT,
    engine::{
       EngineRuntime,
       EpochWatchdog,
@@ -213,11 +215,16 @@ impl LivePlugins {
          }
          stopped.store(true, Ordering::Relaxed);
       });
+      let files = self.runtime.get().and_then(|r| r.code_files.as_ref());
+      // Whoever has not started yet still needs a file.
+      if let Some(files) = files.filter(|_| tried > 0 && tried == chosen.len()) {
+         files.prune(SIZE_LIMIT);
+      }
       tried
    }
 
    fn compile(&self, slot: &PluginSlot) -> Result<Arc<Component>, HostInitError> {
-      slot.compile(&self.ensure_runtime()?.engine)
+      slot.compile(self.ensure_runtime()?)
    }
 
    /// Compiles the built-in plugins in use as `update` brings them, by id, on
@@ -242,9 +249,9 @@ impl LivePlugins {
          return Ok(());
       }
       let runtime = self.ensure_runtime()?;
-      if !runtime.keeps_code {
+      let Some(files) = &runtime.code_files else {
          return Ok(());
-      }
+      };
       let engine = &runtime.engine;
       let components: Vec<Vec<u8>> = update.into_values().collect();
       let next = AtomicUsize::new(0);
@@ -255,7 +262,7 @@ impl LivePlugins {
          || {
             while let Some(wasm) = components.get(next.fetch_add(1, Ordering::Relaxed)) {
                // The version that runs it reports the error.
-               let _ = Component::from_binary(engine, wasm);
+               let _ = files.prepare(engine, wasm, &sha256_bytes(wasm));
                let done = done.fetch_add(1, Ordering::Relaxed) + 1;
                if !go_on(done, components.len()) {
                   next.store(components.len(), Ordering::Relaxed);

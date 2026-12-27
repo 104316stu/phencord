@@ -4,7 +4,10 @@ use std::{
       c_void,
    },
    ptr,
+   sync::Arc,
 };
+
+use phencord_common::BackdropFit;
 
 use super::{
    objc::{
@@ -22,11 +25,14 @@ use super::{
 use crate::{
    Placement,
    host_window,
+   wallpaper::Wallpaper,
 };
 
 pub(super) struct WindowProbe {
    pub(super) device:    Id,
    pub(super) enable:    bool,
+   pub(super) wallpaper: Option<Arc<Wallpaper>>,
+   pub(super) fit:       BackdropFit,
    /// Whether it snows in front of the wallpaper.
    pub(super) snow:      bool,
    /// Retained (+1) `CAMetalLayer` handed back to `render_worker`; caller MUST
@@ -34,6 +40,7 @@ pub(super) struct WindowProbe {
    pub(super) layer:     Id,
    /// The window `layer` lies in, as [`host_window`] knows it.
    pub(super) window:    usize,
+   /// How many pixels the window has. The picture of the layer may have less.
    pub(super) width_px:  u32,
    pub(super) height_px: u32,
    /// True when this probe put the `NSView` with the wallpaper into a window
@@ -275,9 +282,13 @@ pub(super) extern "C" fn sync_backdrop_view_on_main(raw: *mut c_void) {
       };
       let w_px = (bounds.size.width * scale).round().max(1.0) as u32;
       let h_px = (bounds.size.height * scale).round().max(1.0) as u32;
+      let window_size = [w_px, h_px];
+      let [width, height] = probe.wallpaper.as_ref().map_or(window_size, |wallpaper| {
+         wallpaper.pixels_for(window_size, probe.fit)
+      });
       let drawable_size = CGSize {
-         width:  w_px as f64,
-         height: h_px as f64,
+         width:  width as f64,
+         height: height as f64,
       };
       msg_send!(layer, sel(c"setDrawableSize:"); (drawable_size, CGSize) => ());
       msg_send!(layer, sel(c"setContentsScale:"); (scale, f64) => ());

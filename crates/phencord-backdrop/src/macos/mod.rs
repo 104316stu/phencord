@@ -22,7 +22,10 @@ use std::{
       OnceLock,
       PoisonError,
    },
-   time::Duration,
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use anyhow::Result;
@@ -34,6 +37,7 @@ pub(crate) use snow::{
 
 use self::{
    metal::{
+      MetalContext,
       draw_once,
       init_metal,
       upload_texture,
@@ -53,10 +57,11 @@ use crate::{
    Placement,
    host_window,
    picture::DecodedImage,
+   wallpaper::Wallpaper,
 };
 
 struct SharedJob {
-   image:       Option<Arc<DecodedImage>>,
+   wallpaper:   Option<Arc<Wallpaper>>,
    config:      BackdropConfig,
    generation:  u64,
    enabled:     bool,
@@ -76,7 +81,7 @@ fn worker_state() -> Arc<WorkerState> {
       .get_or_init(|| {
          let state = Arc::new(WorkerState {
             mu: Mutex::new(SharedJob {
-               image:       None,
+               wallpaper:   None,
                config:      BackdropConfig::default(),
                generation:  0,
                enabled:     false,
@@ -93,13 +98,13 @@ fn worker_state() -> Arc<WorkerState> {
       .clone()
 }
 
-pub fn update(image: DecodedImage, config: BackdropConfig) -> Result<()> {
+pub fn update(wallpaper: Wallpaper, config: BackdropConfig) -> Result<()> {
    if !config.dim.is_finite() || !config.blur.is_finite() || !config.surface_opacity.is_finite() {
       anyhow::bail!("backdrop config contains non-finite float value");
    }
    let st = worker_state();
    let mut g = st.mu.lock().unwrap_or_else(PoisonError::into_inner);
-   g.image = Some(Arc::new(image));
+   g.wallpaper = Some(Arc::new(wallpaper));
    g.config = config;
    g.enabled = true;
    g.generation = g.generation.wrapping_add(1);
@@ -111,7 +116,7 @@ pub fn disable() {
    if let Some(st) = WORKER.get() {
       let mut g = st.mu.lock().unwrap_or_else(PoisonError::into_inner);
       g.enabled = false;
-      g.image = None;
+      g.wallpaper = None;
       g.generation = g.generation.wrapping_add(1);
       st.cv.notify_all();
    }
@@ -119,13 +124,16 @@ pub fn disable() {
 }
 
 pub(crate) fn shown_picture() -> Option<(Arc<DecodedImage>, BackdropConfig)> {
-   let shared = WORKER
-      .get()?
-      .mu
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-   let picture = shared.image.clone().filter(|_| shared.enabled)?;
-   Some((picture, shared.config.clone()))
+   let (wallpaper, config) = {
+      let shared = WORKER
+         .get()?
+         .mu
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      let wallpaper = shared.wallpaper.clone().filter(|_| shared.enabled)?;
+      (wallpaper, shared.config.clone())
+   };
+   Some((wallpaper.picture()?, config))
 }
 
 pub(crate) fn show_through(switch: &mut dyn FnMut(bool)) -> Placement {
@@ -159,7 +167,7 @@ fn render_worker(state: Arc<WorkerState>) {
       // render iteration.
       let _pool = unsafe { AutoreleasePool::new() };
 
-      let (enabled, image, cfg, gen) = {
+      let (enabled, wallpaper, cfg, gen) = {
          let guard = state.mu.lock().unwrap_or_else(PoisonError::into_inner);
          let retrying_same = needs_backoff && guard.generation == last_attempted_gen;
          let is_idle = guard.generation == last_drawn_gen || retrying_same;
@@ -182,7 +190,7 @@ fn render_worker(state: Arc<WorkerState>) {
          guard.has_to_move = false;
          (
             guard.enabled,
-            guard.image.clone(),
+            guard.wallpaper.clone(),
             guard.config.clone(),
             guard.generation,
          )
@@ -192,6 +200,8 @@ fn render_worker(state: Arc<WorkerState>) {
       let mut probe = WindowProbe {
          device:    metal.device,
          enable:    enabled,
+         wallpaper: wallpaper.clone(),
+         fit:       cfg.fit,
          snow:      cfg.snow,
          layer:     ptr::null_mut(),
          window:    0,
@@ -212,22 +222,15 @@ fn render_worker(state: Arc<WorkerState>) {
       // even on early paths.
       let layer_guard = OwnedId(probe.layer);
 
-      if !enabled || image.is_none() {
+      let Some(wallpaper) = wallpaper.filter(|_| enabled) else {
          crate::set_drawn(false);
+         metal.forget_texture();
          last_drawn_gen = gen;
          last_size = (0, 0);
          last_layer = LastLayer(0);
          drop(layer_guard);
          continue;
-      }
-
-      if let Some(ref img) = image {
-         // SAFETY: `metal` is exclusively owned by this worker thread and
-         // `_pool` is active.
-         if metal.uploaded_gen != gen && unsafe { upload_texture(&mut metal, img) } {
-            metal.uploaded_gen = gen;
-         }
-      }
+      };
 
       let size = (probe.width_px, probe.height_px);
       let layer_ptr = layer_guard.get() as usize;
@@ -241,7 +244,10 @@ fn render_worker(state: Arc<WorkerState>) {
          !layer_guard.is_null() && (in_new_window || gen != last_drawn_gen || size != last_size);
       // SAFETY: `layer_guard` retains a valid `CAMetalLayer`, `metal` is
       // initialized, and `_pool` is active.
-      if needs_draw && unsafe { draw_once(&metal, layer_guard.get(), size.0, size.1, &cfg) } {
+      let is_drawn = needs_draw
+         && has_texture(&mut metal, &wallpaper, gen)
+         && unsafe { draw_once(&metal, layer_guard.get(), size.0, size.1, &cfg) };
+      if is_drawn {
          host_window::host().arrived(probe.window);
          if in_new_window {
             crate::set_drawn_behind_new_window();
@@ -256,7 +262,28 @@ fn render_worker(state: Arc<WorkerState>) {
          needs_backoff = true;
       }
       drop(layer_guard);
+      let now = Instant::now();
+      metal.rest(now);
+      wallpaper.rest(now);
    }
+}
+
+/// Whether the graphics card has the `wallpaper`, it gets it if need be. Must
+/// run inside of an autorelease pool.
+fn has_texture(metal: &mut MetalContext, wallpaper: &Wallpaper, gen: u64) -> bool {
+   if metal.uploaded_gen != gen {
+      let Some(picture) = wallpaper.picture() else {
+         return false;
+      };
+      // SAFETY: `metal` belongs to the calling worker thread, which holds a
+      // pool.
+      if !unsafe { upload_texture(metal, &picture) } {
+         return false;
+      }
+      metal.uploaded_gen = gen;
+   }
+   metal.used = Instant::now();
+   true
 }
 
 /// Address of the layer the last frame went to, `0` for none. Every window gets
@@ -285,6 +312,10 @@ mod tests {
       },
       objc::AutoreleasePool,
       *,
+   };
+   use crate::{
+      picture::png_of,
+      wallpaper::KEPT_FOR,
    };
 
    #[test]
@@ -328,6 +359,38 @@ mod tests {
       // SAFETY: `upload_texture` checks `img.rgba.len() >= min_bytes` before
       // Metal FFI calls.
       assert!(!unsafe { upload_texture(&mut ctx, &truncated) });
+   }
+
+   #[test]
+   fn the_graphics_card_gets_a_forgotten_wallpaper_again() {
+      // SAFETY: an owned Metal context, dropped at the end of the test.
+      let Some(mut metal) = (unsafe { init_metal() }) else {
+         assert!(std::env::var_os("CI").is_some(), "this Mac has Metal");
+         return;
+      };
+      // SAFETY: pushed and popped on the thread of the test.
+      let _pool = unsafe { AutoreleasePool::new() };
+      let name = format!("phencord-texture-{}.png", std::process::id());
+      let path = std::env::temp_dir().join(name);
+      std::fs::write(&path, png_of(&[9; 4 * 4 * 3], [4, 3]).unwrap()).unwrap();
+      let wallpaper = Wallpaper::load(&path).unwrap();
+      assert!(has_texture(&mut metal, &wallpaper, 7));
+      let later = Instant::now() + KEPT_FOR;
+      metal.rest(later);
+      wallpaper.rest(later);
+      assert!(!metal.has_texture());
+
+      assert!(has_texture(&mut metal, &wallpaper, 7), "the window grows");
+      assert_eq!(metal.tex_size, (4, 3));
+      // The screen sleeps, and it is tried again and again. What is there
+      // already does not come from the file each time.
+      std::fs::remove_file(&path).unwrap();
+      wallpaper.rest(Instant::now() + KEPT_FOR);
+      metal.used -= KEPT_FOR;
+      assert!(has_texture(&mut metal, &wallpaper, 7));
+      metal.rest(Instant::now());
+      assert!(metal.has_texture());
+      assert!(!has_texture(&mut metal, &wallpaper, 8), "another wallpaper");
    }
 
    #[test]

@@ -146,6 +146,7 @@ pub(super) static ACTIVE_VIEW: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ACTIVE_HOST: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_TIMER: AtomicUsize = AtomicUsize::new(0);
 pub(super) static TOAST_LIFECYCLE: Mutex<ToastLifecycle> = Mutex::new(ToastLifecycle::new());
+static DRESSING: Mutex<()> = Mutex::new(());
 pub(super) static ACTIVE_SESSION: Mutex<Option<ActiveSession>> = Mutex::new(None);
 
 #[cfg(test)]
@@ -270,6 +271,15 @@ fn dispatch_show_gen(
    height: f64,
    auto_dismiss: bool,
 ) {
+   // An older card, dressed later, would leave its skin to the newer one.
+   let _one = DRESSING.lock().unwrap_or_else(PoisonError::into_inner);
+   let is_stale = !TOAST_LIFECYCLE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .should_present(gen);
+   if is_stale {
+      return;
+   }
    // Every Mac that shows the card larger than one to one shows it two to one.
    skin::dress([(width * 2.0) as usize, (height * 2.0) as usize]);
    let boxed = Box::new(ShowRequest {
@@ -299,16 +309,17 @@ pub fn show_update_toast(title: &str, body: &str) {
       log::debug!("toast(macos): keeping active update prompt; skipping transient toast '{title}'");
       return;
    };
-   dispatch_show_gen(
-      gen,
-      ActiveContent::Plain {
-         title: title.to_owned(),
-         body:  body.to_owned(),
-      },
-      TOAST_WIDTH,
-      TOAST_HEIGHT,
-      true,
-   );
+   let content = ActiveContent::Plain {
+      title: title.to_owned(),
+      body:  body.to_owned(),
+   };
+   // The card wears a piece of the wallpaper, which may have to be read from
+   // its file first. Discord's own thread does not wait for that.
+   let show = move || dispatch_show_gen(gen, content, TOAST_WIDTH, TOAST_HEIGHT, true);
+   let thread = std::thread::Builder::new().name("phencord-toast".to_owned());
+   if let Err(e) = thread.spawn(show) {
+      log::warn!("toast(macos): '{title}' is not shown: {e}");
+   }
 }
 
 pub fn show_update_prompt(spec: UpdatePromptSpec) {

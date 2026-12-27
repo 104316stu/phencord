@@ -116,7 +116,7 @@ console.log(JSON.stringify(out));
 
 # What growing snow looks like, drawn by crates/phencord-backdrop/src/snow_stages.rs and by snow.js.
 RUST_LOOK_TEST = r'''
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 #[path = "__STAGES__"]
 mod snow_stages;
 use snow_stages::{Snow, TEXELS};
@@ -126,13 +126,13 @@ fn emit_looks() {
     for (width, height, tall, edge) in [__SIZES__] {
         let picture = std::fs::read(format!("__FOLDER__/{width}.rgba")).unwrap();
         let snow = Snow::in_one_piece(&picture, [width, height], [tall, edge]).unwrap();
-        let (columns, rows) = (snow.width(), snow.parts[0].rows);
+        let (columns, rows) = (snow.width(), snow.part.rows);
         for depth in [0.0f32, 0.02, 0.15, 0.3, 0.55, 0.9, 1.0, -1.0] {
             // Below 0 every column has a depth of its own.
             let look = snow.look(|x| if depth < 0.0 { x as f32 / columns as f32 } else { depth });
             std::fs::write(format!("__FOLDER__/{width}-{depth}.look"), look).unwrap();
         }
-        println!("LOOK:{width} {columns} {rows} {}", snow.parts[0].top * TEXELS);
+        println!("LOOK:{width} {columns} {rows} {}", snow.part.top * TEXELS);
     }
 }
 '''

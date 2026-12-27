@@ -25,6 +25,7 @@ use std::{
 use super::{
    super::{
       DismissKind,
+      Look,
       PromptHeaderMeta,
       PromptProgress,
       PromptTone,
@@ -37,6 +38,7 @@ use super::{
          PromptStateMachine,
          TOAST_HEIGHT,
          TOAST_WIDTH,
+         ToastLifecycle,
          ToastPlacement,
          ToastRect,
       },
@@ -66,12 +68,15 @@ use super::{
          NS_WINDOW_STYLE_NONACTIVATING_PANEL,
          toast_window_spec,
       },
+      skin,
    },
    ACTIVE_SESSION,
    ActiveContent,
    ActiveSession,
+   DRESSING,
    TEST_RENDER_OVERRIDE,
    TOAST_LIFECYCLE,
+   dispatch_show_gen,
    show_update_toast,
 };
 
@@ -255,6 +260,47 @@ fn macos_click_dispatch_routes_update_later_close_and_blocks_plain_toast_clobber
 
    *ACTIVE_SESSION.lock().unwrap() = None;
    TOAST_LIFECYCLE.lock().unwrap().clear_active_window();
+}
+
+/// The wallpaper for its card may have to be read from the file first.
+#[test]
+fn whoever_shows_a_notice_does_not_wait_until_it_is_dressed() {
+   static LOOKED: AtomicUsize = AtomicUsize::new(0);
+   fn look() -> Look {
+      LOOKED.fetch_add(1, Ordering::SeqCst);
+      let gray = [0x80; 3];
+      Look {
+         card:      gray,
+         strong:    gray,
+         text:      gray,
+         muted:     gray,
+         accent:    gray,
+         on_accent: gray,
+      }
+   }
+   let _serial = MACOS_TOAST_TEST_LOCK.lock().unwrap();
+   skin::set_source(look);
+   *TOAST_LIFECYCLE.lock().unwrap() = ToastLifecycle::new();
+   let is_dressing = DRESSING.lock().unwrap();
+   let (tell, told) = mpsc::channel();
+   let caller = std::thread::spawn(move || {
+      show_update_toast("Friend online", "Someone joined");
+      let _ = tell.send(TOAST_LIFECYCLE.lock().unwrap().current_gen());
+   });
+   let shown = told.recv_timeout(Duration::from_secs(20));
+   let newest = TOAST_LIFECYCLE.lock().unwrap().begin_show_plain();
+   drop(is_dressing);
+   caller.join().unwrap();
+   let shown = shown.expect("Discord's own thread stands still");
+   assert!(newest.is_some_and(|newest| newest > shown));
+
+   // By then a newer one is there, it keeps the skin it has put on.
+   let content = ActiveContent::Plain {
+      title: "Friend online".to_owned(),
+      body:  "Someone joined".to_owned(),
+   };
+   dispatch_show_gen(shown, content, TOAST_WIDTH, TOAST_HEIGHT, true);
+   assert_eq!(LOOKED.load(Ordering::SeqCst), 0);
 }
 
 #[test]

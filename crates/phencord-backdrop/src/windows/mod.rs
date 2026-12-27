@@ -89,13 +89,14 @@ use win32::{
 use crate::{
    host_window,
    picture::DecodedImage,
+   wallpaper::Wallpaper,
 };
 
 const TIMER_POLL_ID: usize = 1;
 const TIMER_POLL_MS: u32 = 300;
 
 struct SharedJob {
-   image:      Option<Arc<DecodedImage>>,
+   wallpaper:  Option<Arc<Wallpaper>>,
    config:     BackdropConfig,
    generation: u64,
    enabled:    bool,
@@ -141,6 +142,14 @@ impl LocalState {
       self.target_h = 0;
       old
    }
+
+   /// How many pixels the window with the wallpaper has while it is shown. The
+   /// bitmap may still be the one for its last size.
+   fn window_size(&self) -> Option<(u32, u32)> {
+      let is_shown = self.visible && !self.bitmap.is_null();
+      let rect = self.last_rect.filter(|_| is_shown)?;
+      Some((rect.width() as u32, rect.height() as u32))
+   }
 }
 
 thread_local! {
@@ -150,7 +159,7 @@ thread_local! {
 fn shared_state() -> &'static Mutex<SharedJob> {
    SHARED.get_or_init(|| {
       Mutex::new(SharedJob {
-         image:      None,
+         wallpaper:  None,
          config:     BackdropConfig::default(),
          generation: 0,
          enabled:    false,
@@ -177,14 +186,14 @@ fn post_sync() {
    }
 }
 
-pub fn update(image: DecodedImage, config: BackdropConfig) -> Result<()> {
+pub fn update(wallpaper: Wallpaper, config: BackdropConfig) -> Result<()> {
    if !config.dim.is_finite() || !config.blur.is_finite() || !config.surface_opacity.is_finite() {
       anyhow::bail!("backdrop config contains non-finite float value");
    }
    let st = shared_state();
    {
       let mut g = st.lock().unwrap_or_else(PoisonError::into_inner);
-      g.image = Some(Arc::new(image));
+      g.wallpaper = Some(Arc::new(wallpaper));
       g.config = config;
       g.enabled = true;
       g.generation = g.generation.wrapping_add(1);
@@ -198,7 +207,7 @@ pub fn disable() {
    if let Some(st) = SHARED.get() {
       let mut g = st.lock().unwrap_or_else(PoisonError::into_inner);
       g.enabled = false;
-      g.image = None;
+      g.wallpaper = None;
       g.generation = g.generation.wrapping_add(1);
    }
    post_sync();
@@ -206,9 +215,12 @@ pub fn disable() {
 }
 
 pub(crate) fn shown_picture() -> Option<(Arc<DecodedImage>, BackdropConfig)> {
-   let shared = SHARED.get()?.lock().unwrap_or_else(PoisonError::into_inner);
-   let picture = shared.image.clone().filter(|_| shared.enabled)?;
-   Some((picture, shared.config.clone()))
+   let (wallpaper, config) = {
+      let shared = SHARED.get()?.lock().unwrap_or_else(PoisonError::into_inner);
+      let wallpaper = shared.wallpaper.clone().filter(|_| shared.enabled)?;
+      (wallpaper, shared.config.clone())
+   };
+   Some((wallpaper.picture()?, config))
 }
 
 /// Names the account window. When the wallpaper does not lie behind it, the
@@ -467,4 +479,29 @@ fn worker_main() {
       }
    }
    BACKDROP_HWND.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn the_size_is_that_of_the_window_and_not_of_the_bitmap() {
+      let mut local = LocalState::new();
+      (local.bmp_w, local.bmp_h) = (1280, 800);
+      (local.target_w, local.target_h) = (1280, 800);
+      local.last_rect = Some(Rect {
+         left:   100,
+         top:    50,
+         right:  1500,
+         bottom: 950,
+      });
+      local.visible = true;
+      assert_eq!(local.window_size(), None, "there is nothing to show");
+      // Nobody looks into it.
+      local.bitmap = ptr::dangling_mut();
+      assert_eq!(local.window_size(), Some((1400, 900)));
+      local.visible = false;
+      assert_eq!(local.window_size(), None);
+   }
 }

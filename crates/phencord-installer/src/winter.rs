@@ -44,7 +44,7 @@ pub mod pile;
 #[allow(dead_code, unused_imports)]
 #[path = "../../phencord-backdrop/src/snow.rs"]
 pub mod snow;
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 #[path = "../../phencord-backdrop/src/snow_stages.rs"]
 pub mod snow_stages;
 
@@ -139,7 +139,7 @@ impl Look {
          let rows = self.full.size(0).height.0 - 2 * BORDER as i32;
          return (self.full.clone(), [0.0, f64::from(rows) / SHARP]);
       };
-      let part = snow.parts[0];
+      let part = snow.part;
       let place = [f64::from(part.top), part.rows as f64 / f64::from(TEXELS)];
       let is_right = |now: &&Now| !now.is_old && now.paper_width == edge.width;
       if let Some(now) = self.now.as_ref().filter(is_right) {
