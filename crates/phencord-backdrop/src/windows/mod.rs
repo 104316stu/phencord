@@ -142,6 +142,14 @@ impl LocalState {
       self.target_h = 0;
       old
    }
+
+   /// How many pixels the window with the wallpaper has while it is shown. The
+   /// bitmap may still be the one for its last size.
+   fn window_size(&self) -> Option<(u32, u32)> {
+      let is_shown = self.visible && !self.bitmap.is_null();
+      let rect = self.last_rect.filter(|_| is_shown)?;
+      Some((rect.width() as u32, rect.height() as u32))
+   }
 }
 
 thread_local! {
@@ -471,4 +479,29 @@ fn worker_main() {
       }
    }
    BACKDROP_HWND.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn the_size_is_that_of_the_window_and_not_of_the_bitmap() {
+      let mut local = LocalState::new();
+      (local.bmp_w, local.bmp_h) = (1280, 800);
+      (local.target_w, local.target_h) = (1280, 800);
+      local.last_rect = Some(Rect {
+         left:   100,
+         top:    50,
+         right:  1500,
+         bottom: 950,
+      });
+      local.visible = true;
+      assert_eq!(local.window_size(), None, "there is nothing to show");
+      // Nobody looks into it.
+      local.bitmap = ptr::dangling_mut();
+      assert_eq!(local.window_size(), Some((1400, 900)));
+      local.visible = false;
+      assert_eq!(local.window_size(), None);
+   }
 }

@@ -123,6 +123,9 @@ pub(super) unsafe fn sync_on_worker(wp_hwnd: *mut c_void) {
       let shared = shared_state()
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
+      if let Some(wallpaper) = &shared.wallpaper {
+         wallpaper.rest(Instant::now());
+      }
       shared.enabled && shared.config.snow
    };
    // SAFETY: as above.
@@ -178,7 +181,6 @@ unsafe fn sync_wallpaper(wp_hwnd: *mut c_void) {
       crate::set_drawn(false);
       return;
    };
-   wallpaper.rest(Instant::now());
 
    let need_timer = LOCAL.with(|cell| {
       let mut st = cell.borrow_mut();
