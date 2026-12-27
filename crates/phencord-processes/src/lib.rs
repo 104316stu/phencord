@@ -384,6 +384,97 @@ mod tests {
       ] {
          assert!(!linux.have(&file(other)), "{other}");
       }
+
+      // Stable Windows (`Phencord/phoenix/Discord.exe`) matches only its own
+      // process and sibling helpers, NEVER regular Discord.exe or
+      // phoenix-<version>/Discord.exe in `%LOCALAPPDATA%\Discord`.
+      let win_stable = Parts::of(&file("Phencord/phoenix/Discord.exe"), None).unwrap();
+      for part in [
+         "Phencord/phoenix/Discord.exe",
+         "Phencord/phoenix/discord_media.exe",
+         "Phencord/phoenix/Discord Helper (Crash Handler).exe",
+         "Phencord/phoenix/DiscordHookHelper64.exe",
+         "Phencord/phoenix/modules/discord_clips-0/discord_clips/discord_clips.exe",
+      ] {
+         assert!(win_stable.have(&file(part)), "{part}");
+      }
+      for regular in [
+         "Discord/Discord.exe",
+         "Discord/app-1.0.9175/Discord.exe",
+         "Discord/phoenix-2.0.102170/Discord.exe",
+         "Discord/phoenix-2.0.102170/discord_media.exe",
+         "Discord/phoenix-2.0.102170/Discord Helper (Crash Handler).exe",
+         "Phencord/phoenix/sub/Discord.exe",
+      ] {
+         assert!(!win_stable.have(&file(regular)), "{regular}");
+      }
+
+      // Stable macOS (`Discord Phoenix.app/Contents/MacOS/Discord`) never
+      // matches regular `/Applications/Discord.app` or Discord's embedded
+      // `phoenix-<version>` bundle.
+      if cfg!(target_os = "macos") {
+         let mac_stable = Parts::of(
+            &file("Applications/Discord Phoenix.app/Contents/MacOS/Discord"),
+            None,
+         )
+         .unwrap();
+         for part in [
+            "Applications/Discord Phoenix.app/Contents/MacOS/Discord",
+            "Applications/Discord Phoenix.app/Contents/Frameworks/Discord Helper.app/Contents/\
+             MacOS/Discord Helper",
+            "Applications/Discord Phoenix.app/Contents/Helpers/Discord Helper (Crash \
+             Handler).app/Contents/MacOS/Discord Helper (Crash Handler)",
+         ] {
+            assert!(mac_stable.have(&file(part)), "{part}");
+         }
+         for regular in [
+            "Applications/Discord.app/Contents/MacOS/Discord",
+            "Applications/Discord.app/Contents/Frameworks/Discord Helper.app/Contents/MacOS/\
+             Discord Helper",
+            "Library/Application Support/discord/phoenix-2.0.102170/Discord.app/Contents/MacOS/\
+             Discord",
+         ] {
+            assert!(!mac_stable.have(&file(regular)), "{regular}");
+         }
+      }
+   }
+
+   #[test]
+   fn closing_stable_phoenix_never_closes_regular_discord_in_another_folder() {
+      let dir = TestDir::new("close-stable");
+      let root = dir.path();
+      let (ours_rel, ours_helper_rel, regular_rel) = if cfg!(target_os = "macos") {
+         (
+            "Applications/Discord Phoenix.app/Contents/MacOS/Discord",
+            "Applications/Discord Phoenix.app/Contents/Helpers/Discord Helper (Crash \
+             Handler).app/Contents/MacOS/Discord Helper (Crash Handler)",
+            "Applications/Discord.app/Contents/MacOS/Discord",
+         )
+      } else {
+         (
+            "Phencord/phoenix/Discord.exe",
+            "Phencord/phoenix/Discord Helper (Crash Handler).exe",
+            "Discord/Discord.exe",
+         )
+      };
+      let ours = root.join(ours_rel);
+      let mut regular = open(&root.join(regular_rel));
+      let mut ours_proc = open(&ours);
+      let mut ours_helper = open(&root.join(ours_helper_rel));
+
+      let parts = Parts::of(&ours, None).unwrap();
+      let closed = close_all(&parts, &who_runs_this(), || {}).unwrap();
+      assert!(closed);
+      for child in [&mut ours_proc, &mut ours_helper] {
+         assert!(!child.wait().unwrap().success());
+      }
+      let regular_still_open = regular.try_wait().unwrap().is_none();
+      regular.kill().unwrap();
+      regular.wait().unwrap();
+      assert!(
+         regular_still_open,
+         "regular Discord in another folder must stay open"
+      );
    }
 
    #[test]
