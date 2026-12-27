@@ -57,10 +57,7 @@ use crate::{
    Placement,
    host_window,
    picture::DecodedImage,
-   wallpaper::{
-      KEPT_FOR,
-      Wallpaper,
-   },
+   wallpaper::Wallpaper,
 };
 
 struct SharedJob {
@@ -163,7 +160,6 @@ fn render_worker(state: Arc<WorkerState>) {
    let mut last_layer = LastLayer(0);
    let mut last_drawn_gen = 0u64;
    let mut last_attempted_gen = 0u64;
-   let mut last_draw = Instant::now();
    let mut needs_backoff = false;
 
    loop {
@@ -252,7 +248,6 @@ fn render_worker(state: Arc<WorkerState>) {
          && has_texture(&mut metal, &wallpaper, gen)
          && unsafe { draw_once(&metal, layer_guard.get(), size.0, size.1, &cfg) };
       if is_drawn {
-         last_draw = Instant::now();
          host_window::host().arrived(probe.window);
          if in_new_window {
             crate::set_drawn_behind_new_window();
@@ -267,28 +262,28 @@ fn render_worker(state: Arc<WorkerState>) {
          needs_backoff = true;
       }
       drop(layer_guard);
-      if last_draw.elapsed() >= KEPT_FOR {
-         metal.forget_texture();
-      }
-      wallpaper.rest(Instant::now());
+      let now = Instant::now();
+      metal.rest(now);
+      wallpaper.rest(now);
    }
 }
 
 /// Whether the graphics card has the `wallpaper`, it gets it if need be. Must
 /// run inside of an autorelease pool.
 fn has_texture(metal: &mut MetalContext, wallpaper: &Wallpaper, gen: u64) -> bool {
-   if metal.uploaded_gen == gen {
-      return true;
-   }
-   let Some(picture) = wallpaper.picture() else {
-      return false;
-   };
-   // SAFETY: `metal` belongs to the calling worker thread, which holds a pool.
-   let is_there = unsafe { upload_texture(metal, &picture) };
-   if is_there {
+   if metal.uploaded_gen != gen {
+      let Some(picture) = wallpaper.picture() else {
+         return false;
+      };
+      // SAFETY: `metal` belongs to the calling worker thread, which holds a
+      // pool.
+      if !unsafe { upload_texture(metal, &picture) } {
+         return false;
+      }
       metal.uploaded_gen = gen;
    }
-   is_there
+   metal.used = Instant::now();
+   true
 }
 
 /// Address of the layer the last frame went to, `0` for none. Every window gets
@@ -318,7 +313,10 @@ mod tests {
       objc::AutoreleasePool,
       *,
    };
-   use crate::picture::png_of;
+   use crate::{
+      picture::png_of,
+      wallpaper::KEPT_FOR,
+   };
 
    #[test]
    fn metal_shader_compiles_and_uploads_texture_on_gpu() {
@@ -377,18 +375,21 @@ mod tests {
       std::fs::write(&path, png_of(&[9; 4 * 4 * 3], [4, 3]).unwrap()).unwrap();
       let wallpaper = Wallpaper::load(&path).unwrap();
       assert!(has_texture(&mut metal, &wallpaper, 7));
-
-      metal.forget_texture();
-      wallpaper.rest(Instant::now() + KEPT_FOR);
+      let later = Instant::now() + KEPT_FOR;
+      metal.rest(later);
+      wallpaper.rest(later);
       assert!(!metal.has_texture());
-      assert!(has_texture(&mut metal, &wallpaper, 7), "the window grows");
-      assert!(metal.has_texture());
-      assert_eq!(metal.tex_size, (4, 3));
 
-      // What is there already does not come from the file again.
+      assert!(has_texture(&mut metal, &wallpaper, 7), "the window grows");
+      assert_eq!(metal.tex_size, (4, 3));
+      // The screen sleeps, and it is tried again and again. What is there
+      // already does not come from the file each time.
       std::fs::remove_file(&path).unwrap();
       wallpaper.rest(Instant::now() + KEPT_FOR);
+      metal.used -= KEPT_FOR;
       assert!(has_texture(&mut metal, &wallpaper, 7));
+      metal.rest(Instant::now());
+      assert!(metal.has_texture());
       assert!(!has_texture(&mut metal, &wallpaper, 8), "another wallpaper");
    }
 
