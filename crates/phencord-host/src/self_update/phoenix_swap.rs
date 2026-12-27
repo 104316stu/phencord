@@ -215,6 +215,78 @@ pub(super) fn position_staged_beside_target(
    }
 }
 
+/// Resolves the executable (or macOS `.app` bundle) to launch if
+/// `sibling_new` replaces `target_root`. Keeps a `.app` bundle target as-is;
+/// otherwise maps `patcher::resolve_executable(sibling_new)` onto
+/// `target_root`, falling back to `old_relaunch` when `sibling_new` has no
+/// recognized executable.
+pub(super) fn resolve_post_swap_relaunch(
+   sibling_new: &Path,
+   target_root: &Path,
+   old_relaunch: &Path,
+) -> PathBuf {
+   if old_relaunch.extension().and_then(|e| e.to_str()) == Some("app") {
+      return old_relaunch.to_path_buf();
+   }
+   let Ok(staged_exe) = phencord_sigscan::patcher::resolve_executable(sibling_new) else {
+      return old_relaunch.to_path_buf();
+   };
+   let Ok(rel) = staged_exe.strip_prefix(sibling_new) else {
+      return old_relaunch.to_path_buf();
+   };
+   target_root.join(rel)
+}
+
+#[cfg(any(unix, test))]
+pub(super) fn unix_fallback_swap_script(macos_app: bool, macos_paths: bool) -> &'static str {
+   if macos_app {
+      "i=0; while /bin/kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 200 ]; do /bin/sleep 0.1; i=$((i+1)); done; \
+       if /bin/kill -0 \"$1\" 2>/dev/null; then /bin/rm -rf \"$2\"; exit 1; fi; \
+       launch=\"$5\"; \
+       if /bin/mv \"$3\" \"$4\"; then \
+         if /bin/mv \"$2\" \"$3\"; then \
+           /bin/rm -rf \"$4\" \"$6\"; \
+           if [ -e \"$7\" ]; then launch=\"$7\"; fi; \
+         else \
+           /bin/mv \"$4\" \"$3\"; /bin/rm -rf \"$2\"; \
+         fi; \
+       else \
+         /bin/rm -rf \"$2\"; \
+       fi; \
+       exec /usr/bin/open -n -a \"$launch\""
+   } else if macos_paths {
+      "i=0; while /bin/kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 200 ]; do /bin/sleep 0.1; i=$((i+1)); done; \
+       if /bin/kill -0 \"$1\" 2>/dev/null; then /bin/rm -rf \"$2\"; exit 1; fi; \
+       launch=\"$5\"; \
+       if /bin/mv \"$3\" \"$4\"; then \
+         if /bin/mv \"$2\" \"$3\"; then \
+           /bin/rm -rf \"$4\" \"$6\"; \
+           if [ -e \"$7\" ]; then launch=\"$7\"; fi; \
+         else \
+           /bin/mv \"$4\" \"$3\"; /bin/rm -rf \"$2\"; \
+         fi; \
+       else \
+         /bin/rm -rf \"$2\"; \
+       fi; \
+       exec \"$launch\""
+   } else {
+      "i=0; while kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 200 ]; do sleep 0.1; i=$((i+1)); done; \
+       if kill -0 \"$1\" 2>/dev/null; then rm -rf \"$2\"; exit 1; fi; \
+       launch=\"$5\"; \
+       if mv \"$3\" \"$4\"; then \
+         if mv \"$2\" \"$3\"; then \
+           rm -rf \"$4\" \"$6\"; \
+           if [ -e \"$7\" ]; then launch=\"$7\"; fi; \
+         else \
+           mv \"$4\" \"$3\"; rm -rf \"$2\"; \
+         fi; \
+       else \
+         rm -rf \"$2\"; \
+       fi; \
+       exec \"$launch\""
+   }
+}
+
 #[cfg(unix)]
 pub(super) fn spawn_unix_fallback_swap(
    wait_pid: u32,
@@ -225,48 +297,11 @@ pub(super) fn spawn_unix_fallback_swap(
    stage_root: &Path,
    work_dir: &Path,
 ) -> Result<()> {
-   #[cfg(target_os = "macos")]
-   let script = if relaunch_target.extension().and_then(|e| e.to_str()) == Some("app") {
-      "i=0; while /bin/kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 200 ]; do /bin/sleep 0.1; i=$((i+1)); done; \
-       if /bin/kill -0 \"$1\" 2>/dev/null; then /bin/rm -rf \"$2\"; exit 1; fi; \
-       if /bin/mv \"$3\" \"$4\"; then \
-         if /bin/mv \"$2\" \"$3\"; then \
-           /bin/rm -rf \"$4\" \"$6\"; \
-         else \
-           /bin/mv \"$4\" \"$3\"; /bin/rm -rf \"$2\"; \
-         fi; \
-       else \
-         /bin/rm -rf \"$2\"; \
-       fi; \
-       exec /usr/bin/open -n -a \"$5\""
-   } else {
-      "i=0; while /bin/kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 200 ]; do /bin/sleep 0.1; i=$((i+1)); done; \
-       if /bin/kill -0 \"$1\" 2>/dev/null; then /bin/rm -rf \"$2\"; exit 1; fi; \
-       if /bin/mv \"$3\" \"$4\"; then \
-         if /bin/mv \"$2\" \"$3\"; then \
-           /bin/rm -rf \"$4\" \"$6\"; \
-         else \
-           /bin/mv \"$4\" \"$3\"; /bin/rm -rf \"$2\"; \
-         fi; \
-       else \
-         /bin/rm -rf \"$2\"; \
-       fi; \
-       exec \"$5\""
-   };
-
-   #[cfg(not(target_os = "macos"))]
-   let script = "i=0; while kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 200 ]; do sleep 0.1; i=$((i+1)); done; \
-      if kill -0 \"$1\" 2>/dev/null; then rm -rf \"$2\"; exit 1; fi; \
-      if mv \"$3\" \"$4\"; then \
-        if mv \"$2\" \"$3\"; then \
-          rm -rf \"$4\" \"$6\"; \
-        else \
-          mv \"$4\" \"$3\"; rm -rf \"$2\"; \
-        fi; \
-      else \
-        rm -rf \"$2\"; \
-      fi; \
-      exec \"$5\"";
+   let macos_paths = cfg!(target_os = "macos");
+   let macos_app =
+      macos_paths && relaunch_target.extension().and_then(|e| e.to_str()) == Some("app");
+   let script = unix_fallback_swap_script(macos_app, macos_paths);
+   let new_relaunch = resolve_post_swap_relaunch(sibling_new, target_root, relaunch_target);
 
    let mut cmd = Command::new("/bin/sh");
    cmd.args(["-c", script, "phencord-phoenix-swap", &wait_pid.to_string()])
@@ -275,6 +310,7 @@ pub(super) fn spawn_unix_fallback_swap(
       .arg(sibling_bak)
       .arg(relaunch_target)
       .arg(stage_root)
+      .arg(&new_relaunch)
       .current_dir(work_dir)
       .env_remove("PHENCORD_SAFE_MODE")
       .stdin(Stdio::null())
@@ -286,6 +322,43 @@ pub(super) fn spawn_unix_fallback_swap(
       .context("failed to spawn detached Unix Discord update swapper")?;
    Ok(())
 }
+
+/// PowerShell script used by the Windows fallback swapper. Paths are passed
+/// exclusively through environment variables with `-LiteralPath` everywhere.
+#[cfg(target_os = "windows")]
+pub(super) const WINDOWS_FALLBACK_SWAP_SCRIPT: &str = "\
+   Wait-Process -Id ([int]$env:PHENCORD_WAIT_PID) -Timeout 20 -ErrorAction SilentlyContinue; \
+   $s = $env:PHENCORD_STAGED_DIR; $t = $env:PHENCORD_TARGET_DIR; \
+   $b = $env:PHENCORD_BACKUP_DIR; $r = $env:PHENCORD_STAGE_ROOT; \
+   if (Get-Process -Id ([int]$env:PHENCORD_WAIT_PID) -ErrorAction SilentlyContinue) { \
+     Remove-Item -LiteralPath $s -Recurse -Force -ErrorAction SilentlyContinue; \
+     exit 1 \
+   } \
+   $moved = $false; \
+   $swapped = $false; \
+   for ($i = 0; $i -lt 50; $i++) { \
+     try { Move-Item -LiteralPath $t -Destination $b -ErrorAction Stop; $moved = $true; break } \
+     catch { Start-Sleep -Milliseconds 200 } \
+   } \
+   if ($moved) { \
+     try { \
+       Move-Item -LiteralPath $s -Destination $t -ErrorAction Stop; \
+       $swapped = $true; \
+       Remove-Item -LiteralPath $b -Recurse -Force -ErrorAction SilentlyContinue; \
+       Remove-Item -LiteralPath $r -Recurse -Force -ErrorAction SilentlyContinue \
+     } catch { \
+       Move-Item -LiteralPath $b -Destination $t -ErrorAction SilentlyContinue; \
+       Remove-Item -LiteralPath $s -Recurse -Force -ErrorAction SilentlyContinue \
+     } \
+   } else { \
+     Remove-Item -LiteralPath $s -Recurse -Force -ErrorAction SilentlyContinue \
+   } \
+   $exe = if ($swapped -and $env:PHENCORD_NEW_RELAUNCH_EXE -and (Test-Path -LiteralPath $env:PHENCORD_NEW_RELAUNCH_EXE -PathType Leaf)) { \
+     $env:PHENCORD_NEW_RELAUNCH_EXE \
+   } else { \
+     $env:PHENCORD_RELAUNCH_EXE \
+   }; \
+   Start-Process -FilePath $exe";
 
 #[cfg(target_os = "windows")]
 fn spawn_windows_fallback_swap(
@@ -300,34 +373,7 @@ fn spawn_windows_fallback_swap(
    use std::os::windows::process::CommandExt;
 
    let clean = phencord_common::windows_shell::strip_verbatim_prefix;
-   // Pass all paths strictly via environment variables (zero string
-   // interpolation into PowerShell code) and use `-LiteralPath` everywhere.
-   let ps_script = "\
-      Wait-Process -Id ([int]$env:PHENCORD_WAIT_PID) -Timeout 20 -ErrorAction SilentlyContinue; \
-      $s = $env:PHENCORD_STAGED_DIR; $t = $env:PHENCORD_TARGET_DIR; \
-      $b = $env:PHENCORD_BACKUP_DIR; $r = $env:PHENCORD_STAGE_ROOT; \
-      if (Get-Process -Id ([int]$env:PHENCORD_WAIT_PID) -ErrorAction SilentlyContinue) { \
-        Remove-Item -LiteralPath $s -Recurse -Force -ErrorAction SilentlyContinue; \
-        exit 1 \
-      } \
-      $moved = $false; \
-      for ($i = 0; $i -lt 50; $i++) { \
-        try { Move-Item -LiteralPath $t -Destination $b -ErrorAction Stop; $moved = $true; break } \
-        catch { Start-Sleep -Milliseconds 200 } \
-      } \
-      if ($moved) { \
-        try { \
-          Move-Item -LiteralPath $s -Destination $t -ErrorAction Stop; \
-          Remove-Item -LiteralPath $b -Recurse -Force -ErrorAction SilentlyContinue; \
-          Remove-Item -LiteralPath $r -Recurse -Force -ErrorAction SilentlyContinue \
-        } catch { \
-          Move-Item -LiteralPath $b -Destination $t -ErrorAction SilentlyContinue; \
-          Remove-Item -LiteralPath $s -Recurse -Force -ErrorAction SilentlyContinue \
-        } \
-      } else { \
-        Remove-Item -LiteralPath $s -Recurse -Force -ErrorAction SilentlyContinue \
-      } \
-      Start-Process -FilePath $env:PHENCORD_RELAUNCH_EXE";
+   let new_relaunch = resolve_post_swap_relaunch(sibling_new, target_root, relaunch_target);
 
    Command::new("powershell.exe")
       .args([
@@ -336,7 +382,7 @@ fn spawn_windows_fallback_swap(
          "-WindowStyle",
          "Hidden",
          "-Command",
-         ps_script,
+         WINDOWS_FALLBACK_SWAP_SCRIPT,
       ])
       .current_dir(work_dir)
       .env("PHENCORD_WAIT_PID", wait_pid.to_string())
@@ -344,6 +390,7 @@ fn spawn_windows_fallback_swap(
       .env("PHENCORD_TARGET_DIR", clean(target_root))
       .env("PHENCORD_BACKUP_DIR", clean(sibling_bak))
       .env("PHENCORD_RELAUNCH_EXE", clean(relaunch_target))
+      .env("PHENCORD_NEW_RELAUNCH_EXE", clean(&new_relaunch))
       .env("PHENCORD_STAGE_ROOT", clean(stage_root))
       .env_remove("PHENCORD_SAFE_MODE")
       .stdin(Stdio::null())
