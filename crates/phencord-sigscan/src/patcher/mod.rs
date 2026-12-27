@@ -185,6 +185,7 @@ pub fn resolve_executable(app_path: &Path) -> Result<PathBuf> {
       app_path.join("bin/discord-phoenix"),
       app_path.join("bin/DiscordDevelopment"),
       app_path.join("DiscordDevelopment.exe"),
+      app_path.join("Discord.exe"),
       app_path.join("DiscordDevelopment"),
    ] {
       if c.is_file() {
