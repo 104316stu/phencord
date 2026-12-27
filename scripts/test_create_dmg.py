@@ -27,6 +27,7 @@ TOOLS = {
 }
 
 
+@unittest.skipIf(os.name == "nt", "create-dmg.sh is for macOS")
 class CreateDmgTests(unittest.TestCase):
     def pack(self, busy):
         """Runs the script and says how it ended, what it printed as an error, the calls and the file it made."""
