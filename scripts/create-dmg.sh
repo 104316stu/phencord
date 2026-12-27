@@ -159,5 +159,13 @@ MOUNT_DIR=""
 
 rm -f "$DMG_OUT"
 mkdir -p "$(dirname "$DMG_OUT")"
-hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_OUT" >/dev/null
+# The image can stay busy for a moment after it was detached.
+attempt=1
+until hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG_OUT" >/dev/null; do
+  if [ "$attempt" -ge 6 ]; then
+    exit 1
+  fi
+  attempt=$((attempt + 1))
+  sleep 5
+done
 echo "Created styled DMG: $DMG_OUT"

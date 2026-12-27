@@ -3,7 +3,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::{
+   collections::BTreeMap,
+   time::Duration,
+};
 
 use phencord_sdk::{
    types::{
@@ -52,6 +55,8 @@ use phencord_sdk::{
    },
 };
 
+use crate::engine::EPOCH_TICK_INTERVAL;
+
 /// Trusted host implementation backing every granted WASM import.
 ///
 /// Completely decoupled from `phencord-loader` so `phencord-wasm-host` can be
@@ -75,6 +80,11 @@ pub trait HostBackend: Send + Sync {
 
    /// Unix wall-clock timestamp in milliseconds.
    fn unix_ms(&self) -> u64;
+
+   /// Time between two ticks of the clock that ends calls which take too long.
+   fn clock_tick(&self) -> Duration {
+      EPOCH_TICK_INTERVAL
+   }
 
    /// Reads a boolean setting scoped strictly to `plugin_id`.
    fn get_setting_bool(&self, plugin_id: &str, key: &str) -> Option<bool>;

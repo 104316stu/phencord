@@ -620,14 +620,15 @@ def compile_and_run_rust(source):
         built = subprocess.run(["rustc", "--edition=2024", "--test", str(src), "-o", str(exe)], capture_output=True, text=True, timeout=60)
         if built.returncode != 0:
             raise AssertionError(built.stderr)
-        ran = subprocess.run([str(exe), "--nocapture"], capture_output=True, text=True, timeout=60)
+        # One thread, so that the first row always comes after `test a ... ` on the same line.
+        ran = subprocess.run([str(exe), "--nocapture", "--test-threads=1"], capture_output=True, text=True, timeout=60)
         if ran.returncode != 0:
             raise AssertionError(ran.stdout + ran.stderr)
         return ran.stdout
 
 
 def rows_of(name, rust_out):
-    """The test runner may have begun a line of its own, like `test a ... `, when a row is printed."""
+    """The test runner has begun a line of its own, like `test a ... `, when the first row is printed."""
     return [line.split(name, 1)[1] for line in rust_out.splitlines() if name in line]
 
 
@@ -687,16 +688,9 @@ class SnowParityTests(unittest.TestCase):
         stripped = SNOW_RS.read_text(encoding="utf-8").split('#[cfg(test)]\n#[path = "snow_tests.rs"]')[0]
         rust_out = compile_and_run_rust(stripped + RUST_SNOW_TAIL)
         js_data = run_node(JS_SNOW_TRACE)
-        counts = None
-        flakes, covers = [], []
-        for line in rust_out.splitlines():
-            if line.startswith("COUNTS:"):
-                counts = json.loads(line[7:])
-            elif line.startswith("FLAKE:"):
-                flakes.append([float(part) for part in line[6:].split(":")])
-            elif line.startswith("COVER:"):
-                p = line[6:].split(":")
-                covers.append([int(p[0]), float(p[1]), float(p[2]), float(p[3])])
+        [counts] = [json.loads(row) for row in rows_of("COUNTS:", rust_out)]
+        flakes = [[float(part) for part in row.split(":")] for row in rows_of("FLAKE:", rust_out)]
+        covers = [[float(part) for part in row.split(":")] for row in rows_of("COVER:", rust_out)]
         self.assertEqual(counts, js_data["counts"])
         for rf, jf in zip(flakes, js_data["flakes"], strict=True):
             self.assertEqual(rf[:3], jf[:3])

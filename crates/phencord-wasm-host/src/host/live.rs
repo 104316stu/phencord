@@ -155,7 +155,7 @@ impl LivePlugins {
       if let Some(runtime) = self.runtime.get() {
          return Ok(runtime);
       }
-      let runtime = EngineRuntime::new(files.cache_dir.as_deref())
+      let runtime = EngineRuntime::new(files.cache_dir.as_deref(), self.backend.clock_tick())
          .map_err(|e| HostInitError::EngineInit(format!("{e:#}")))?;
       Ok(self.runtime.get_or_init(|| runtime))
    }

@@ -19,6 +19,7 @@ from html import escape, unescape
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import readme_buttons
 import release_notes
 import site_cord as cord
 import site_markdown as markdown
@@ -678,6 +679,8 @@ def main():
         sys.exit(f"--url has to start with https:// and end with /: {args.url}")
 
     release = read_release(args.release.read_text(encoding="utf-8")) if args.release else None
+    for name, what in (readme_buttons.stale(release) if release else {}).items():
+        print(f"::warning file={name}::{what}")
     files = build(args.url, (("google-site-verification", args.google), ("msvalidate.01", args.bing)), release, args.bird_wasm)
     if args.out.exists():
         shutil.rmtree(args.out)

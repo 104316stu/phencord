@@ -53,6 +53,7 @@ use crate::{
       PluginHealth,
    },
    engine::{
+      EPOCH_TICK_INTERVAL,
       EpochWatchdog,
       build_pulley_engine,
    },
@@ -495,7 +496,7 @@ fn scan_dir_and_register_keep_engine_lazy_and_block_symlinks() {
 #[test]
 fn epoch_watchdog_parks_when_idle_and_ticks_only_in_flight() {
    let engine = build_pulley_engine().unwrap();
-   let watchdog = EpochWatchdog::new(engine).unwrap();
+   let watchdog = EpochWatchdog::new(engine, EPOCH_TICK_INTERVAL).unwrap();
 
    std::thread::sleep(Duration::from_millis(40));
    assert_eq!(watchdog.tick_count(), 0);
@@ -520,6 +521,22 @@ fn epoch_watchdog_parks_when_idle_and_ticks_only_in_flight() {
 
    std::thread::sleep(Duration::from_millis(50));
    assert_eq!(watchdog.tick_count(), after_call);
+}
+
+#[test]
+fn watchdog_that_ticks_without_a_pause_lets_a_call_end() {
+   let watchdog = EpochWatchdog::new(build_pulley_engine().unwrap(), Duration::ZERO).unwrap();
+   let (tx, ended) = std::sync::mpsc::channel();
+   std::thread::spawn(move || {
+      let call = watchdog.enter();
+      while watchdog.tick_count() < 2 {
+         std::thread::yield_now();
+      }
+      drop(call);
+      drop(watchdog);
+      tx.send(())
+   });
+   assert_eq!(ended.recv_timeout(Duration::from_secs(20)), Ok(()));
 }
 
 #[test]
