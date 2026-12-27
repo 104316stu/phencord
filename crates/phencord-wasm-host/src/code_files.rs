@@ -6,6 +6,7 @@
 //! program 256 files, and Discord needs a hundred itself.
 
 use std::{
+   collections::HashSet,
    fs::{
       self,
       File,
@@ -19,14 +20,20 @@ use std::{
       BufReader,
       Read,
    },
+   mem,
    path::{
       Path,
       PathBuf,
    },
    ptr::NonNull,
-   sync::atomic::{
-      AtomicBool,
-      Ordering,
+   sync::{
+      Mutex,
+      MutexGuard,
+      PoisonError,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
    time::{
       Duration,
@@ -65,6 +72,8 @@ const TOUCH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub(crate) struct CodeFiles {
    dir:                 PathBuf,
+   /// What runs in this process, maybe for weeks.
+   in_use:              Mutex<HashSet<PathBuf>>,
    has_warned:          AtomicBool,
    #[cfg(test)]
    pub(crate) compiled: std::sync::atomic::AtomicUsize,
@@ -85,6 +94,7 @@ impl CodeFiles {
       }
       Ok(Self {
          dir:                   dir.to_path_buf(),
+         in_use:                Mutex::default(),
          has_warned:            AtomicBool::new(false),
          #[cfg(test)]
          compiled:              Default::default(),
@@ -100,14 +110,14 @@ impl CodeFiles {
       sha256: &[u8; 32],
    ) -> wasmtime::Result<Component> {
       let path = self.path(engine, sha256);
-      if let Ok(component) = map(engine, &path) {
+      if let Ok(component) = self.map(engine, &path) {
          return Ok(component);
       }
       let compiled = self.compile(engine, wasm)?;
       let written = write(&path, &compiled);
       // Also when it could not be written: Windows does not let go of a file
       // that another Discord runs, which has just written the same.
-      map(engine, &path).or_else(|unmapped| {
+      self.map(engine, &path).or_else(|unmapped| {
          if !self.has_warned.swap(true, Ordering::Relaxed) {
             let reason = written.err().unwrap_or(unmapped);
             log::warn!("compiled plugins stay in memory: {reason:#}");
@@ -125,6 +135,26 @@ impl CodeFiles {
       Ok(())
    }
 
+   /// Maps the compiled plugin at `path`. It stays mapped until Discord ends,
+   /// as plugins do even when they are switched off.
+   #[allow(unsafe_code)]
+   fn map(&self, engine: &Engine, path: &Path) -> Result<Component> {
+      let file = open_whole(path)?;
+      mark_used(path);
+      // SAFETY: only this user writes to the directory. Nobody changes a file
+      // there, a new one takes its place, and that leaves the mapped one alone.
+      let mapped = unsafe { Mmap::map(&file) }?;
+      let code = mapped.split_last_chunk::<DIGEST_LEN>();
+      let (code, _) = code.with_context(|| format!("{} is too short", path.display()))?;
+      // SAFETY: nobody else has this mapping, and when it holds a plugin it is
+      // there for good. It is what `write` has made of a compiled one. Wasmtime
+      // itself refuses the code of an engine with other settings.
+      let component = unsafe { Component::deserialize_raw(engine, NonNull::from(code)) }?;
+      mem::forget(mapped);
+      self.in_use().insert(path.to_path_buf());
+      Ok(component)
+   }
+
    /// Removes files that nobody has used for long, and those unused for the
    /// longest time until the rest takes `size_limit` bytes.
    pub(crate) fn prune(&self, size_limit: u64) {
@@ -137,15 +167,20 @@ impl CodeFiles {
          .collect();
       files.sort_unstable_by(|a, b| b.cmp(a));
       let mut size: u64 = files.iter().map(|(_, len, _)| len).sum();
+      let in_use = self.in_use();
       for (age, len, path) in files {
          if age < UNUSED_LIMIT && size <= size_limit {
             break;
          }
-         // Windows keeps a file that runs.
-         if fs::remove_file(path).is_ok() {
+         // Windows keeps a file that another Discord runs.
+         if !in_use.contains(&path) && fs::remove_file(path).is_ok() {
             size -= len;
          }
       }
+   }
+
+   fn in_use(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
+      self.in_use.lock().unwrap_or_else(PoisonError::into_inner)
    }
 
    /// Where the plugin lies that `engine` compiles from the bytes with this
@@ -187,23 +222,6 @@ fn write(path: &Path, compiled: &[u8]) -> Result<()> {
    write_private_atomic(path, &[compiled, &Sha256::digest(compiled)].concat())
 }
 
-/// Maps the compiled plugin at `path`. It stays mapped until Discord ends, as
-/// plugins do even when they are switched off.
-#[allow(unsafe_code)]
-fn map(engine: &Engine, path: &Path) -> Result<Component> {
-   let file = open_whole(path)?;
-   mark_used(path);
-   // SAFETY: only this user writes to the directory. Nobody changes a file
-   // there, a new one takes its place, and that leaves the mapped one alone.
-   let mapped = unsafe { Mmap::map(&file) }?;
-   let mapped: &'static Mmap = Box::leak(Box::new(mapped));
-   let code = &mapped[..mapped.len() - DIGEST_LEN];
-   // SAFETY: nobody else has this mapping, and it is there for good. It holds
-   // what `write` has made of a compiled plugin. Wasmtime itself refuses the
-   // code of an engine with other settings.
-   Ok(unsafe { Component::deserialize_raw(engine, NonNull::from(code)) }?)
-}
-
 #[allow(unsafe_code)]
 fn from_memory(engine: &Engine, compiled: &[u8]) -> wasmtime::Result<Component> {
    // SAFETY: `engine` has just compiled it.
@@ -212,9 +230,17 @@ fn from_memory(engine: &Engine, compiled: &[u8]) -> wasmtime::Result<Component> 
 
 /// Opens the file at `path` if it still holds all that was written to it.
 fn open_whole(path: &Path) -> Result<File> {
-   let meta = fs::symlink_metadata(path)?;
+   let mut options = File::options();
+   options.read(true);
+   #[cfg(unix)]
+   {
+      use std::os::unix::fs::OpenOptionsExt;
+      options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+   }
+   let file = options.open(path)?;
+   // Of this file, another one may have taken its place by now.
+   let meta = file.metadata()?;
    ensure!(meta.is_file(), "{} is no file", path.display());
-   let file = File::open(path)?;
    let mut left = (meta.len() as usize).saturating_sub(DIGEST_LEN);
    let mut pieces = BufReader::with_capacity(PIECE_LEN, &file);
    let mut digest = Sha256::new();

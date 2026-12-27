@@ -217,7 +217,7 @@ impl LivePlugins {
       });
       let files = self.runtime.get().and_then(|r| r.code_files.as_ref());
       // Whoever has not started yet still needs a file.
-      if let Some(files) = files.filter(|_| tried == chosen.len()) {
+      if let Some(files) = files.filter(|_| tried > 0 && tried == chosen.len()) {
          files.prune(SIZE_LIMIT);
       }
       tried

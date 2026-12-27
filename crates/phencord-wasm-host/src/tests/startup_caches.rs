@@ -263,6 +263,7 @@ fn an_engine_with_other_settings_has_files_of_its_own() {
    // Under the wrong name its code is whole, and still not run.
    fs::copy(other.path(&wasm), code.path(&wasm)).unwrap();
    assert_eq!(code.load(&wasm), 1);
+   assert_eq!(code.next_process().load(&wasm), 0, "it is replaced");
    let _ = fs::remove_dir_all(&code.root);
 }
 
@@ -305,6 +306,23 @@ fn unused_code_goes_after_two_weeks_or_above_the_size_limit() {
    assert_eq!(there_after(u64::MAX), [false, true, true, true]);
    assert_eq!(there_after(limit), [false, false, true, true]);
    assert_eq!(there_after(limit - 1), [false, false, false, true]);
+   let _ = fs::remove_dir_all(&code.root);
+}
+
+/// Discord may be open for weeks.
+#[test]
+fn code_that_runs_keeps_its_file() {
+   let code = Code::new("compile-cache-running");
+   let [running, unused] =
+      ["running", "unused"].map(|id| component_with_code(&sample_manifest(id)));
+   code.load(&running);
+   code.prepare(&unused);
+   let [running, unused] = [running, unused].map(|wasm| code.path(&wasm));
+   set_age(&running, 15 * DAY);
+   set_age(&unused, 15 * DAY);
+   code.files.prune(0);
+   assert!(running.exists());
+   assert!(!unused.exists());
    let _ = fs::remove_dir_all(&code.root);
 }
 
@@ -714,6 +732,12 @@ fn unused_code_goes_once_all_plugins_have_started() {
    assert_eq!(host.start_chosen(1, || true), 1);
    assert!(!unused.exists());
    assert_eq!(number_of_files(&cache), 2);
+
+   // Other settings change all the time, and then there is nothing to tidy up.
+   fs::write(&unused, b"code").unwrap();
+   set_age(&unused, 30 * DAY);
+   assert_eq!(host.start_chosen(1, || true), 0);
+   assert!(unused.exists());
 }
 
 #[test]
