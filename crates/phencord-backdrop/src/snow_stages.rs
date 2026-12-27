@@ -144,7 +144,8 @@ impl Snow {
       texels: f32,
       may_cut: bool,
    ) -> Option<Self> {
-      let is_usable = (1.0..=LARGEST_SIDE as f32 / texels).contains(&tall)
+      let is_usable = texels > 0.0
+         && (1.0..=LARGEST_SIDE as f32 / texels).contains(&tall)
          && (0.0..=tall).contains(&edge)
          && (1..=LARGEST_SIDE).contains(&width)
          && (1..=LARGEST_SIDE).contains(&height)

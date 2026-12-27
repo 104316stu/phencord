@@ -268,7 +268,7 @@ impl Snow {
             // It stays until one more row is out. Below it the frame has to be
             // empty, also when it is pulled back.
             let depth = depth_of((now + 1) as f32 / long as f32).min(1.0);
-            let last = (depth * count as f32 + HARDLY) as usize;
+            let last = ((depth * count as f32 + HARDLY) as usize).max(1);
             let block = add(behind, seen(last) + now - before);
             drips.push(Drip { block, long: now });
             before = now;

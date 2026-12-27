@@ -324,6 +324,47 @@ fn drips_have_the_color_of_the_snow_at_the_edge() {
    }
 }
 
+/// In a theme of somebody else they may be shorter than a step of the shadow.
+#[test]
+fn drips_are_no_longer_than_they_should_be() {
+   for (deep, texels) in [
+      (0.5, 2.0),
+      (1.5, 1.0),
+      (2.2, 3.0),
+      (2.2, 8.0 / 3.0),
+      (5.0, 1.5),
+   ] {
+      // A block of snow 8 points high with drips, 10 texels for a point.
+      let alpha = |x: usize, y: usize| {
+         let foot = if (x / 40).is_multiple_of(2) {
+            deep * 10.0
+         } else {
+            0.0
+         };
+         (80..160 + foot as usize).contains(&y)
+      };
+      let texel = |at: usize| [255, 255, 255, u8::from(alpha(at % 2000, at / 2000)) * 255];
+      let block = Painted {
+         rgba: (0..2000 * 300).flat_map(texel).collect(),
+         size: [2000, 300],
+         lies: [30.0, 16.0],
+      };
+      let drawn = Drawn::from(&block, texels);
+      let edge = (16.0 * texels).round();
+      for step in 1..=200 {
+         let depth = step as f32 / 200.0;
+         let out = deep * texels * ((depth - 0.2) / 0.8).max(0.0);
+         let below = (edge + out).ceil() as usize + 1;
+         let seen = &drawn.look(depth)[below * drawn.wide..];
+         let most = seen.iter().map(|texel| texel[3]).fold(0.0, f32::max);
+         assert!(
+            most < 0.1,
+            "{deep} points, {texels} texels, at {depth}: {most}"
+         );
+      }
+   }
+}
+
 #[test]
 fn too_much_snow_has_no_sheet() {
    let white = vec![255; 2000 * 200 * 4];
@@ -333,6 +374,7 @@ fn too_much_snow_has_no_sheet() {
    };
    assert!(sheet(0.5).is_some());
    assert!(sheet(2.0).is_none());
+   assert!(Snow::of(&white, [2000, 200], [100.0, 50.0], 0.0).is_none());
 }
 
 /// The file is in the memory of Discord and in that of the graphics card.
