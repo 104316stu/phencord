@@ -37,7 +37,10 @@ use wasmtime::{
    Engine,
 };
 
-use crate::limits::MAX_DISCOVERED_PLUGINS;
+use crate::limits::{
+   MAX_DISCOVERED_PLUGINS,
+   MAX_MEMORY_BYTES,
+};
 
 /// Wall-clock interval between epoch increments while at least one WASM call is
 /// in flight.
@@ -109,8 +112,10 @@ pub(crate) fn build_engine(cache: Option<Cache>) -> Result<Engine> {
    cfg.epoch_interruption(true);
    cfg.signals_based_traps(false);
    cfg.memory_guard_size(0);
-   cfg.memory_reservation(0);
-   cfg.memory_reservation_for_growth(1024 * 1024);
+   // Any non-zero reservation makes Wasmtime use virtual memory whose untouched
+   // pages cost no RAM, and 16 MiB is the store limit so memory never moves.
+   cfg.memory_reservation(MAX_MEMORY_BYTES as u64);
+   cfg.memory_reservation_for_growth(0);
    cfg.memory_init_cow(false);
    cfg.memory_guaranteed_dense_image_size(0);
    cfg.max_wasm_stack(256 * 1024);
