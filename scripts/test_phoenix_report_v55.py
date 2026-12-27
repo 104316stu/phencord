@@ -145,15 +145,38 @@ class SchemaV55Tests(unittest.TestCase):
                 self.assertTrue(self._validate(bad, target), f"{target} bad_fit={bad_fit!r}")
 
     def test_v55_handles_empty_gpui_and_ui_tap_cleanly(self) -> None:
+        # Strict defaults reject Err gpui and null ui_tap cleanly without crashing.
         err_gpui = make_report("pe", "arm64", schema=55)
         err_gpui["gpui"] = {"Err": "Switch::description offset not decoded"}
-        errs = self._validate(err_gpui, "win-arm64")
+        errs = cpr.validate_report(err_gpui, "win-arm64", cpr.default_expect("win-arm64"))[0]
         self.assertEqual(errs, ["section gpui failed: Switch::description offset not decoded"])
+        # Real win-arm64 pin allows gpui Err (baseline gap), while rejecting malformed non-Err gpui.
+        self.assertEqual(self._validate(err_gpui, "win-arm64"), [])
+        err_gpui["gpui"] = None
+        self.assertTrue(self._validate(err_gpui, "win-arm64"))
 
         no_ui_tap = make_report("macho", "x64", schema=55)
         no_ui_tap["gpui"]["Ok"]["ui_tap"] = None
-        errs_macx = self._validate(no_ui_tap, "osx-x64")
+        errs_macx = cpr.validate_report(no_ui_tap, "osx-x64", cpr.default_expect("osx-x64"))[0]
         self.assertEqual(errs_macx, ["gpui.ui_tap is missing or not an object"])
+        # Real osx-x64 pin allows null ui_tap, while still failing on unlisted regressions.
+        self.assertEqual(self._validate(no_ui_tap, "osx-x64"), [])
+        no_ui_tap["gpui"]["Ok"]["div_new_rva"] = None
+        self.assertTrue(self._validate(no_ui_tap, "osx-x64"))
+
+    def test_allow_missing_still_rejects_malformed_non_null_values(self) -> None:
+        macx = make_report("macho", "x64", schema=55)
+        macx["mana_theme"]["Ok"]["semantic_get_mut_rva"] = None
+        self.assertEqual(self._validate(macx, "osx-x64"), [])
+        macx["mana_theme"]["Ok"]["semantic_get_mut_rva"] = 0
+        self.assertTrue(self._validate(macx, "osx-x64"))
+
+        macx_rest = make_report("macho", "x64", schema=55)
+        for name in cpr.ACTIONS_REST_INTERCEPT_FIELDS:
+            macx_rest["actions"]["Ok"]["rest"][name] = None
+        self.assertEqual(self._validate(macx_rest, "osx-x64"), [])
+        macx_rest["actions"]["Ok"]["rest"]["box_request_future_rva"] = 0
+        self.assertTrue(self._validate(macx_rest, "osx-x64"))
 
 
 if __name__ == "__main__":
