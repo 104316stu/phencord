@@ -113,7 +113,7 @@ With all plugins on, Discord opens 0.3 seconds later on Windows and 0.1 seconds 
    irm https://raw.githubusercontent.com/104316stu/phencord/main/scripts/install-main.ps1 | iex
    ```
 
-3. Quit Discord with a right-click on its icon beside the clock, and open it again as always.
+3. It closes Discord, opens it again and says whether Phencord is in it. If not, it leaves `phencord-report.txt` on your desktop with the reason. From then on, open Discord with its usual icon.
 
 Discord's files stay as they are. Your Discord shortcuts start it together with Phencord, and if that goes wrong, Discord opens without it. A set of plugins is on from the start. To put the shortcuts back:
 

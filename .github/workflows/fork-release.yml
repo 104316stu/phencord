@@ -83,8 +83,19 @@ jobs:
         shell: pwsh
         env:
           PHENCORD_BUILD_CHANNEL: beta
+          # Not every Windows has the Visual C++ runtime.
+          RUSTFLAGS: -C target-feature=+crt-static
           PHENCORD_BUILD_COMMIT: ${{ steps.number.outputs.commit }}
         run: ./scripts/package-windows.ps1 -Target x86_64-pc-windows-msvc -WasmDir dist/wasm-in
+      - name: Look for files that not every Windows has
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in phencord.exe phencord.dll; do
+            if grep -aqi 'vcruntime140' "target/x86_64-pc-windows-msvc/release/$file"; then
+              echo "$file needs the Visual C++ runtime" && exit 1
+            fi
+          done
       - name: Pack the setup for the usual Discord
         shell: powershell
         run: |
@@ -114,6 +125,8 @@ jobs:
           New-Item -ItemType Directory -Force "$root\phoenix-2.0.1", $env:APPDATA | Out-Null
           "x" | Set-Content "$root\Discord.exe", "$root\phoenix-2.0.1\Discord.exe"
           "distribution = `"phoenix`"" | Set-Content "$root\launcher_settings.toml"
+          # There is no real Discord here to start.
+          $env:PHENCORD_NO_START = "1"
           Get-Content scripts/install-main.ps1 -Raw | Invoke-Expression
           $dest = "$env:LOCALAPPDATA\PhencordMain"
           foreach ($name in "phencord\phencord.exe", "phencord\phencord.dll", "phencord\launch.ps1", "phencord-home\config.json") {
