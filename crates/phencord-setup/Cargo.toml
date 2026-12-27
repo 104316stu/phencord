@@ -1,0 +1,9 @@
+[package]
+name = "phencord-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "phencord-setup"
+path = "src/main.rs"

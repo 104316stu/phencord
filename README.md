@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  Free and open source. Your regular Discord stays as it is.<br>
+  Free and open source. The files of your Discord stay as they are.<br>
   Windows and macOS warn about the download, <a href="#the-warnings">here is why</a>.
 </p>
 
@@ -107,15 +107,18 @@ With all plugins on, Discord opens 0.3 seconds later on Windows and 0.1 seconds 
 ### In your usual Discord on Windows
 
 1. Your Discord has to be the new one: open its settings, search for Phoenix and choose **Switch to Phoenix**.
-2. Open **PowerShell** from the Start menu, paste this line and press Enter.
-
-   ```powershell
-   irm https://raw.githubusercontent.com/104316stu/phencord/main/scripts/install-main.ps1 | iex
-   ```
-
+2. Get [PhencordInstaller](https://github.com/104316stu/phencord/releases/latest/download/PhencordInstaller-windows-x86_64.exe) and open it.
 3. It closes Discord, opens it again and says whether Phencord is in it. If not, it leaves `phencord-report.txt` on your desktop with the reason. From then on, open Discord with its usual icon.
 
-Discord's files stay as they are. Your Discord shortcuts start it together with Phencord, and if that goes wrong, Discord opens without it. A set of plugins is on from the start. To put the shortcuts back:
+Discord's files stay as they are. Your Discord shortcuts start it together with Phencord, and if that goes wrong, Discord opens without it. A set of plugins is on from the start.
+
+This line in PowerShell does the same as the program:
+
+```powershell
+irm https://raw.githubusercontent.com/104316stu/phencord/main/scripts/install-main.ps1 | iex
+```
+
+To put the shortcuts back:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PhencordMain\phencord\install-main.ps1" -Undo
@@ -123,7 +126,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PhencordMain\phencor
 
 ### In a Discord of its own
 
-1. Get the installer for [Windows](https://github.com/104316stu/phencord/releases/latest/download/PhencordInstaller-windows-x86_64.exe), [macOS](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-macos-universal.dmg) or [Linux](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-linux-x86_64) and open it.
+1. Get the installer for [Windows](https://github.com/104316stu/phencord/releases/latest/download/Phencord-in-a-separate-Discord.exe), [macOS](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-macos-universal.dmg) or [Linux](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-linux-x86_64) and open it.
 2. Click **Download and install**. Discord Phoenix comes straight from Discord, 240 to 370 MB.
 3. Click **Start Discord** and sign in. The new pages are in **User Settings**, under **Phencord Settings**.
 

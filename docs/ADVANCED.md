@@ -303,6 +303,7 @@ A plugin gets only the permissions it lists in `needs`. Sign-in keys stay out of
 | `crates/phencord-processes` | Closes an open Discord Phoenix |
 | `crates/phencord-launcher` | The program `phencord` |
 | `crates/phencord-installer` | The installer window |
+| `crates/phencord-setup` | Adds Phencord to the usual Discord on Windows |
 | `plugins/` | `plugins/wasm/` with 140 plugins, `plugins/fakenitro/` |
 
 [AGENTS.md](../AGENTS.md) goes deeper into how the parts work together.

@@ -2,6 +2,8 @@
 #
 #   irm https://raw.githubusercontent.com/104316stu/phencord/main/scripts/install-main.ps1 | iex
 #
+# PhencordInstaller-windows-x86_64.exe of this fork runs it too, see crates/phencord-setup.
+#
 # Discord must be the new one: Settings > Phoenix > Switch to Phoenix. Its files are not changed. The Discord shortcuts
 # and the login entry open main-discord\launch.vbs, which starts Discord together with Phencord. When that goes wrong,
 # Discord opens without Phencord. At the end it starts Discord again and looks whether Phencord is in it. Run it again to

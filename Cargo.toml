@@ -12,6 +12,7 @@ members = [
     "crates/phencord-loader",
     "crates/phencord-launcher",
     "crates/phencord-installer",
+    "crates/phencord-setup",
     "crates/phencord-site-bird",
     "crates/phencord-sdk",
     "crates/phencord-sdk-abi-v2",

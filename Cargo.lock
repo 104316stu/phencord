@@ -5719,6 +5719,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-setup"
+version = "0.3.11"
+
+[[package]]
 name = "phencord-sigscan"
 version = "0.3.11"
 dependencies = [

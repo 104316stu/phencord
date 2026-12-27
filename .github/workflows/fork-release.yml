@@ -87,11 +87,22 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
           PHENCORD_BUILD_COMMIT: ${{ steps.number.outputs.commit }}
         run: ./scripts/package-windows.ps1 -Target x86_64-pc-windows-msvc -WasmDir dist/wasm-in
+      # The installer above makes a Discord of its own. This one adds Phencord to the usual one, so it gets the name that
+      # people look for.
+      - name: Build the setup for the usual Discord
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          set -euo pipefail
+          cargo build --release --target x86_64-pc-windows-msvc -p phencord-setup
+          mv dist/PhencordInstaller-windows-x86_64.exe dist/Phencord-in-a-separate-Discord.exe
+          cp target/x86_64-pc-windows-msvc/release/phencord-setup.exe dist/PhencordInstaller-windows-x86_64.exe
       - name: Look for files that not every Windows has
         shell: bash
         run: |
           set -euo pipefail
-          for file in phencord.exe phencord.dll; do
+          for file in phencord.exe phencord.dll phencord-setup.exe; do
             if grep -aqi 'vcruntime140' "target/x86_64-pc-windows-msvc/release/$file"; then
               echo "$file needs the Visual C++ runtime" && exit 1
             fi
@@ -110,11 +121,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-files
-          cp dist/PhencordInstaller-windows-x86_64.exe dist/phencord-windows-x86_64.zip dist/phencord-main-discord.zip dist/wasm-in/* release-files/
+          cp dist/PhencordInstaller-windows-x86_64.exe dist/Phencord-in-a-separate-Discord.exe dist/phencord-windows-x86_64.zip dist/phencord-main-discord.zip dist/wasm-in/* release-files/
           (cd release-files && sha256sum -- * | sed 's/ \*/  /' > /tmp/checksums && mv /tmp/checksums checksums.sha256)
           gh release create "v$VERSION" release-files/* --target "$GITHUB_SHA" --latest \
             --title "Phencord v$VERSION" \
-            --notes "Built from $GITHUB_SHA, on top of Phencord $UPSTREAM. To add it to your usual Discord, see Install in the README. PhencordInstaller-windows-x86_64.exe makes a Discord of its own instead."
+            --notes "Built from $GITHUB_SHA, on top of Phencord $UPSTREAM. PhencordInstaller-windows-x86_64.exe adds it to your usual Discord. Phencord-in-a-separate-Discord.exe makes a Discord of its own instead."
       - name: Try the setup as people run it
         shell: powershell
         run: |
@@ -127,8 +138,12 @@ jobs:
           "distribution = `"phoenix`"" | Set-Content "$root\launcher_settings.toml"
           # There is no real Discord here to start.
           $env:PHENCORD_NO_START = "1"
-          Get-Content scripts/install-main.ps1 -Raw | Invoke-Expression
           $dest = "$env:LOCALAPPDATA\PhencordMain"
+          & dist\PhencordInstaller-windows-x86_64.exe
+          if ($LASTEXITCODE -ne 0) { throw "The program ended with $LASTEXITCODE" }
+          if (-not (Test-Path "$dest\phencord\phencord.dll")) { throw "The program has set up nothing" }
+          Remove-Item -LiteralPath $dest -Recurse -Force
+          Get-Content scripts/install-main.ps1 -Raw | Invoke-Expression
           foreach ($name in "phencord\phencord.exe", "phencord\phencord.dll", "phencord\launch.ps1", "phencord-home\config.json") {
             if (-not (Test-Path "$dest\$name")) { throw "$name is missing" }
           }
