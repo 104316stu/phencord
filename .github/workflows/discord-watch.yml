@@ -1,0 +1,159 @@
+name: Discord Stable Watch
+
+on:
+  schedule:
+    - cron: "0 */3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: discord-watch
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check Discord Stable manifests
+    if: github.repository == 'aerosstube/phencord'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      has_updates: ${{ steps.watch.outputs.has_updates }}
+      all_caught_up: ${{ steps.watch.outputs.all_caught_up }}
+      osx_arm64_changed: ${{ steps.watch.outputs.osx_arm64_changed }}
+      pins_cache_key: ${{ steps.watch.outputs.pins_cache_key }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Query Discord Stable manifests against pins
+        id: watch
+        run: |
+          python3 -B scripts/discord_watch.py check \
+            --pins .github/phoenix-pins.json \
+            --out watch-check.json \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: steps.watch.outputs.has_updates == 'true'
+        with:
+          name: discord-watch-check
+          path: watch-check.json
+          retention-days: 1
+
+  close-if-caught-up:
+    name: Close tracking issue if pins caught up
+    needs: check
+    if: github.repository == 'aerosstube/phencord' && needs.check.outputs.all_caught_up == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Close open discord-update issue when pins match Stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/discord_watch.py sync-issue --repo "$GITHUB_REPOSITORY" --close
+
+  analyze:
+    name: Analyze new Discord Stable build
+    needs: check
+    if: github.repository == 'aerosstube/phencord' && needs.check.outputs.has_updates == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: discord-watch-check
+          path: watch-work
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v2-rust
+          shared-key: ci-phoenix-checker
+      - name: Cache pinned Phoenix binaries by SHA-256
+        uses: actions/cache@v4
+        with:
+          path: phoenix-bin
+          key: phoenix-bin-${{ needs.check.outputs.pins_cache_key }}
+      - name: Build phencord CLI
+        run: cargo build --release -p phencord-launcher
+      - name: Download and scan pinned and new Stable builds
+        run: |
+          python3 -B scripts/discord_watch.py scan \
+            --check watch-work/watch-check.json \
+            --phencord target/release/phencord \
+            --baseline-bin-dir phoenix-bin \
+            --new-bin-dir watch-work/new-bin \
+            --baseline-reports watch-work/baseline-reports \
+            --new-reports watch-work/new-reports
+      - name: Build baseline plugin availability table
+        env:
+          PHENCORD_SCAN_REPORTS_DIR: watch-work/baseline-reports
+          PHENCORD_PLUGIN_TABLE_MD: watch-work/baseline-table.md
+          PHENCORD_PLUGIN_TABLE_JSON: watch-work/baseline-table.json
+          PHENCORD_CHECK_PROMISES: "0"
+        run: cargo test -p phencord-host --lib plugins::table::tests::generate_plugin_table_from_env -- --ignored --exact --nocapture
+      - name: Build new plugin availability table
+        env:
+          PHENCORD_SCAN_REPORTS_DIR: watch-work/new-reports
+          PHENCORD_PLUGIN_TABLE_MD: watch-work/new-table.md
+          PHENCORD_PLUGIN_TABLE_JSON: watch-work/new-table.json
+          PHENCORD_CHECK_PROMISES: "0"
+        run: cargo test -p phencord-host --lib plugins::table::tests::generate_plugin_table_from_env -- --ignored --exact --nocapture
+      - name: Compare ARM64 function argument registers
+        if: needs.check.outputs.osx_arm64_changed == 'true'
+        run: |
+          python3 -m venv watch-work/abi-venv
+          watch-work/abi-venv/bin/pip install --no-deps --require-hashes --only-binary=:all: -r scripts/requirements-abi.txt
+          watch-work/abi-venv/bin/python -B scripts/discord_abi.py compare \
+            phoenix-bin/osx-arm64/Discord \
+            watch-work/baseline-reports/osx-arm64.json \
+            watch-work/new-bin/osx-arm64/Discord \
+            watch-work/new-reports/osx-arm64.json \
+            --json watch-work/abi-diff.json
+      - name: Render discord-update issue body
+        run: |
+          ABI_ARGS=()
+          if [ -f watch-work/abi-diff.json ]; then
+            ABI_ARGS=(--abi-diff watch-work/abi-diff.json)
+          fi
+          python3 -B scripts/discord_watch.py render \
+            --check watch-work/watch-check.json \
+            --baseline-reports watch-work/baseline-reports \
+            --new-reports watch-work/new-reports \
+            --baseline-table watch-work/baseline-table.json \
+            --new-table watch-work/new-table.json \
+            "${ABI_ARGS[@]}" \
+            --out-json watch-work/issue.json \
+            --out-body watch-work/issue.md
+          cat watch-work/issue.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Sync single discord-update tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B scripts/discord_watch.py sync-issue \
+            --repo "$GITHUB_REPOSITORY" \
+            --issue-json watch-work/issue.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: discord-watch-reports
+          path: |
+            watch-work/watch-check.json
+            watch-work/baseline-reports/*.json
+            watch-work/new-reports/*.json
+            watch-work/baseline-table.md
+            watch-work/new-table.md
+            watch-work/abi-diff.json
+            watch-work/issue.md
+          retention-days: 7
+          if-no-files-found: ignore
