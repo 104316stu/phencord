@@ -118,7 +118,7 @@ impl CodeFiles {
       }
       let compiled = self.compile(engine, wasm)?;
       let written = write(&path, &compiled);
-      // Also when it could not be written: Windows does not let go of a file
+      // Also when it could not be written: Windows may not let go of a file
       // that another Discord runs, which has just written the same.
       self.map(engine, &path).or_else(|unmapped| {
          if !self.has_warned.swap(true, Ordering::Relaxed) {
@@ -175,7 +175,7 @@ impl CodeFiles {
          if age < UNUSED_LIMIT && size <= size_limit {
             break;
          }
-         // Windows keeps a file that another Discord runs.
+         // Windows may keep a file that another Discord runs.
          if !in_use.contains(&path) && fs::remove_file(path).is_ok() {
             size -= len;
          }

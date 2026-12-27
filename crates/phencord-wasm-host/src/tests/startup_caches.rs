@@ -263,6 +263,15 @@ fn an_engine_with_other_settings_has_files_of_its_own() {
    // Under the wrong name its code is whole, and still not run.
    fs::copy(other.path(&wasm), code.path(&wasm)).unwrap();
    assert_eq!(code.load(&wasm), 1);
+   // Only Linux tells what is mapped. The refused file is not any more.
+   #[cfg(target_os = "linux")]
+   {
+      let path = code.path(&wasm);
+      let maps = fs::read_to_string("/proc/self/maps").unwrap();
+      let is_ours = |line: &&str| line.contains(path.to_str().unwrap());
+      let ours: Vec<&str> = maps.lines().filter(is_ours).collect();
+      assert_eq!(ours.len(), 1, "{ours:?}");
+   }
    assert_eq!(code.next_process().load(&wasm), 0, "it is replaced");
    let _ = fs::remove_dir_all(&code.root);
 }
