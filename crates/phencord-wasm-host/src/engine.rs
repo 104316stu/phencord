@@ -191,8 +191,8 @@ fn watchdog_loop(shared: Arc<WatchdogShared>) {
             shared.engine.increment_epoch();
             shared.tick_count.fetch_add(1, Ordering::Relaxed);
             next_tick = now + shared.tick;
-            continue;
          }
+         // Every round gives the lock back, or a call could never end.
          let wait_for = next_tick.saturating_duration_since(now);
          let (next_guard, _) = shared
             .cv
