@@ -11,14 +11,15 @@ use super::{
    Line,
    Part,
    Snow,
-   TEXELS,
-   drips,
+   drips_at,
 };
 
 /// What a shadow is made of.
 const DARK: [f32; 3] = [3.0 / 255.0, 14.0 / 255.0, 24.0 / 255.0];
 /// A drip has a shadow so far to its sides too.
 const SOFT: f32 = 2.0;
+/// What is less dark is no step of 255.
+const SEEN: f32 = 0.5 / 255.0;
 
 /// The shadow a full pile throws.
 pub(super) struct Shadow {
@@ -49,9 +50,9 @@ impl Snow {
             ..
          } = self.grown(x, depth);
          // So much of the drips is still behind the edge.
-         let hidden = (self.deep * (1.0 - drips(depth))).min(shadow.drips[x]);
+         let hidden = (self.deep * (1.0 - drips_at(depth))).min(shadow.drips[x]);
          for (row, color) in column.iter_mut().enumerate() {
-            let y = part.from + (row as f32 + 0.5) / TEXELS;
+            let y = part.top + (row as f32 + 0.5) / self.texels;
             // The upper border of the snow is soft, but nothing is dark there.
             if y < crest + 0.5 || strength <= 0.0 {
                continue;
@@ -64,6 +65,24 @@ impl Snow {
             }
          }
       }
+   }
+
+   /// How far down the shadow goes at this depth.
+   pub(super) fn shadow_end(&self, depth: f32) -> f32 {
+      let Some(shadow) = &self.shadow else {
+         return self.edge;
+      };
+      let hidden = self.deep * (1.0 - drips_at(depth));
+      let height = self.columns.height;
+      let of_a_texel = height as f32 / self.tall;
+      let columns = std::iter::zip(shadow.shades.chunks_exact(height), &shadow.drips);
+      let ends = columns.map(|(shades, drip)| {
+         let last = shades.iter().rposition(|&shade| shade > SEEN);
+         // It ends in the middle of the next texel.
+         let end = last.map_or(0.0, |last| last as f32 + 1.5);
+         end / of_a_texel - hidden.min(*drip)
+      });
+      ends.fold(self.edge, f32::max)
    }
 }
 

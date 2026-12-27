@@ -11,7 +11,11 @@ use std::{
    sync::Arc,
 };
 
-use phencord_backdrop::snow_stages::Series;
+use phencord_backdrop::snow_stages::{
+   self,
+   Snow,
+   texels_for,
+};
 use phencord_sigscan::{
    ImgObjectFitSigs,
    StyleOffsets,
@@ -28,7 +32,10 @@ use super::{
       FILE_IMG_TEST_LOCK,
       reset_unknown_shape_for_tests,
    },
-   pseudo_snow::ROUND,
+   pseudo_snow::{
+      ROUND,
+      texels_on,
+   },
    pseudo_snowman::size_of,
    raw_div::{
       RawAnyElement,
@@ -55,7 +62,6 @@ use crate::{
       SnowStretches,
       pictures::{
          Sheet,
-         SheetPart,
          Stages,
       },
       snowman::Shape,
@@ -484,20 +490,20 @@ fn snow_clipped_stretches_and_grains_place_frames_shifted_images_and_white_dots(
    reset_unknown_shape_for_tests();
 }
 
-fn a_sheet(is_straight: bool) -> Stages {
-   let part = |top, height, from| SheetPart { top, height, from };
+/// The stages of a white block that lies on the edge of [`snow_style`], 12
+/// points high, and hangs 10 points down.
+fn a_sheet(is_straight: bool, texels: f32) -> snow_stages::Sheet {
+   let wide = if is_straight { 400 } else { 92 };
+   let line = |alpha: u8, count: usize| [255, 255, 255, alpha].repeat(wide * count);
+   let picture = [line(0, 8), line(255, 44), line(0, 8)].concat();
+   let snow = Snow::of(&picture, [wide as u32, 60], [30.0, 16.0], texels);
+   snow.unwrap().sheet().unwrap()
+}
+
+fn stages_of(pictures: &snow_stages::Sheet) -> Stages {
    Stages::Here(Arc::new(Sheet {
-      path:   SHEET_ABS.to_owned(),
-      series: Series {
-         stages:  10,
-         shadows: if is_straight { 5 } else { 0 },
-      },
-      parts:  if is_straight {
-         vec![part(3.0, 13.0, 0.0), part(16.0, 14.0, 21.0)]
-      } else {
-         vec![part(3.0, 27.0, 0.0)]
-      },
-      pitch:  40.0,
+      path:     SHEET_ABS.to_owned(),
+      pictures: pictures.clone(),
    }))
 }
 
@@ -580,21 +586,14 @@ fn pieces_of_snow_leave_no_line_wherever_the_edge_begins() {
       assert_eq!(length as u32, 0, "not in points");
       f32::from_bits((length >> 32) as u32)
    };
-   for (scale, zoom) in [
-      (1.0, 1.0),
-      (1.0, 1.1),
-      (1.25, 1.0),
-      (1.5, 1.0),
-      (1.5, 0.9),
-      (1.75, 1.0),
-      (2.0, 1.0),
-      (2.0, 1.25),
-   ] {
+   for (scale, zoom) in SCREENS {
       let screen = Screen {
          scale,
          rem: 16.0 * zoom,
       };
-      let c = drawn_on(Some(screen), slope(), &a_sheet(true));
+      let pictures = a_sheet(true, texels_for(scale * zoom));
+      let high = (scale * zoom / pictures.texels).round();
+      let c = drawn_on(Some(screen), slope(), &stages_of(&pictures));
       let frames: Vec<_> = c.div_styles[1..]
          .iter()
          .map(|frame| {
@@ -605,20 +604,109 @@ fn pieces_of_snow_leave_no_line_wherever_the_edge_begins() {
       // For every piece there is a frame above the edge and one below it.
       let across: Vec<_> = frames.iter().step_by(2).map(|f| [f[0], f[1]]).collect();
       let down: Vec<_> = frames[..2].iter().map(|f| [f[2], f[3]]).collect();
+      let rows: usize = pictures.shown(0.2, true).map(|frame| frame.rows).sum();
+      let rows = rows as f32 * high;
       for inside in [0.0, 0.25, 0.4, 0.5, 0.75] {
-         for (way, frames, long) in [("across", &across, 30.0), ("down", &down, 27.0 * zoom)] {
+         for (way, frames, long) in [("across", &across, 30.0 * scale), ("down", &down, rows)] {
             let seen = seen(frames, scale, inside);
             assert!(
                seen.iter().all(|&times| times == 1),
                "{way} at {inside} with {scale} and {zoom}: {seen:?}"
             );
-            assert!((seen.len() as f32 - long * scale).abs() <= 1.0);
+            assert!((seen.len() as f32 - long).abs() <= 1.0);
          }
       }
       // All of them show the same picture, moved by where they begin.
       for img in &c.img_styles {
          let left = points(read_u64(img, STYLE.inset + 24));
          assert!(across.iter().any(|[from, _]| *from == -left), "{left}");
+      }
+   }
+   reset_unknown_shape_for_tests();
+}
+
+/// Scale of a screen, and Discord's own zoom.
+const SCREENS: [(f32, f32); 12] = [
+   (1.0, 1.0),
+   (1.0, 0.8),
+   (1.0, 1.1),
+   (1.25, 1.0),
+   (1.5, 1.0),
+   (1.5, 0.9),
+   (1.75, 1.0),
+   (2.0, 0.67),
+   (2.0, 1.0),
+   (2.0, 1.25),
+   (2.0, 2.0),
+   (3.0, 1.0),
+];
+
+#[test]
+fn pictures_are_drawn_for_the_pixels_of_the_screen() {
+   let in_rem = snow_style();
+   let in_points = ElementStyle {
+      height: Some(LengthVal::DevicePx(30.0)),
+      ..snow_style()
+   };
+   let screen = |scale: f32, rem: f32| Some(Screen { scale, rem });
+   for (screen, texels) in [
+      (None, [1.0, 1.0]),
+      (screen(1.0, 16.0), [1.0, 1.0]),
+      (screen(1.25, 16.0), [1.25, 1.25]),
+      // Discord's zoom.
+      (screen(1.0, 20.0), [1.25, 1.0]),
+      (screen(2.0, 24.0), [3.0, 2.0]),
+   ] {
+      let shown = [&in_rem, &in_points].map(|style| texels_on(screen, style));
+      assert_eq!(shown, texels, "{screen:?}");
+   }
+}
+
+/// Otherwise the pictures of two stages would not lie over each other.
+#[test]
+fn every_row_of_the_pictures_is_as_high_as_a_pixel() {
+   let _lock = FILE_IMG_TEST_LOCK
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+   reset_unknown_shape_for_tests();
+   for (scale, zoom) in SCREENS {
+      let screen = Screen {
+         scale,
+         rem: 16.0 * zoom,
+      };
+      for is_straight in [true, false] {
+         let pictures = a_sheet(is_straight, texels_for(scale * zoom));
+         let high = (scale * zoom / pictures.texels).round();
+         assert!(high >= 1.0);
+         let depth = 0.65;
+         let whole = SnowStretches::FullWidth { depth };
+         let c = drawn_on(Some(screen), whole, &stages_of(&pictures));
+         let shown: Vec<_> = pictures
+            .shown(depth, false)
+            .flat_map(|frame| {
+               let from = |picture: &snow_stages::Shown| (frame.top, picture.from);
+               frame.pictures().map(from).collect::<Vec<_>>()
+            })
+            .collect();
+         assert_eq!(shown.len(), c.img_styles.len());
+         for ((top, from), img) in shown.into_iter().zip(&c.img_styles) {
+            let [at, long] = [STYLE.inset, STYLE.size + 8].map(|at| {
+               let length = read_u64(img, at);
+               assert_eq!(length as u32, 0, "not in points");
+               f32::from_bits((length >> 32) as u32) * scale
+            });
+            for inside in [0.0, 0.25, 0.4, 0.5, 0.75] {
+               // See `seen`, it lies in a frame that begins at `top`. No number
+               // of Discord is quite exact.
+               let there = 100.0 + inside + top as f32 * high + at;
+               for end in [-0.01, 0.0, 0.01].map(|off| there + long + off) {
+                  let rows = end.round() - there.round();
+                  let what = format!("{scale} {zoom} {is_straight} at {inside}");
+                  assert_eq!(at.round(), -(from as f32) * high, "{what}");
+                  assert_eq!(rows, pictures.rows as f32 * high, "{what}");
+               }
+            }
+         }
       }
    }
    reset_unknown_shape_for_tests();
@@ -632,15 +720,21 @@ fn only_narrow_pieces_do_without_pictures_that_are_hardly_there() {
       .lock()
       .unwrap_or_else(std::sync::PoisonError::into_inner);
    reset_unknown_shape_for_tests();
+   let sheet = a_sheet(true, 1.0);
    let pictures = |width: f32| {
       let swept = SnowStretches::Clipped {
          total_width: 90.0,
-         stretches:   vec![make_stretch(0.0, width, 0.608)],
+         stretches:   vec![make_stretch(0.0, width, 0.504)],
       };
-      drawn(swept, &a_sheet(true)).img_styles.len()
+      drawn(swept, &stages_of(&sheet)).img_styles.len()
    };
-   // The next stage has only begun, above the edge and below it.
-   assert_eq!([1.0, 3.0, 4.0, 60.0].map(pictures), [3, 3, 6, 6]);
+   let shown = |is_narrow: bool| {
+      let frames = sheet.shown(0.504, is_narrow);
+      frames.map(|frame| frame.pictures().count()).sum::<usize>()
+   };
+   let [few, all] = [shown(true), shown(false)];
+   assert!(few < all, "the next stage has only begun");
+   assert_eq!([1.0, 3.0, 4.0, 60.0].map(pictures), [few, few, all, all]);
    reset_unknown_shape_for_tests();
 }
 
@@ -652,37 +746,37 @@ fn growing_snow_is_shown_in_frames_for_what_lies_above_and_what_hangs_below() {
    reset_unknown_shape_for_tests();
    let whole = |depth| SnowStretches::FullWidth { depth };
 
-   // The sixth stage and half of the seventh one, and below the edge first two
-   // pictures of the shadow.
-   let c = drawn(whole(0.65), &a_sheet(true));
-   let parts: [(f32, f32, f32, &[f32]); 2] = [
-      (3.0, 13.0, 0.0, &[5.0, 6.0]),
-      (16.0, 14.0, 21.0, &[12.0, 13.0, 5.0, 6.0]),
-   ];
-   assert_eq!((c.div_styles.len(), c.img_styles.len()), (3, 6));
-   let mut images = c.img_styles.iter();
-   for ((top, height, from, numbers), frame) in parts.into_iter().zip(&c.div_styles[1..]) {
-      assert_eq!(frame[STYLE.overflow], OVERFLOW_HIDDEN);
-      assert_eq!(read_u64(frame, STYLE.inset), rem(top));
-      assert_eq!(read_u64(frame, STYLE.size), gpui_frac(1.0));
-      assert_eq!(read_u64(frame, STYLE.size + 8), rem(height + OVERLAP));
-      for (number, img) in numbers.iter().zip(&mut images) {
-         assert_eq!(read_u64(img, STYLE.inset), rem(-(number * 40.0 + from)));
-         assert_eq!(read_u64(img, STYLE.size + 8), rem(15.0 * 40.0));
-         assert_eq!(read_u64(img, STYLE.inset + 24), gpui_px(0.0));
+   // Straight snow has a frame above the edge and one below it.
+   for is_straight in [true, false] {
+      let sheet = a_sheet(is_straight, 2.0);
+      let c = drawn(whole(0.65), &stages_of(&sheet));
+      let frames: Vec<_> = sheet.shown(0.65, false).collect();
+      assert_eq!(frames.len(), if is_straight { 2 } else { 1 });
+      assert_eq!(c.div_styles.len(), 1 + frames.len());
+      let mut images = c.img_styles.iter();
+      // Two rows of these pictures are a point.
+      let rows = |rows: f32| rem(rows / 2.0);
+      for (wanted, frame) in frames.iter().zip(&c.div_styles[1..]) {
+         assert_eq!(frame[STYLE.overflow], OVERFLOW_HIDDEN);
+         assert_eq!(read_u64(frame, STYLE.inset), rows(wanted.top as f32));
+         assert_eq!(read_u64(frame, STYLE.size), gpui_frac(1.0));
+         let high = read_u64(frame, STYLE.size + 8);
+         assert_eq!(high, rows(wanted.rows as f32 + OVERLAP));
+         for (picture, img) in wanted.pictures().zip(&mut images) {
+            let top = rows(1.0 / 16.0 - picture.from as f32);
+            assert_eq!(read_u64(img, STYLE.inset), top);
+            assert_eq!(read_u64(img, STYLE.size + 8), rows(sheet.rows as f32));
+            assert_eq!(read_u64(img, STYLE.inset + 24), gpui_px(0.0));
+         }
       }
+      assert!(images.next().is_none());
    }
-
-   // On a round corner there is one frame, and no shadow of its own.
-   let c = drawn(whole(0.65), &a_sheet(false));
-   assert_eq!((c.div_styles.len(), c.img_styles.len()), (2, 2));
-   assert_eq!(read_u64(&c.img_styles[0], STYLE.inset), rem(-5.0 * 40.0));
-   assert_eq!(read_u64(&c.img_styles[1], STYLE.inset), rem(-15.0 * 40.0));
+   let stages = stages_of(&a_sheet(true, 2.0));
 
    // A full pile is the picture of the theme, and until the stages are drawn
    // there is nothing.
-   for stages in [a_sheet(true), Stages::Soon] {
-      let c = drawn(whole(1.0), &stages);
+   for stages in [&stages, &Stages::Soon] {
+      let c = drawn(whole(1.0), stages);
       assert_eq!((c.div_styles.len(), c.img_styles.len()), (1, 1));
       assert_eq!(read_u64(&c.img_styles[0], STYLE.size + 8), rem(30.0));
    }
@@ -698,7 +792,7 @@ fn growing_snow_is_shown_in_frames_for_what_lies_above_and_what_hangs_below() {
             crate::lying_snow::test_helpers::make_stretch(90.0, 300.0, 0.3),
          ],
       },
-      &a_sheet(true),
+      &stages,
    );
    assert_eq!(c.div_styles.len(), 1 + 2 * 2);
    for (frame, (from, long)) in

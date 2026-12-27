@@ -32,9 +32,8 @@ use anyhow::{
 use phencord_backdrop::{
    picture,
    snow_stages::{
-      Series,
+      self,
       Snow,
-      TEXELS,
    },
 };
 use phencord_common::{
@@ -47,36 +46,19 @@ use phencord_common::{
 
 /// Goes up when the stages look different, Discord remembers a picture by its
 /// path.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const FOLDER: &str = "snow";
-/// Pictures lie one below the other, and every one begins at a multiple of so
-/// many points. Those are whole pixels on nearly every screen and with nearly
-/// every zoom, so Discord does not move one of them by a part of a pixel.
-const GRID: f32 = 20.0;
 const SNOWMAN: &[u8] = include_bytes!("../../../../assets/snowman-parts.webp");
 /// No theme has more pictures of snow. The rest is stretched.
 const MOST_PICTURES: usize = 64;
 /// Another Discord may still show files that are younger.
 const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// A file with all pictures of a pile, see [`snow_stages`]. Lengths are points.
+/// A file with all pictures of a pile.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Sheet {
-   pub(crate) path:   String,
-   pub(crate) series: Series,
-   pub(crate) parts:  Vec<SheetPart>,
-   /// From one picture to the next.
-   pub(crate) pitch:  f32,
-}
-
-/// A part of every picture, they are shown one below the other.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SheetPart {
-   /// Where it begins in the element, and how high it is.
-   pub(crate) top:    f32,
-   pub(crate) height: f32,
-   /// Where it begins in the first picture of the file.
-   pub(crate) from:   f32,
+   pub(crate) path:     String,
+   pub(crate) pictures: snow_stages::Sheet,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,9 +77,15 @@ struct Known {
    stages:  Stages,
 }
 
-/// How many points high a picture is shown, and how far below its upper side
-/// the edge is that the snow lies on.
-pub(crate) type Size = [f32; 2];
+/// How a picture is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Size {
+   /// How many points it is high, and how far below its upper side the edge is
+   /// that the snow lies on.
+   pub(crate) lies:   [f32; 2],
+   /// Rows for a point, so that each is as high as a pixel.
+   pub(crate) texels: f32,
+}
 
 /// The file with the parts of the snowman.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,7 +129,12 @@ static DESK: Mutex<Desk> = Mutex::new(Desk {
 pub(crate) fn stages(picture: &str, size: Size) -> Stages {
    let mut desk = DESK.lock().unwrap_or_else(PoisonError::into_inner);
    if let Some(known) = desk.find(picture, size) {
-      return known.stages.clone();
+      let stages = known.stages.clone();
+      return desk.or_blurred(stages, picture, size);
+   }
+   if desk.known.len() >= MOST_PICTURES {
+      // Some may be left from another zoom or another screen.
+      desk.known.retain(|known| known.size.texels == size.texels);
    }
    if desk.known.len() >= MOST_PICTURES {
       return Stages::Never;
@@ -155,7 +148,7 @@ pub(crate) fn stages(picture: &str, size: Size) -> Stages {
       desk.known.last_mut().expect("just pushed").stages = Stages::Never;
       return Stages::Never;
    }
-   Stages::Soon
+   desk.or_blurred(Stages::Soon, picture, size)
 }
 
 /// Theme files have changed, so a picture may be another one now. The files of
@@ -186,6 +179,20 @@ impl Desk {
          .known
          .iter_mut()
          .find(|known| known.size == size && known.picture == picture)
+   }
+
+   /// The zoom has changed, or the screen. Until there are stages for that,
+   /// those from before do.
+   fn or_blurred(&self, stages: Stages, picture: &str, size: Size) -> Stages {
+      if stages != Stages::Soon {
+         return stages;
+      }
+      let is_same = |known: &&Known| {
+         let is_here = matches!(known.stages, Stages::Here(_));
+         is_here && known.picture == picture && known.size.lies == size.lies
+      };
+      let before = self.known.iter().rfind(is_same);
+      before.map_or(stages, |known| known.stages.clone())
    }
 
    /// The files that are shown.
@@ -329,57 +336,37 @@ fn parts_of(paths: &PhencordPaths) -> Result<Arc<str>> {
 fn sheet_of(paths: &PhencordPaths, picture: &Path, size: Size) -> Result<Sheet> {
    let stamp = FileStamp::from_metadata(&fs::metadata(picture)?).context("it has no date")?;
    let mut name = DefaultHasher::new();
-   (VERSION, picture, size.map(f32::to_bits)).hash(&mut name);
-   (stamp.len, stamp.mtime_secs, stamp.mtime_nanos).hash(&mut name);
+   (VERSION, picture, size.lies.map(f32::to_bits)).hash(&mut name);
+   (size.texels.to_bits(), stamp.len).hash(&mut name);
+   (stamp.mtime_secs, stamp.mtime_nanos).hash(&mut name);
    let path = folder(paths)?.join(format!("{:016x}.png", name.finish()));
    let full = picture::load_picture(picture)?;
-   let snow = Snow::of(&full.rgba, [full.width, full.height], size)
-      .context("there is no snow on it, or too much")?;
-   // Every part begins on the grid, and so does the next picture.
-   let mut pitch = 0.0;
-   let mut starts = Vec::new();
-   for part in &snow.parts {
-      starts.push(pitch);
-      pitch += (part.rows as f32 / TEXELS / GRID).ceil() * GRID;
-   }
-   let parts = std::iter::zip(&snow.parts, &starts).map(|(part, start)| {
-      SheetPart {
-         top:    part.top,
-         height: part.height,
-         from:   start + part.hidden(),
-      }
-   });
-   let sheet = Sheet {
-      path: path.to_str().context("it has a strange path")?.to_owned(),
-      series: snow.series,
-      parts: parts.collect(),
-      pitch,
-   };
-   let line = snow.width() * 4;
-   let texels = |points: f32| (points * TEXELS) as usize;
+   let snow = Snow::of(
+      &full.rgba,
+      [full.width, full.height],
+      size.lies,
+      size.texels,
+   )
+   .context("there is no snow on it, or too much")?;
+   let pictures = snow.sheet().context("there is too much snow on it")?;
    let limits = (
       picture::MAX_DECORATION_FILE_BYTES,
       picture::MAX_DECORATION_DIMENSION,
    );
    // Larger ones do not fit into the memory of every graphics card.
-   let rows = snow.series.count() as usize * texels(pitch);
-   ensure!(rows <= limits.1 as usize, "it is too high");
-   let whole = [snow.width() as u32, rows as u32];
+   ensure!(pictures.rows <= limits.1 as usize, "it is too high");
+   let whole = [pictures.width as u32, pictures.rows as u32];
    let is_there = picture::check_picture_header(&path, limits.0, limits.1)
       .is_ok_and(|(width, height)| [width, height] == whole);
    if !is_there {
-      let mut rgba = vec![0; line * whole[1] as usize];
-      let places = rgba.chunks_exact_mut(line * texels(pitch));
-      for (picture, place) in std::iter::zip(snow.draw(), places) {
-         for (part, &start) in std::iter::zip(picture, &starts) {
-            place[line * texels(start)..][..part.len()].copy_from_slice(&part);
-         }
-      }
-      let png = picture::png_of(&rgba, whole)?;
+      let png = picture::png_of(&snow.draw(&pictures), whole)?;
       ensure!(png.len() as u64 <= limits.0, "it is too large");
       write_private_atomic(&path, &png)?;
    }
-   Ok(sheet)
+   Ok(Sheet {
+      path: path.to_str().context("it has a strange path")?.to_owned(),
+      pictures,
+   })
 }
 
 /// Removes what other themes and older versions have left there.
