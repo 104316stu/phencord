@@ -78,6 +78,7 @@ struct WatchdogState {
 
 struct WatchdogShared {
    engine:     Engine,
+   tick:       Duration,
    state:      Mutex<WatchdogState>,
    cv:         Condvar,
    tick_count: AtomicU64,
@@ -94,10 +95,12 @@ pub struct EpochWatchdog {
 }
 
 impl EpochWatchdog {
-   /// Spawns the `"phencord-wasm-epoch"` watchdog thread bound to `engine`.
-   pub fn new(engine: Engine) -> Result<Self> {
+   /// Spawns the `"phencord-wasm-epoch"` watchdog thread bound to `engine`,
+   /// which it ticks every `tick`.
+   pub fn new(engine: Engine, tick: Duration) -> Result<Self> {
       let shared = Arc::new(WatchdogShared {
          engine,
+         tick,
          state: Mutex::new(WatchdogState::default()),
          cv: Condvar::new(),
          tick_count: AtomicU64::new(0),
@@ -181,13 +184,13 @@ fn watchdog_loop(shared: Arc<WatchdogShared>) {
          return;
       }
 
-      let mut next_tick = Instant::now() + EPOCH_TICK_INTERVAL;
+      let mut next_tick = Instant::now() + shared.tick;
       while guard.in_flight > 0 && !guard.stop {
          let now = Instant::now();
          if now >= next_tick {
             shared.engine.increment_epoch();
             shared.tick_count.fetch_add(1, Ordering::Relaxed);
-            next_tick = now + EPOCH_TICK_INTERVAL;
+            next_tick = now + shared.tick;
             continue;
          }
          let wait_for = next_tick.saturating_duration_since(now);
@@ -210,14 +213,14 @@ pub(crate) struct EngineRuntime {
 }
 
 impl EngineRuntime {
-   pub fn new(code_dir: Option<&Path>) -> Result<Self> {
+   pub fn new(code_dir: Option<&Path>, tick: Duration) -> Result<Self> {
       let code_files = code_dir.and_then(|dir| {
          CodeFiles::open(dir)
             .inspect_err(|e| log::warn!("wasm compile cache is off: {e:#}"))
             .ok()
       });
       let engine = build_pulley_engine()?;
-      let watchdog = EpochWatchdog::new(engine.clone())?;
+      let watchdog = EpochWatchdog::new(engine.clone(), tick)?;
       Ok(Self {
          engine,
          watchdog,

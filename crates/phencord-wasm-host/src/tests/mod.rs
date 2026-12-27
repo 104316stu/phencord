@@ -53,6 +53,7 @@ use crate::{
       PluginHealth,
    },
    engine::{
+      EPOCH_TICK_INTERVAL,
       EpochWatchdog,
       build_pulley_engine,
    },
@@ -495,7 +496,7 @@ fn scan_dir_and_register_keep_engine_lazy_and_block_symlinks() {
 #[test]
 fn epoch_watchdog_parks_when_idle_and_ticks_only_in_flight() {
    let engine = build_pulley_engine().unwrap();
-   let watchdog = EpochWatchdog::new(engine).unwrap();
+   let watchdog = EpochWatchdog::new(engine, EPOCH_TICK_INTERVAL).unwrap();
 
    std::thread::sleep(Duration::from_millis(40));
    assert_eq!(watchdog.tick_count(), 0);
