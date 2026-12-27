@@ -48,7 +48,7 @@ fn print_usage() {
            phencord run [--app <path>] [--safe] [--dylib <path>]\n\
            phencord safe [--app <path>] [--dylib <path>]\n\
            phencord check [--app <path>] [--json]\n\
-           phencord download-phoenix [--out <dir>] [--platform <osx|win|linux>] [--arch <arm64|x64>] [--channel <development|canary|ptb|stable> | --url <https://...> --sha256 <64-hex> --size <bytes>]\n\
+           phencord download-phoenix [--out <dir>] [--platform <osx|win|linux>] [--arch <arm64|x64>] [--channel <stable|development|canary|ptb> | --url <https://...> --sha256 <64-hex> --size <bytes>]\n\
            phencord update [--channel <beta|nightly>]\n\
            phencord apply-update --pid <pid> --src <lib> --dst <lib> --relaunch <target> [--wasm-bundle <tar.gz> [--wasm-manifest <json>] [--wasm-sha256 <64-hex>]]\n\
            phencord apply-phoenix-update --pid <pid> --staged <dir> --target <dir> --relaunch <target> [--wasm-bundle <tar.gz> [--wasm-manifest <json>] [--wasm-sha256 <64-hex>]]\n\

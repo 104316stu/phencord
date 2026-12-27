@@ -322,6 +322,14 @@ pub(super) fn native_open_image_dialog() -> Option<PathBuf> {
    }
 }
 
+#[cfg(target_os = "macos")]
+fn fallback_macos_app_bundle() -> PathBuf {
+   PathBuf::from("/Applications").join(format!(
+      "{}.app",
+      phencord_common::discord::DISCORD_COPY_NAME
+   ))
+}
+
 pub(super) fn relaunch_discord() {
    #[cfg(target_os = "macos")]
    {
@@ -332,7 +340,7 @@ pub(super) fn relaunch_discord() {
                .find(|a| a.extension().and_then(|e| e.to_str()) == Some("app"))
                .map(std::path::Path::to_path_buf)
          })
-         .unwrap_or_else(|| PathBuf::from("/Applications/Discord Development.app"));
+         .unwrap_or_else(fallback_macos_app_bundle);
       let _ = Command::new("/bin/sh")
          .args([
             "-c",
@@ -376,5 +384,18 @@ pub(super) fn open_path_or_url(target: &str) {
          return;
       }
       let _ = Command::new("xdg-open").arg(target).spawn();
+   }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn fallback_macos_relaunch_bundle_uses_discord_copy_name() {
+      assert_eq!(
+         fallback_macos_app_bundle(),
+         PathBuf::from("/Applications/Discord Phoenix.app")
+      );
    }
 }

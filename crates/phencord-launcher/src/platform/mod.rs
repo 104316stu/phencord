@@ -13,7 +13,10 @@ use anyhow::{
    bail,
 };
 pub use launch::launch_with_loader;
-use phencord_common::PhencordPaths;
+use phencord_common::{
+   PhencordPaths,
+   discord::DISCORD_COPY_NAME,
+};
 
 pub fn loader_filename() -> &'static str {
    #[cfg(target_os = "macos")]
@@ -38,47 +41,35 @@ pub fn find_phoenix_app(explicit: Option<PathBuf>) -> Result<PathBuf> {
       bail!("specified Phoenix app path does not exist: {}", p.display());
    }
 
-   if let Ok(paths) = PhencordPaths::resolve() {
-      let managed = paths.root.join("phoenix");
-      if resolve_executable(&managed).is_ok() {
-         #[cfg(target_os = "macos")]
-         {
-            let inner_app = managed.join("Discord Development.app");
-            if inner_app.exists() {
-               return Ok(inner_app);
-            }
-         }
-         return Ok(managed);
-      }
-   }
+   let managed = PhencordPaths::resolve()
+      .ok()
+      .map(|paths| paths.root.join("phoenix"));
 
    #[cfg(target_os = "macos")]
    {
-      let mut candidates = vec![
-         PathBuf::from("/Applications/Discord Development.app"),
-         PathBuf::from("/Applications/Discord Phoenix.app"),
-      ];
+      let mut apps_dirs = vec![PathBuf::from("/Applications")];
       if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-         let home = PathBuf::from(home);
-         candidates.push(home.join("Applications/Discord Development.app"));
-         candidates.push(home.join("Applications/Discord Phoenix.app"));
+         apps_dirs.push(PathBuf::from(home).join("Applications"));
       }
-      for c in candidates {
-         if c.exists() {
-            return Ok(c);
-         }
-      }
-      bail!(
-         "Discord Development.app not found; run `phencord download-phoenix` or pass --app <path>"
-      );
+      find_macos_phoenix_app_in(managed.as_deref(), &apps_dirs)
    }
 
    #[cfg(target_os = "windows")]
    {
+      if let Some(managed) = managed {
+         if resolve_executable(&managed).is_ok() {
+            return Ok(managed);
+         }
+      }
       if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|l| !l.is_empty()) {
          let local = PathBuf::from(local);
+         let mut candidates = vec![
+            local.join("DiscordPhoenix/Discord.exe"),
+            local.join("DiscordPhoenix/DiscordDevelopment.exe"),
+         ];
          let dev_dir = local.join("DiscordDevelopment");
-         let mut candidates = vec![dev_dir.join("DiscordDevelopment.exe")];
+         candidates.push(dev_dir.join("Discord.exe"));
+         candidates.push(dev_dir.join("DiscordDevelopment.exe"));
          if let Ok(rd) = std::fs::read_dir(&dev_dir) {
             let mut app_dirs: Vec<PathBuf> = rd
                .flatten()
@@ -94,32 +85,38 @@ pub fn find_phoenix_app(explicit: Option<PathBuf>) -> Result<PathBuf> {
             app_dirs.sort();
             app_dirs.reverse();
             for dir in app_dirs {
+               candidates.push(dir.join("Discord.exe"));
                candidates.push(dir.join("DiscordDevelopment.exe"));
             }
          }
-         candidates.push(local.join("DiscordPhoenix/DiscordDevelopment.exe"));
          for c in candidates {
             if c.exists() {
                return Ok(c);
             }
          }
       }
-      bail!(
-         "DiscordDevelopment.exe not found; run `phencord download-phoenix` or pass --app <path>"
-      );
+      bail!("{DISCORD_COPY_NAME} not found; run `phencord download-phoenix` or pass --app <path>");
    }
 
    #[cfg(all(unix, not(target_os = "macos")))]
    {
+      if let Some(managed) = managed {
+         if resolve_executable(&managed).is_ok() {
+            return Ok(managed);
+         }
+      }
       let mut candidates = Vec::new();
       if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
          let opt = PathBuf::from(home).join(".local/opt/discord-phoenix");
          candidates.push(opt.join("bin/discord-phoenix"));
+         candidates.push(opt.join("Discord"));
          candidates.push(opt.join("bin/DiscordDevelopment"));
       }
+      candidates.push(PathBuf::from("/opt/discord-phoenix/bin/discord-phoenix"));
       candidates.push(PathBuf::from(
          "/opt/discord-development/bin/discord-phoenix",
       ));
+      candidates.push(PathBuf::from("/opt/discord-development/Discord"));
       candidates.push(PathBuf::from("/opt/discord-development/DiscordDevelopment"));
       candidates.push(PathBuf::from("/usr/bin/discord-development"));
       for c in candidates {
@@ -128,9 +125,46 @@ pub fn find_phoenix_app(explicit: Option<PathBuf>) -> Result<PathBuf> {
          }
       }
       bail!(
-         "DiscordDevelopment binary not found; run `phencord download-phoenix` or pass --app <path>"
+         "{DISCORD_COPY_NAME} binary not found; run `phencord download-phoenix` or pass --app <path>"
       );
    }
+}
+
+#[cfg(target_os = "macos")]
+fn find_macos_phoenix_app_in(managed: Option<&Path>, apps_dirs: &[PathBuf]) -> Result<PathBuf> {
+   let copy_bundle = format!("{DISCORD_COPY_NAME}.app");
+
+   // New Stable (`Discord Phoenix.app`) copies come first.
+   if let Some(managed) = managed {
+      let inner_phoenix = managed.join(&copy_bundle);
+      if inner_phoenix.exists() {
+         return Ok(inner_phoenix);
+      }
+   }
+   for dir in apps_dirs {
+      let candidate = dir.join(&copy_bundle);
+      if candidate.exists() {
+         return Ok(candidate);
+      }
+   }
+
+   // Legacy Development copies come after new copies.
+   if let Some(managed) = managed {
+      let inner_dev = managed.join("Discord Development.app");
+      if inner_dev.exists() {
+         return Ok(inner_dev);
+      }
+      if resolve_executable(managed).is_ok() {
+         return Ok(managed.to_path_buf());
+      }
+   }
+   for dir in apps_dirs {
+      let candidate = dir.join("Discord Development.app");
+      if candidate.exists() {
+         return Ok(candidate);
+      }
+   }
+   bail!("{copy_bundle} not found; run `phencord download-phoenix` or pass --app <path>");
 }
 
 pub fn resolve_executable(app_path: &Path) -> Result<PathBuf> {
@@ -290,6 +324,37 @@ mod tests {
       std::os::unix::fs::symlink(&outside, paths.builtin_plugins_dir()).unwrap();
       assert!(crate::wasm_sync::remove_builtin_plugins_on_uninstall(&paths).is_err());
       assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"SAFE");
+
+      let _ = std::fs::remove_dir_all(&root);
+   }
+
+   #[test]
+   fn find_macos_phoenix_app_prefers_discord_phoenix_over_development_and_ignores_regular() {
+      let root =
+         std::env::temp_dir().join(format!("phencord-find-app-order-{}", std::process::id()));
+      let _ = std::fs::remove_dir_all(&root);
+      let apps = root.join("Applications");
+      let regular = apps.join("Discord.app");
+      let dev = apps.join("Discord Development.app");
+      let phoenix = apps.join("Discord Phoenix.app");
+      std::fs::create_dir_all(&regular).unwrap();
+
+      // Regular Discord.app alone is never picked.
+      assert!(find_macos_phoenix_app_in(None, std::slice::from_ref(&apps)).is_err());
+
+      // Legacy Development is found when no Discord Phoenix exists yet.
+      std::fs::create_dir_all(&dev).unwrap();
+      assert_eq!(
+         find_macos_phoenix_app_in(None, std::slice::from_ref(&apps)).unwrap(),
+         dev
+      );
+
+      // Discord Phoenix.app wins over Discord Development.app.
+      std::fs::create_dir_all(&phoenix).unwrap();
+      assert_eq!(
+         find_macos_phoenix_app_in(None, std::slice::from_ref(&apps)).unwrap(),
+         phoenix
+      );
 
       let _ = std::fs::remove_dir_all(&root);
    }

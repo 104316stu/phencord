@@ -818,3 +818,170 @@ fn damaged_plugins_are_told_in_numbers() {
    assert_eq!(tell(140, 140).unwrap(), "The plugin files are missing.");
    assert_eq!(plugin_trouble(None), tell(140, 140));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_discovery_prefers_discord_phoenix_over_development_and_ignores_regular() {
+   let root = temp_dir("macos-discover-order");
+   let apps = root.join("Applications");
+   let make_bundle = |name: &str, exe_name: &str, with_asar: bool| -> PathBuf {
+      let app = apps.join(name);
+      let exe = app.join("Contents/MacOS").join(exe_name);
+      fs::create_dir_all(exe.parent().unwrap()).unwrap();
+      fs::write(app.join("Contents/Info.plist"), b"<plist/>").unwrap();
+      fs::write(&exe, 0xFEED_FACFu32.to_le_bytes()).unwrap();
+      if with_asar {
+         let res = app.join("Contents/Resources");
+         fs::create_dir_all(&res).unwrap();
+         fs::write(res.join("app.asar"), b"").unwrap();
+      }
+      app
+   };
+
+   let _regular = make_bundle("Discord.app", "Discord", true);
+   let dev = make_bundle("Discord Development.app", "Discord Development", false);
+   let phoenix = make_bundle("Discord Phoenix.app", "Discord", false);
+
+   let found = super::target::find_macos_phoenix_installs_in(None, &[apps], None);
+   assert_eq!(found.len(), 2);
+   assert_eq!(found[0].label, "Discord Phoenix");
+   assert_eq!(found[0].path, phoenix.display().to_string());
+   assert_eq!(found[1].label, "Discord Development");
+   assert_eq!(found[1].path, dev.display().to_string());
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn remove_replaced_dev_bundles_removes_only_patched_dev_copy() {
+   let root = temp_dir("remove-replaced-dev");
+   let apps = root.join("Applications");
+   let user_apps = root.join("UserApplications");
+   let settings_dir = root.join("Phencord");
+   fs::create_dir_all(&settings_dir).unwrap();
+   fs::write(settings_dir.join("config.json"), b"{\"keep\":true}").unwrap();
+
+   let make_app = |dir: &Path, name: &str, exe_name: &str, patched: bool| -> PathBuf {
+      let app = dir.join(name);
+      let exe = app.join("Contents/MacOS").join(exe_name);
+      fs::create_dir_all(exe.parent().unwrap()).unwrap();
+      fs::write(app.join("Contents/Info.plist"), b"<plist/>").unwrap();
+      let mut program = tiny_macho();
+      if patched {
+         patcher::macho_inject_load_dylib(&mut program, patcher::MACOS_DYLIB_LOAD_PATH).unwrap();
+         fs::write(exe.with_file_name("libphencord.dylib"), b"dylib").unwrap();
+      }
+      fs::write(&exe, program).unwrap();
+      app
+   };
+
+   let phoenix = make_app(&apps, "Discord Phoenix.app", "Discord", false);
+   let regular = make_app(&apps, "Discord.app", "Discord", false);
+   let patched_dev = make_app(
+      &apps,
+      "Discord Development.app",
+      "Discord Development",
+      true,
+   );
+   let stock_dev = make_app(
+      &user_apps,
+      "Discord Development.app",
+      "Discord Development",
+      false,
+   );
+
+   let removed = super::ops::remove_replaced_dev_bundles(&phoenix, &[apps, user_apps]);
+   assert_eq!(removed, vec![patched_dev.clone()]);
+   assert!(!patched_dev.exists(), "old patched dev bundle must be gone");
+   assert!(phoenix.exists(), "new Discord Phoenix.app must stay");
+   assert!(regular.exists(), "regular Discord.app must stay");
+   assert!(
+      stock_dev.exists(),
+      "unpatched Discord Development.app must not be deleted"
+   );
+   assert_eq!(
+      fs::read(settings_dir.join("config.json")).unwrap(),
+      b"{\"keep\":true}"
+   );
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn hand_picked_regular_discord_phoenix_gives_plain_error_unless_already_patched() {
+   let root = temp_dir("hand-picked-regular");
+
+   #[cfg(target_os = "macos")]
+   {
+      let app = root.join("Library/Application Support/discord/phoenix-2.0.102170/Discord.app");
+      let exe = app.join("Contents/MacOS/Discord");
+      fs::create_dir_all(exe.parent().unwrap()).unwrap();
+      fs::write(app.join("Contents/Info.plist"), b"<plist/>").unwrap();
+      let mut program = tiny_macho();
+      fs::write(&exe, &program).unwrap();
+
+      let err = collect_snapshot(Some(&app)).unwrap_err().to_string();
+      assert!(
+         err.contains("regular Discord") && err.contains("own copy"),
+         "{err}"
+      );
+
+      // If it was already patched before, it stays selectable for uninstall
+      // only.
+      patcher::macho_inject_load_dylib(&mut program, patcher::MACOS_DYLIB_LOAD_PATH).unwrap();
+      fs::write(&exe, program).unwrap();
+      fs::write(exe.with_file_name("libphencord.dylib"), b"").unwrap();
+      let snap = collect_snapshot(Some(&app)).unwrap();
+      let chosen = snap
+         .installs
+         .iter()
+         .find(|i| Some(&i.path) == snap.chosen.as_ref())
+         .unwrap();
+      assert!(chosen.is_usual);
+   }
+
+   #[cfg(target_os = "windows")]
+   {
+      let reg = root.join("Discord");
+      let starter = reg.join("Discord.exe");
+      let phx = reg.join("phoenix-2.0.102170/Discord.exe");
+      fs::create_dir_all(phx.parent().unwrap()).unwrap();
+      fs::write(&starter, b"MZ\x90\x00").unwrap();
+      fs::write(reg.join("Update.exe"), b"MZ\x90\x00").unwrap();
+      fs::write(&phx, b"MZ\x90\x00").unwrap();
+      for target in [&starter, &phx] {
+         let err = collect_snapshot(Some(target)).unwrap_err().to_string();
+         assert!(
+            err.contains("regular Discord") && err.contains("own copy"),
+            "{err}"
+         );
+      }
+
+      // Standalone Stable Discord.exe without Update.exe passes validation.
+      let ours = root.join("Phencord/phoenix/Discord.exe");
+      fs::create_dir_all(ours.parent().unwrap()).unwrap();
+      fs::write(&ours, b"MZ\x90\x00").unwrap();
+      assert!(validate_phoenix_target(&ours).is_ok());
+   }
+
+   #[cfg(all(unix, not(target_os = "macos")))]
+   {
+      let ours = root.join("phoenix");
+      let elf = ours.join("bin/discord-phoenix");
+      let wrapper = ours.join("Discord");
+      fs::create_dir_all(elf.parent().unwrap()).unwrap();
+      fs::write(&elf, b"\x7fELF\x02\x01\x01\x00").unwrap();
+      fs::write(
+         &wrapper,
+         "#!/bin/sh\nexec \"$(dirname \"$0\")/bin/discord-phoenix\" \"$@\"\n",
+      )
+      .unwrap();
+      assert_eq!(
+         validate_phoenix_target(&wrapper).unwrap().canon_exe,
+         fs::canonicalize(&elf).unwrap()
+      );
+   }
+
+   let _ = fs::remove_dir_all(&root);
+}

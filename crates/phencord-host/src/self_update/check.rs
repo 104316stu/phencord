@@ -9,6 +9,7 @@ use phencord_common::{
    PhencordConfig,
    PhencordPaths,
    config::UpdateConfig,
+   discord::DISCORD_CHANNEL,
    health::{
       self,
       HookState,
@@ -128,7 +129,31 @@ pub(crate) fn run_full_update_check(
    paths: &PhencordPaths,
    upd_cfg: &UpdateConfig,
 ) -> UpdateBannerState {
+   let installed = detect_installed_phoenix(
+      env::current_exe().ok().as_deref(),
+      running_binary_sha256(paths),
+   );
    let snap = health::snapshot();
+   let channel = UpdateChannel::parse(&upd_cfg.channel);
+   let rel_res = check_release(&upd_cfg.github_repo, channel);
+   run_full_update_check_with(
+      paths,
+      upd_cfg,
+      &snap,
+      &installed,
+      rel_res,
+      |plat, arch, ch| fetch_phoenix_manifest_for_channel(plat, arch, ch).map(|m| m.version),
+   )
+}
+
+fn run_full_update_check_with(
+   paths: &PhencordPaths,
+   upd_cfg: &UpdateConfig,
+   snap: &health::HookHealth,
+   installed: &super::phoenix_info::InstalledPhoenixInfo,
+   rel_res: anyhow::Result<phencord_updater::ReleaseInfo>,
+   fetch_upstream: impl FnOnce(&str, &str, &str) -> anyhow::Result<String>,
+) -> UpdateBannerState {
    let mut degraded = Vec::new();
    let mut active_hooks = 0usize;
    let mut total_hooks = 0usize;
@@ -146,18 +171,12 @@ pub(crate) fn run_full_update_check(
       }
    }
 
-   let installed = detect_installed_phoenix(
-      env::current_exe().ok().as_deref(),
-      running_binary_sha256(paths),
-   );
    let channel = UpdateChannel::parse(&upd_cfg.channel);
-   let rel_res = check_release(&upd_cfg.github_repo, channel);
-   let upstream_ver = fetch_phoenix_manifest_for_channel(
+   let upstream_ver = fetch_upstream(
       current_discord_platform(),
       current_discord_arch(),
-      &installed.channel,
+      DISCORD_CHANNEL,
    )
-   .map(|m| m.version)
    .map_err(|e| {
       log::debug!("self_update: upstream Phoenix manifest check skipped: {e:#}");
       e
@@ -239,4 +258,82 @@ pub(crate) fn should_prompt_at_startup(banner: &UpdateBannerState, notify_enable
       }
    }
    banner.kind == UpdateKind::NewRelease && !banner.dismissed
+}
+
+#[cfg(test)]
+mod tests {
+   use std::fs;
+
+   use phencord_updater::PhoenixCompatStatus;
+
+   use super::{
+      super::phoenix_info::InstalledPhoenixInfo,
+      *,
+   };
+
+   #[test]
+   fn update_check_always_asks_for_discord_channel_and_handles_dev_and_canary() {
+      let root = env::temp_dir().join(format!("phencord-check-ch-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&root);
+      let paths = PhencordPaths::from_root(root.clone());
+      paths.ensure_dirs().unwrap();
+      let upd_cfg = UpdateConfig {
+         last_phoenix_sha: Some("sha-same".to_owned()),
+         ..UpdateConfig::default()
+      };
+
+      // Development 2.0.102043 asks Discord for DISCORD_CHANNEL ("stable"), not
+      // "development", and sees Stable 2.0.102170 as ready.
+      let clean_health = health::HookHealth::default();
+      let dev_installed = InstalledPhoenixInfo {
+         version: Some("2.0.102043".to_owned()),
+         channel: "development".to_owned(),
+         sha:     Some("sha-same".to_owned()),
+      };
+      let mut asked_channel = String::new();
+      let banner = run_full_update_check_with(
+         &paths,
+         &upd_cfg,
+         &clean_health,
+         &dev_installed,
+         Err(anyhow::anyhow!("offline")),
+         |_, _, ch| {
+            asked_channel = ch.to_owned();
+            Ok("2.0.102170".to_owned())
+         },
+      );
+      assert_eq!(asked_channel, DISCORD_CHANNEL);
+      assert_eq!(
+         banner.phoenix.status,
+         PhoenixCompatStatus::UpstreamSupported
+      );
+      assert!(should_prompt_at_startup(&banner, true));
+      let summary = banner.phoenix.settings_summary(None);
+      assert!(summary.contains("Discord Stable 2.0.102170"), "{summary}");
+
+      // Canary 2.0.102500 is newer than Stable 2.0.102170 -> UpToDate, no
+      // startup prompt.
+      let canary_installed = InstalledPhoenixInfo {
+         version: Some("2.0.102500".to_owned()),
+         channel: "canary".to_owned(),
+         sha:     Some("sha-same".to_owned()),
+      };
+      let mut asked_canary_channel = String::new();
+      let canary_banner = run_full_update_check_with(
+         &paths,
+         &upd_cfg,
+         &clean_health,
+         &canary_installed,
+         Err(anyhow::anyhow!("offline")),
+         |_, _, ch| {
+            asked_canary_channel = ch.to_owned();
+            Ok("2.0.102170".to_owned())
+         },
+      );
+      assert_eq!(asked_canary_channel, DISCORD_CHANNEL);
+      assert_eq!(canary_banner.phoenix.status, PhoenixCompatStatus::UpToDate);
+      assert!(!should_prompt_at_startup(&canary_banner, true));
+
+      let _ = fs::remove_dir_all(&root);
+   }
 }

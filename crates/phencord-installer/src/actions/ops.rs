@@ -281,6 +281,41 @@ pub fn launch_phencord(target: &ValidatedPhoenixTarget, safe_mode: bool) -> Resu
    Ok(())
 }
 
+/// Removes legacy `Discord Development.app` copies that already have Phencord
+/// installed when a fresh `Discord Phoenix.app` has just been installed by the
+/// installer, so the user is not left with two Phencord copies. Unpatched
+/// bundles, symlinks, and Phencord's own settings folder are never touched.
+#[cfg(target_os = "macos")]
+pub(super) fn remove_replaced_dev_bundles(
+   installed: &Path,
+   search_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
+   let canon_installed = fs::canonicalize(installed).ok();
+   let mut removed = Vec::new();
+   for dir in search_dirs {
+      let candidate = dir.join("Discord Development.app");
+      let Ok(meta) = fs::symlink_metadata(&candidate) else {
+         continue;
+      };
+      if !meta.is_dir() || meta.file_type().is_symlink() {
+         continue;
+      }
+      if canon_installed
+         .as_ref()
+         .is_some_and(|inst| fs::canonicalize(&candidate).ok().as_ref() == Some(inst))
+      {
+         continue;
+      }
+      if !patcher::is_patched(&candidate) {
+         continue;
+      }
+      if fs::remove_dir_all(&candidate).is_ok() {
+         removed.push(candidate);
+      }
+   }
+   removed
+}
+
 /// Downloads the newest Discord Phoenix and returns where it is now.
 /// `on_progress` gets its version, the bytes so far and all bytes. Discord can
 /// stay open for all of the download, `before_swap` has to close it.
@@ -294,10 +329,24 @@ pub fn download_official_phoenix(
    let arch = current_discord_arch();
    let manifest = fetch_phoenix_manifest(plat, arch)?;
    let managed = paths.root.join("phoenix");
-   download_and_install_phoenix_with_progress(
+   let installed = download_and_install_phoenix_with_progress(
       &manifest,
       &managed,
       |done, total| on_progress(&manifest.version, done, total),
       before_swap,
-   )
+   )?;
+   #[cfg(target_os = "macos")]
+   {
+      let mut dirs = vec![PathBuf::from("/Applications")];
+      if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+         dirs.push(PathBuf::from(home).join("Applications"));
+      }
+      if let Some(parent) = installed.parent() {
+         if !dirs.iter().any(|d| d == parent) {
+            dirs.push(parent.to_path_buf());
+         }
+      }
+      let _ = remove_replaced_dev_bundles(&installed, &dirs);
+   }
+   Ok(installed)
 }

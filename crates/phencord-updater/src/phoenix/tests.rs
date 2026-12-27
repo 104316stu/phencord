@@ -651,3 +651,85 @@ fn validates_pinned_manifest_and_discord_channel() {
       );
    }
 }
+
+#[test]
+fn missing_stable_build_http_500_on_linux_arm64_and_404_give_plain_message() {
+   use std::net::TcpListener;
+
+   let status_error = |code: u16, reason: &str| -> anyhow::Error {
+      let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+      let addr = listener.local_addr().unwrap();
+      let reason = reason.to_owned();
+      let server = std::thread::spawn(move || {
+         if let Ok((mut stream, _)) = listener.accept() {
+            let mut req = [0u8; 512];
+            let _ = std::io::Read::read(&mut stream, &mut req);
+            let resp = format!("HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\n\r\n");
+            let _ = stream.write_all(resp.as_bytes());
+         }
+      });
+      let url = format!("http://{addr}/manifest");
+      let res = ureq::get(&url)
+         .call()
+         .with_context(|| format!("failed to request {url}"));
+      let _ = server.join();
+      res.unwrap_err()
+   };
+
+   let linux_arm_500 = map_manifest_fetch_error(
+      status_error(500, "Internal Server Error"),
+      "linux",
+      "arm64",
+      DISCORD_CHANNEL,
+   );
+   let msg = format!("{linux_arm_500:#}");
+   assert!(
+      msg.contains("does not have a Stable build") && msg.contains("Linux ARM64"),
+      "{msg}"
+   );
+   assert!(!msg.contains("Internal Server Error"), "{msg}");
+   assert!(!msg.contains("500"), "{msg}");
+
+   let not_found_404 = map_manifest_fetch_error(
+      status_error(404, "Not Found"),
+      "win",
+      "arm64",
+      DISCORD_CHANNEL,
+   );
+   let msg_404 = format!("{not_found_404:#}");
+   assert!(
+      msg_404.contains("does not have a Stable build") && msg_404.contains("Windows ARM64"),
+      "{msg_404}"
+   );
+
+   // Transient HTTP 500 on a supported target stays a server error instead of
+   // claiming macOS has no Stable build.
+   let mac_500 = map_manifest_fetch_error(
+      status_error(500, "Internal Server Error"),
+      "osx",
+      "arm64",
+      DISCORD_CHANNEL,
+   );
+   let mac_msg = format!("{mac_500:#}");
+   assert!(
+      !mac_msg.contains("does not have a Stable build"),
+      "{mac_msg}"
+   );
+   assert!(
+      mac_msg.contains("failed to fetch Discord Phoenix manifest"),
+      "{mac_msg}"
+   );
+}
+
+#[test]
+fn fetch_phoenix_manifest_uses_discord_channel() {
+   let mut seen_channel = String::new();
+   fetch_phoenix_manifest_with("osx", "arm64", |plat, arch, ch| {
+      assert_eq!((plat, arch), ("osx", "arm64"));
+      seen_channel = ch.to_owned();
+      Ok(())
+   })
+   .unwrap();
+   assert_eq!(seen_channel, DISCORD_CHANNEL);
+   assert_eq!(seen_channel, "stable");
+}

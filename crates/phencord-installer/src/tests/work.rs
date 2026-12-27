@@ -741,6 +741,16 @@ fn an_error_says_what_to_do_and_keeps_the_technical_text() {
    assert_eq!(told.text, "Check your internet connection.");
    assert_eq!(told.detail, "failed to fetch: Dns Failed");
 
+   let no_build =
+      anyhow!("Discord does not have a Stable build of Discord Phoenix for Linux ARM64 yet.");
+   let told = failure("No download", "Check your internet connection.", &no_build);
+   assert_eq!(told.title, "No Discord Phoenix build for this computer");
+   assert_eq!(
+      told.text,
+      "Discord does not have a Stable build of Discord Phoenix for Linux ARM64 yet."
+   );
+   assert_eq!(told.detail, "");
+
    // One line is enough when there is nothing more to say.
    let told = failure("This Discord cannot be used", "", &anyhow!("not found: /a"));
    assert_eq!(

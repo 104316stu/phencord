@@ -8,6 +8,7 @@
 
 use std::cmp::Ordering;
 
+use phencord_common::discord::DISCORD_CHANNEL;
 use serde::{
    Deserialize,
    Serialize,
@@ -118,6 +119,17 @@ impl PhoenixCompatInfo {
       }
    }
 
+   /// Returns `true` when the installed copy is on another Discord channel than
+   /// `DISCORD_CHANNEL` (for example, moving from `development` to `stable`).
+   pub fn is_channel_switch(&self) -> bool {
+      self
+         .installed_channel
+         .as_deref()
+         .map(str::trim)
+         .filter(|ch| !ch.is_empty())
+         .is_some_and(|ch| !ch.eq_ignore_ascii_case(DISCORD_CHANNEL))
+   }
+
    /// Human-readable one-line summary for the Settings > Updater compatibility
    /// card.
    pub fn settings_summary(&self, latest_phencord: Option<&str>) -> String {
@@ -129,6 +141,18 @@ impl PhoenixCompatInfo {
       let rel = latest_phencord
          .map(|v| format!("v{}", v.trim_start_matches(['v', 'V'])))
          .unwrap_or_else(|| "a newer release".to_owned());
+      let channel_label = match DISCORD_CHANNEL {
+         "stable" => "Stable",
+         "development" => "Development",
+         "ptb" => "PTB",
+         "canary" => "Canary",
+         other => other,
+      };
+      let target = if self.is_channel_switch() {
+         format!("Discord {channel_label} {up}")
+      } else {
+         format!("Discord {up}")
+      };
 
       match self.status {
          PhoenixCompatStatus::UpToDate => {
@@ -142,24 +166,26 @@ impl PhoenixCompatInfo {
             format!("Discord updated to {inst} and all hooks loaded cleanly.")
          },
          PhoenixCompatStatus::UpstreamSupported => {
-            format!(
-               "Discord {up} is out and already supported by this Phencord build. Ready to update Discord."
-            )
-         },
-         PhoenixCompatStatus::UpstreamPatchReady => {
-            if self.patch_targets_build {
+            if self.is_channel_switch() {
                format!(
-                  "Discord {up} and Phencord {rel} are ready. Update both in place and restart."
+                  "{target} is ready and supported by this Phencord build. Ready to update Discord."
                )
             } else {
                format!(
-                  "Discord {up} is out. Update Phencord to {rel} first before updating Discord."
+                  "{target} is out and already supported by this Phencord build. Ready to update Discord."
                )
+            }
+         },
+         PhoenixCompatStatus::UpstreamPatchReady => {
+            if self.patch_targets_build {
+               format!("{target} and Phencord {rel} are ready. Update both in place and restart.")
+            } else {
+               format!("{target} is out. Update Phencord to {rel} first before updating Discord.")
             }
          },
          PhoenixCompatStatus::UpstreamWaitForPatch => {
             format!(
-               "Discord {up} is out, but no Phencord patch supports it yet. Hold off updating Discord."
+               "{target} is out, but no Phencord patch supports it yet. Hold off updating Discord."
             )
          },
          PhoenixCompatStatus::DegradedPatchReady => {
