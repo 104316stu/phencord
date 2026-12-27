@@ -220,7 +220,16 @@ pub(super) fn support_entry(
    platform: TargetPlatform,
    scan: Option<&ScanAvailability>,
 ) -> CachedEntry {
-   let eval = rules::evaluate(spec, platform, scan);
+   support_entry_by_id(spec.id, spec.capabilities, platform, scan)
+}
+
+pub(super) fn support_entry_by_id(
+   plugin_id: &str,
+   caps: super::api::HookCaps,
+   platform: TargetPlatform,
+   scan: Option<&ScanAvailability>,
+) -> CachedEntry {
+   let eval = rules::evaluate_id_caps(plugin_id, caps, platform, scan);
    match eval.unavailable {
       Some(reason) => {
          let support = PluginSupport::UnavailableOnPlatform {

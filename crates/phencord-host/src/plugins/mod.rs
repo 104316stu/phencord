@@ -23,6 +23,9 @@ pub mod fakenitro;
 #[forbid(unsafe_code)] mod support;
 #[cfg(test)]
 #[forbid(unsafe_code)]
+mod table;
+#[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_accounts;
 #[cfg(test)]
 #[forbid(unsafe_code)]
