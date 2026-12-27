@@ -21,6 +21,7 @@ mod snow;
 #[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
 mod snow_tests;
 pub mod toast;
+#[forbid(unsafe_code)] mod wallpaper;
 
 #[cfg(all(unix, not(target_os = "macos")))]
 #[forbid(unsafe_code)]
@@ -295,26 +296,19 @@ fn apply_image(paths: &PhencordPaths, cfg: &BackdropConfig, trimmed: &str) -> Re
       );
    }
 
-   let decoded = picture::load_picture(&img_path)?;
-   log::info!(
-      "backdrop: decoded {} ({}x{}, {:.1} MiB RGBA)",
-      img_path.display(),
-      decoded.width,
-      decoded.height,
-      decoded.rgba.len() as f64 / (1024.0 * 1024.0)
-   );
+   let wallpaper = wallpaper::Wallpaper::load(&img_path)?;
 
    #[cfg(target_os = "macos")]
    {
-      macos::update(decoded, cfg.clone())?;
+      macos::update(wallpaper, cfg.clone())?;
    }
    #[cfg(target_os = "windows")]
    {
-      windows::update(decoded, cfg.clone())?;
+      windows::update(wallpaper, cfg.clone())?;
    }
    #[cfg(all(unix, not(target_os = "macos")))]
    {
-      linux::update(decoded, cfg.clone())?;
+      linux::update(wallpaper, cfg.clone())?;
    }
 
    Ok(())

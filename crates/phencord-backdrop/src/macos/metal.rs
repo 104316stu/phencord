@@ -148,6 +148,24 @@ pub(super) struct MetalContext {
    pub(super) uploaded_gen: u64,
 }
 
+impl MetalContext {
+   /// The picture is drawn, the next size of the window needs it again.
+   pub(super) fn forget_texture(&mut self) {
+      if !self.texture.is_null() {
+         // SAFETY: an owned +1 `MTLTexture`, nulled right after. A command
+         // buffer that still draws it holds a reference of its own.
+         unsafe { msg_send!(self.texture, sel(c"release") => ()) };
+         self.texture = ptr::null_mut();
+      }
+      self.uploaded_gen = 0;
+   }
+
+   #[cfg(test)]
+   pub(super) fn has_texture(&self) -> bool {
+      !self.texture.is_null()
+   }
+}
+
 impl Drop for MetalContext {
    fn drop(&mut self) {
       // SAFETY: `MetalContext` exclusively owns +1 Metal references to each
@@ -308,12 +326,7 @@ pub(super) unsafe fn upload_texture(ctx: &mut MetalContext, img: &DecodedImage) 
       return false;
    };
 
-   if !ctx.texture.is_null() {
-      // SAFETY: `ctx.texture` is an owned +1 `MTLTexture`; nulled immediately
-      // after release.
-      unsafe { msg_send!(ctx.texture, sel(c"release") => ()) };
-      ctx.texture = ptr::null_mut();
-   }
+   ctx.forget_texture();
    // SAFETY: Validated non-zero dimensions and `img.rgba.len() >= min_bytes`;
    // `ctx.device` is live and caller holds an active autorelease pool for the
    // autoreleased `MTLTextureDescriptor`.

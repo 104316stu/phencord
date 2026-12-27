@@ -8,13 +8,17 @@ use std::{
    ffi::c_void,
    ptr,
    sync::PoisonError,
-   time::Duration,
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use super::{
    LOCAL,
    TIMER_POLL_ID,
    TIMER_POLL_MS,
+   post_sync,
    shared_state,
    snow,
    win32::{
@@ -128,14 +132,15 @@ pub(super) unsafe fn sync_on_worker(wp_hwnd: *mut c_void) {
 /// # Safety
 /// See [`sync_on_worker`].
 unsafe fn sync_wallpaper(wp_hwnd: *mut c_void) {
-   let (enabled, image, cfg, gen) = {
+   let (wallpaper, cfg, gen) = {
       let g = shared_state()
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
-      (g.enabled, g.image.clone(), g.config.clone(), g.generation)
+      let wallpaper = g.wallpaper.clone().filter(|_| g.enabled);
+      (wallpaper, g.config.clone(), g.generation)
    };
 
-   if !enabled || image.is_none() {
+   let Some(wallpaper) = wallpaper else {
       let restore_host = host_window::host().leave() as *mut c_void;
       let (was_timer, was_visible, old_bmp) = LOCAL.with(|cell| {
          let mut st = cell.borrow_mut();
@@ -172,7 +177,8 @@ unsafe fn sync_wallpaper(wp_hwnd: *mut c_void) {
       }
       crate::set_drawn(false);
       return;
-   }
+   };
+   wallpaper.rest(Instant::now());
 
    let need_timer = LOCAL.with(|cell| {
       let mut st = cell.borrow_mut();
@@ -210,9 +216,14 @@ unsafe fn sync_wallpaper(wp_hwnd: *mut c_void) {
       let st = cell.borrow();
       st.bitmap.is_null() || st.drawn_gen != gen || st.target_w != w || st.target_h != h
    });
+   // A window with a new size does not wait for the file.
+   let picture = need_render
+      .then(|| wallpaper.picture_at_once(post_sync))
+      .flatten();
+   let shows_old_size = need_render && picture.is_none();
    if need_render {
-      if let Some(ref img) = image {
-         if let Some((bgra, rw, rh)) = render_backdrop_bgra_scaled(img, w, h, &cfg) {
+      if let Some(img) = picture {
+         if let Some((bgra, rw, rh)) = render_backdrop_bgra_scaled(&img, w, h, &cfg) {
             // SAFETY: `bgra` has `rw * rh * 4` bytes; returned `HBITMAP` is
             // owned by `LOCAL`.
             let next_bmp = unsafe { create_dib_from_bgra(&bgra, rw, rh) };
@@ -273,6 +284,11 @@ unsafe fn sync_wallpaper(wp_hwnd: *mut c_void) {
             h as i32,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
          );
+         if shows_old_size {
+            // Stretched over all of the window, not only over what is new of
+            // it.
+            let _ = InvalidateRect(wp_hwnd, ptr::null(), 0);
+         }
       }
       LOCAL.with(|cell| {
          let mut st = cell.borrow_mut();
