@@ -20,7 +20,11 @@ use anyhow::{
 };
 use phencord_common::{
    PhencordPaths,
-   discord::DISCORD_COPY_NAME,
+   discord::{
+      DISCORD_CHANNEL,
+      DISCORD_COPY_NAME,
+      channel_name,
+   },
 };
 use phencord_sigscan::patcher;
 use phencord_updater::{
@@ -256,9 +260,17 @@ pub(super) fn push_install_if_unique(
          phencord,
          phencord_version,
          is_usual: patcher::refuse_usual_discord(&validated.canon_exe).is_err(),
+         old_build: old_build(&validated.canon_exe),
          trouble: None,
       });
    }
+}
+
+pub(super) fn old_build(exe: &Path) -> Option<String> {
+   let (_, channel) = phencord_updater::installed_build(exe);
+   channel
+      .filter(|channel| channel != DISCORD_CHANNEL)
+      .map(|channel| channel_name(&channel).to_owned())
 }
 
 fn installed_build(app: &Path, exe: &Path) -> (InstalledBuild, Option<String>) {

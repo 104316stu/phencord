@@ -79,6 +79,14 @@ fn misplaced() -> Model {
    }])
 }
 
+/// Phencord does not work in Discord Development any more.
+fn left_behind(phencord: InstalledBuild) -> Model {
+   with(vec![DetectedInstall {
+      old_build: Some("Development".to_owned()),
+      ..install(HERE, phencord)
+   }])
+}
+
 /// It came out again, and `next` is what the computer has besides.
 fn came_out(next: Vec<DetectedInstall>) -> Model {
    let mut model = misplaced();
@@ -158,6 +166,11 @@ fn all_states() -> Vec<(&'static str, Model)> {
       ("started", after(Act::Start, Some(Done::Started))),
       ("removed", after(Act::Uninstall, Some(Done::Removed))),
       ("misplaced", misplaced()),
+      ("left behind", left_behind(InstalledBuild::Older)),
+      (
+         "left behind without Phencord",
+         left_behind(InstalledBuild::None),
+      ),
       ("came out", came_out(vec![])),
       ("failed", after(Act::Repair, None)),
       ("failed setup", failed_setup),
@@ -247,6 +260,24 @@ fn the_main_button_does_what_is_needed_next() {
          "Phencord is in Discord Phoenix",
          "Start Discord",
          starts(false),
+      ),
+      (
+         left_behind(InstalledBuild::None),
+         "Phencord has moved to Discord Stable",
+         "Get Discord Stable",
+         Command::Setup,
+      ),
+      (
+         left_behind(InstalledBuild::Older),
+         "Phencord has moved to Discord Stable",
+         "Get Discord Stable",
+         Command::Setup,
+      ),
+      (
+         left_behind(InstalledBuild::Current),
+         "Phencord has moved to Discord Stable",
+         "Get Discord Stable",
+         Command::Setup,
       ),
       (
          damaged("2 of 141 plugin files are missing or damaged."),
@@ -528,6 +559,25 @@ fn only_findings_about_the_last_look_count() {
       look_again(&mut model);
       assert_eq!(model.screen().title, "Phencord is in Discord Phoenix");
    }
+}
+
+#[test]
+fn an_old_build_is_only_replaced() {
+   let puts_it_in = |act: &Act| matches!(act, Act::Install | Act::Repair);
+   for (phencord, is_in) in [
+      (InstalledBuild::None, false),
+      (InstalledBuild::Older, true),
+      (InstalledBuild::Current, true),
+   ] {
+      let model = left_behind(phencord);
+      assert!(model.screen().text.contains("Discord Development stops"));
+      assert!(!acts(&model).iter().any(puts_it_in), "{phencord:?}");
+      assert_eq!(acts(&model).contains(&Act::AskUninstall), is_in);
+   }
+   // This installer is older than what is in there and may not know better.
+   let newer = left_behind(InstalledBuild::Newer);
+   assert!(!acts(&newer).contains(&Act::Setup));
+   assert_eq!(newer.screen().title, "Phencord is in Discord Phoenix");
 }
 
 #[test]

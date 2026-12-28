@@ -55,7 +55,7 @@ impl Model {
             )],
             ..Screen::new(
                "Discord Phoenix is not on this computer yet",
-               "One click gets it from Discord and adds Phencord. The download is 240 to 370 MB.",
+               "One click gets it from Discord and adds Phencord. The download is 230 to 340 MB.",
                button("Download and install", "", Act::Setup),
                EMPTY,
             )
@@ -63,6 +63,10 @@ impl Model {
       };
       if target.is_usual {
          return misplaced(snapshot);
+      }
+      // An older installer does not know what the newer Phencord works in.
+      if let (Some(build), false) = (&target.old_build, target.phencord == InstalledBuild::Newer) {
+         return left_behind(snapshot, target, build);
       }
       match target.phencord {
          InstalledBuild::None => without(snapshot),
@@ -213,6 +217,27 @@ fn without(snapshot: &EnvSnapshot) -> Screen {
             brass: was_here,
             ..Look::QUIET
          },
+      )
+   }
+}
+
+/// Phencord does not work in this build any more, a new copy comes instead.
+fn left_behind(snapshot: &EnvSnapshot, target: &DetectedInstall, build: &str) -> Screen {
+   let is_in = target.phencord != InstalledBuild::None;
+   Screen {
+      note: STAYS.to_owned(),
+      more: [start("As it is"), other(snapshot)]
+         .into_iter()
+         .chain(is_in.then(remove))
+         .collect(),
+      ..Screen::new(
+         "Phencord has moved to Discord Stable",
+         &format!(
+            "Discord {build} stops working soon. One click gets the stable one, your account, \
+             settings and themes stay. {RESTARTS}"
+         ),
+         button("Get Discord Stable", "", Act::Setup),
+         FADED_BIRD,
       )
    }
 }

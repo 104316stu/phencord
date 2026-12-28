@@ -852,6 +852,24 @@ fn macos_discovery_prefers_discord_phoenix_over_development_and_ignores_regular(
    let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_build_of_another_channel_is_called_by_its_name() {
+   let root = temp_dir("old-build");
+   let exe = root.join("Discord.exe");
+   let old_build = || super::target::old_build(&exe);
+   assert_eq!(old_build(), None, "nothing says that it is old");
+   for (channel, told) in [
+      ("stable", None),
+      ("development", Some("Development")),
+      ("ptb", Some("PTB")),
+   ] {
+      let packaging = format!(r#"{{"channel": "{channel}"}}"#);
+      fs::write(root.join("discord-packaging.json"), packaging).unwrap();
+      assert_eq!(old_build().as_deref(), told);
+   }
+   let _ = fs::remove_dir_all(&root);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn remove_replaced_dev_bundles_removes_only_patched_dev_copy() {
