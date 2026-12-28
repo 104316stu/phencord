@@ -183,13 +183,23 @@ impl Macos for System {
 
    fn forget(&self, permission: Permission) -> bool {
       // Without a name behind it `tccutil` would forget this for every program.
-      Command::new("/usr/bin/tccutil")
+      let reset = Command::new("/usr/bin/tccutil")
          .args(["reset", permission.service(), DISCORD_COPY_BUNDLE_ID])
          .stdin(Stdio::null())
-         .stdout(Stdio::null())
-         .stderr(Stdio::null())
-         .status()
-         .is_ok_and(|status| status.success())
+         .output();
+      let why = match reset {
+         Ok(out) if out.status.success() => return true,
+         Ok(out) => {
+            format!(
+               "{}, {}",
+               out.status,
+               String::from_utf8_lossy(&out.stderr).trim()
+            )
+         },
+         Err(e) => e.to_string(),
+      };
+      log::warn!("permissions: {} not cleared: {why}", permission.service());
+      false
    }
 }
 
