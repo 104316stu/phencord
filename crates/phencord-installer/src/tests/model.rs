@@ -578,6 +578,30 @@ fn an_old_build_is_only_replaced() {
    let newer = left_behind(InstalledBuild::Newer);
    assert!(!acts(&newer).contains(&Act::Setup));
    assert_eq!(newer.screen().title, "Phencord is in Discord Phoenix");
+
+   // It came out, and the way back is the stable build as well.
+   let mut removed = left_behind(InstalledBuild::Current);
+   removed.act(Act::AskUninstall);
+   removed.act(Act::Uninstall);
+   let after = left_behind(InstalledBuild::None).snapshot.unwrap();
+   hear(&mut removed, News::Snapshot(after));
+   hear(&mut removed, News::Finished(Done::Removed));
+   hear(&mut removed, News::Idle);
+   assert_eq!(removed.screen().title, "Phencord is gone");
+   assert!(!acts(&removed).iter().any(puts_it_in));
+   assert_eq!(press(&mut removed).1, Some(Command::Setup));
+}
+
+#[test]
+fn an_old_build_is_not_replaced_next_to_a_newer_phencord() {
+   for phencord in [InstalledBuild::None, InstalledBuild::Older] {
+      let mut old = install(HERE, phencord);
+      old.old_build = Some("Development".to_owned());
+      let model = with(vec![old, install(OTHER, InstalledBuild::Newer)]);
+      let is_change = |act: &Act| matches!(act, Act::Install | Act::Repair | Act::Setup);
+      assert!(!acts(&model).iter().any(is_change), "{phencord:?}");
+      assert!(model.screen().text.contains("newer Phencord"));
+   }
 }
 
 #[test]
