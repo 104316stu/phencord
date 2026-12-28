@@ -11,6 +11,9 @@ mod phoenix_update;
 mod platform;
 mod prompt;
 mod scheduler;
+#[cfg(target_os = "macos")]
+#[forbid(unsafe_code)]
+mod sign_in;
 #[forbid(unsafe_code)] mod swap;
 #[forbid(unsafe_code)] mod swap_wasm;
 mod worker;
@@ -68,6 +71,8 @@ pub(crate) use phoenix_update::{
    start_discord_update,
 };
 pub(crate) use prompt::present_banner_prompt;
+#[cfg(target_os = "macos")]
+pub(crate) use sign_in::take_over_sign_in_if_asked;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) use worker::on_system_wake;
 use worker::record_session_dismissal;

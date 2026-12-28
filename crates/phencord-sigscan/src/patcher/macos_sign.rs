@@ -17,8 +17,9 @@
 //!
 //! What Discord itself keeps in the keychain gains nothing from it. Unless
 //! Apple has issued the certificate, macOS opens such a record only for the
-//! exact program (`partition_id` `cdhash:...`) and asks for the password after
-//! every Discord update.
+//! exact program that wrote it (`partition_id` `cdhash:...`). An update inside
+//! Discord therefore hands the record over (`self_update/sign_in.rs` of
+//! `phencord-host`).
 #![forbid(unsafe_code)]
 
 #[path = "macos_sign_keygen.rs"] mod keygen;
@@ -359,7 +360,7 @@ pub(crate) fn sign_macos_target_in(
 
 /// Signs a macOS `.app` bundle (or executable) deeply using Phencord's
 /// persistent local signing identity in `login.keychain-db` so TCC permissions
-/// and Keychain ACLs survive Discord Phoenix updates.
+/// survive Discord Phoenix updates.
 pub fn sign_macos_bundle(bundle_or_exe: &Path) -> Result<MacosSignMode> {
    match (default_signing_dir(), resolve_login_keychain()) {
       (Ok(dir), Ok(kc)) => sign_macos_target_in(bundle_or_exe, true, &dir, &kc, true, None),
