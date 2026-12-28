@@ -50,13 +50,17 @@ class FakeGitHub:
 
     def __init__(self, pulls: list[dict[str, Any]], labels: str = "", refuses: str = "") -> None:
         self.pulls, self.labels, self.refuses = pulls, labels, refuses
+        self.files: list[dict[str, str]] = [{"filename": "plugins/wasm/x/src/lib.rs"}]
         self.changes: list[list[str]] = []
+        # What another run writes right after our first change.
+        self.meanwhile: dict[str, Any] = {}
 
     def __call__(self, args: list[str]) -> str:
         if "-X" in args:
             self.changes.append(args[args.index("-X") + 1 :])
             if self.refuses:
                 raise subprocess.CalledProcessError(1, args, stderr=f"gh: {self.refuses}")
+            self.write(*self.changes[-1])
             return ""
         if args[-1] == ".[].number":
             return "7\n8\n"
@@ -69,7 +73,16 @@ class FakeGitHub:
             }
             pages = [pull["threads"][:half], pull["threads"][half:]]
             return json.dumps([self.page(answer | {"reviewThreads": self.threads(page)}) for page in pages])
-        return "plugins/wasm/x/src/lib.rs\n" if "/files" in args[2] else self.labels
+        if "/files" in args[-1]:
+            return json.dumps([self.files[:1], self.files[1:]])
+        return self.labels
+
+    def write(self, how: str, address: str, *words: str) -> None:
+        added = {word.removeprefix("labels[]=") for word in words[1::2]} if how == "POST" else set()
+        gone = {address.rpartition("/")[2].replace("%20", " ")} if how == "DELETE" else set()
+        for pull in self.pulls:
+            others = self.meanwhile.pop("labels", set())
+            pull.update({"labels": (pull["labels"] | added | others) - gone} | self.meanwhile)
 
     @staticmethod
     def rollup(checks: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -211,7 +224,10 @@ class Updates(unittest.TestCase):
         right = {"community", "enhancement", "plugins", "ready"}
         # GitHub never says about a merged one whether it conflicts.
         merged = a_pull(state="MERGED", mergeable="UNKNOWN")
-        for pull in (a_pull(labels=right), merged, a_pull(state="CLOSED")):
+        # And nobody asks about these.
+        draft = a_pull(isDraft=True, mergeable="UNKNOWN", labels=right - {"ready"})
+        on_hold = a_pull(mergeable="UNKNOWN", labels=right - {"ready"} | {"on hold"})
+        for pull in (a_pull(labels=right), merged, a_pull(state="CLOSED"), draft, on_hold):
             github = FakeGitHub([pull])
             self.update(github)
             self.assertEqual((github.changes, self.waits), ([], []))
@@ -219,7 +235,7 @@ class Updates(unittest.TestCase):
     def test_a_label_that_is_gone_already_is_no_failure(self) -> None:
         right = {"bug", "community", "enhancement", "plugins", "ready"}
         github = FakeGitHub([a_pull(labels=right)], refuses="Label does not exist (HTTP 404)")
-        self.assertEqual(self.update(github), "#7 -bug")
+        self.assertIn(" -bug", self.update(github))
         github.refuses = "Resource not accessible by integration (HTTP 403)"
         with self.assertRaises(subprocess.CalledProcessError):
             self.update(github)
@@ -238,10 +254,27 @@ class Updates(unittest.TestCase):
     def test_it_waits_until_github_has_looked_for_conflicts(self) -> None:
         unknown = a_pull(mergeable="UNKNOWN", labels={"needs rebase"})
         done = self.update(FakeGitHub([unknown, unknown, a_pull(labels={"needs rebase"})]))
-        self.assertEqual((done, len(self.waits)), ("#7 +community +enhancement +plugins +ready -needs rebase", 2))
+        self.assertEqual((done, self.waits), ("#7 +community +enhancement +plugins +ready -needs rebase", [3, 3, 1]))
         # Without an answer the label from the last time stays.
         self.assertEqual(self.update(FakeGitHub([unknown])), "#7 +community +enhancement +plugins")
         self.assertLess(sum(self.waits), 30)
+
+    def test_two_runs_at_the_same_moment_agree_in_the_end(self) -> None:
+        # We saw nothing wrong, and while we write another run sees the comment that has just come.
+        github = FakeGitHub([a_pull()])
+        github.meanwhile = {"labels": {"needs work"}, "threads": [a_thread(False)]}
+        self.assertEqual(self.update(github), "#7 +community +enhancement +plugins +ready -ready")
+        self.assertEqual(github.pulls[0]["labels"], {"community", "enhancement", "plugins", "needs work"})
+        # Runs that never agree stop all the same.
+        github = FakeGitHub([a_pull()], refuses="Label does not exist (HTTP 404)")
+        github.pulls[0]["labels"] = {"bug", "community", "enhancement", "plugins", "ready"}
+        self.assertEqual(self.update(github), "#7 -bug -bug -bug")
+
+    def test_a_moved_file_counts_for_both_places(self) -> None:
+        github = FakeGitHub([a_pull()])
+        moved = {"filename": "crates/phencord-host/src/x.rs", "previous_filename": "scripts/site_x.py"}
+        github.files = [{"filename": "README.md"}, moved]
+        self.assertIn("+core +enhancement +ready +website", self.update(github))
 
     def test_labels_are_created_once_and_corrected_when_they_differ(self) -> None:
         every = (*pr_labels.SET_HERE, pr_labels.ON_HOLD)
@@ -263,7 +296,7 @@ class Updates(unittest.TestCase):
 class Runs(unittest.TestCase):
     def main(self, github: FakeGitHub, *words: str) -> tuple[int, list[str]]:
         with contextlib.redirect_stdout(io.StringIO()) as said:
-            code = pr_labels.main(["--repo", "o/r", *words], github)
+            code = pr_labels.main(["--repo", "o/r", *words], github, lambda _: None)
         return code, said.getvalue().splitlines()[-2:]
 
     def setUp(self) -> None:
@@ -272,7 +305,8 @@ class Runs(unittest.TestCase):
     def test_all_open_ones_or_the_one_that_is_asked_for(self) -> None:
         new = "+community +enhancement +plugins +ready"
         for words in ((), ("--pull", "")):
-            self.assertEqual(self.main(FakeGitHub([a_pull()], self.labels), *words), (0, [f"#7 {new}", f"#8 {new}"]))
+            # The second one has them already, because the pretended GitHub has only one.
+            self.assertEqual(self.main(FakeGitHub([a_pull()], self.labels), *words), (0, [f"#7 {new}", "#8"]))
         self.assertEqual(self.main(FakeGitHub([a_pull()], self.labels), "--pull", "5"), (0, [f"#5 {new}"]))
 
     def test_a_dry_run_changes_nothing(self) -> None:

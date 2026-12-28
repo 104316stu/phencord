@@ -24,6 +24,9 @@ on:
 
 permissions: {}
 
+# No `concurrency` here. GitHub cancels a waiting run when the next one comes, and the pull request would show it as a
+# check that did not pass. Runs may overlap instead, the script looks again after it has written.
+
 jobs:
   labels:
     name: labels

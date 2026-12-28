@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterable, NamedTuple
 from urllib.parse import quote
 
 Runner = Callable[[list[str]], str]
+Sleep = Callable[[float], None]
 
 
 class Label(NamedTuple):
@@ -168,9 +169,13 @@ def is_open_comment(thread: dict[str, Any]) -> bool:
     return ours and not thread["isResolved"]
 
 
+def is_put_off(pull: dict[str, Any]) -> bool:
+    return pull["isDraft"] or ON_HOLD.name in pull["labels"]
+
+
 def whose_turn(pull: dict[str, Any]) -> Label | None:
     """None while it is a draft, on hold or being checked."""
-    if pull["isDraft"] or ON_HOLD.name in pull["labels"]:
+    if is_put_off(pull):
         return None
     if pull["mergeable"] == "UNKNOWN":
         return next((label for label in STATES if label.name in pull["labels"]), None)
@@ -213,37 +218,55 @@ def read_pull(repo: str, number: int, run: Runner) -> dict[str, Any]:
     }
 
 
-def update_pull(repo: str, number: int, run: Runner = gh, sleep: Callable[[float], None] = time.sleep) -> str:
-    """Puts the labels of one pull request right and says what changed."""
+def read_when_known(repo: str, number: int, run: Runner, sleep: Sleep) -> dict[str, Any]:
+    """The first question makes GitHub look for conflicts, it knows the answer a moment later."""
     pull = read_pull(repo, number, run)
     for _ in range(4):
-        # A merged one never gets an answer.
-        if pull["state"] != "OPEN" or pull["mergeable"] != "UNKNOWN":
+        # A merged one never gets an answer, and nobody needs it for one that is put off.
+        if pull["mergeable"] != "UNKNOWN" or pull["state"] != "OPEN" or is_put_off(pull):
             break
-        # The first question makes GitHub look for conflicts, it knows the answer a moment later.
         sleep(3)
         pull = read_pull(repo, number, run)
-    if pull["state"] != "OPEN":
-        return f"#{number} is not open"
-
-    files = run(["api", "--paginate", f"repos/{repo}/pulls/{number}/files?per_page=100", "--jq", ".[].filename"])
-    wanted = wanted_labels(pull, files.splitlines())
-    new = sorted(wanted - pull["labels"])
-    old = sorted((pull["labels"] & {label.name for label in SET_HERE}) - wanted)
-    labels = f"repos/{repo}/issues/{number}/labels"
-    if new:
-        run(["api", "-X", "POST", labels, *(word for name in new for word in ("-f", f"labels[]={name}"))])
-    for name in old:
-        try:
-            run(["api", "-X", "DELETE", f"{labels}/{quote(name)}"])
-        except subprocess.CalledProcessError as error:
-            # Another run or somebody by hand was faster.
-            if "HTTP 404" not in error.stderr:
-                raise
-    return f"#{number}" + "".join(f" +{name}" for name in new) + "".join(f" -{name}" for name in old)
+    return pull
 
 
-def update_descriptions(repo: str, run: Runner = gh) -> list[str]:
+def read_paths(repo: str, number: int, run: Runner) -> list[str]:
+    """The files of a pull request, and where moved ones were before."""
+    pages = json.loads(run(["api", "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files?per_page=100"]))
+    files = [file for page in pages for file in page]
+    return [file[key] for file in files for key in ("filename", "previous_filename") if file.get(key)]
+
+
+def update_pull(repo: str, number: int, run: Runner, sleep: Sleep, looks: int = 3) -> str:
+    """Puts the labels of one pull request right and says what changed."""
+    address = f"repos/{repo}/issues/{number}/labels"
+    changes = ""
+    for look in range(looks):
+        if look:
+            # Looks again after it has written. Another run may have done so at the same moment and known less.
+            sleep(1)
+        pull = read_when_known(repo, number, run, sleep)
+        if pull["state"] != "OPEN":
+            return f"#{number} is not open"
+        wanted = wanted_labels(pull, read_paths(repo, number, run))
+        new = sorted(wanted - pull["labels"])
+        old = sorted((pull["labels"] & {label.name for label in SET_HERE}) - wanted)
+        if not new and not old:
+            break
+        if new:
+            run(["api", "-X", "POST", address, *(word for name in new for word in ("-f", f"labels[]={name}"))])
+        for name in old:
+            try:
+                run(["api", "-X", "DELETE", f"{address}/{quote(name)}"])
+            except subprocess.CalledProcessError as error:
+                # Another run or somebody by hand was faster.
+                if "HTTP 404" not in error.stderr:
+                    raise
+        changes += "".join(f" +{name}" for name in new) + "".join(f" -{name}" for name in old)
+    return f"#{number}{changes}"
+
+
+def update_descriptions(repo: str, run: Runner) -> list[str]:
     """Creates the labels that the repository does not have yet and brings their colors and texts up to date."""
     fields = ".[] | [.name, .color, .description] | @json"
     lines = run(["api", "--paginate", f"repos/{repo}/labels?per_page=100", "--jq", fields])
@@ -261,7 +284,7 @@ def update_descriptions(repo: str, run: Runner = gh) -> list[str]:
     return changed
 
 
-def main(words: list[str] | None = None, github: Runner = gh) -> int:
+def main(words: list[str] | None = None, github: Runner = gh, sleep: Sleep = time.sleep) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, help="owner/name")
     parser.add_argument("--pull", default="", help="number of the pull request, all open ones without it")
@@ -277,7 +300,7 @@ def main(words: list[str] | None = None, github: Runner = gh) -> int:
     failed = 0
     for number in numbers.split():
         try:
-            print(update_pull(args.repo, int(number), run))
+            print(update_pull(args.repo, int(number), run, sleep, looks=1 if args.dry_run else 3))
         except subprocess.CalledProcessError as error:
             # The others still get theirs.
             print(f"#{number} failed, {error.stderr.strip()}")
