@@ -27,7 +27,10 @@ use phencord_sigscan::ScanReport;
 pub use scan::ScanAvailability;
 
 use super::{
-   api::PluginSpec,
+   api::{
+      HookCaps,
+      PluginSpec,
+   },
    registry::{
       FAKENITRO_SPEC,
       REGISTRY,
@@ -225,7 +228,7 @@ pub(super) fn support_entry(
 
 pub(super) fn support_entry_by_id(
    plugin_id: &str,
-   caps: super::api::HookCaps,
+   caps: HookCaps,
    platform: TargetPlatform,
    scan: Option<&ScanAvailability>,
 ) -> CachedEntry {
@@ -258,39 +261,29 @@ pub(super) fn support_entry_by_id(
    }
 }
 
-const WASM_AVAILABILITY_IDS: &[&str] = &[
-   "readAllNotificationsButton",
-   "betterGifPicker",
-   "betterRoleContext",
-   "colorSighted",
-   "customIdle",
-   "dontRoundMyTimestamps",
-   "fixImagesQuality",
-   "moreQuickReactions",
-   "noMosaic",
-   "permissionsViewer",
-   "pictureInPicture",
-   "showHiddenChannels",
-   "stickerPaste",
-   "superReactionTweaks",
+/// WebAssembly plugins whose settings say what is missing here, with the hooks
+/// they cannot do without.
+const WASM_AVAILABILITY: &[(&str, HookCaps)] = &[
+   (
+      "autoDndWhilePlaying.discordDesktop",
+      HookCaps::PRESENCE.union(HookCaps::GATEWAY),
+   ),
+   ("betterGifPicker", HookCaps::NONE),
+   ("betterRoleContext", HookCaps::NONE),
+   ("colorSighted", HookCaps::NONE),
+   ("customIdle", HookCaps::NONE),
+   ("dontRoundMyTimestamps", HookCaps::NONE),
+   ("fixImagesQuality", HookCaps::NONE),
+   ("moreQuickReactions", HookCaps::NONE),
+   ("noMosaic", HookCaps::NONE),
+   ("notificationVolume", HookCaps::SOUND),
+   ("permissionsViewer", HookCaps::NONE),
+   ("pictureInPicture", HookCaps::NONE),
+   ("readAllNotificationsButton", HookCaps::NONE),
+   ("showHiddenChannels", HookCaps::NONE),
+   ("stickerPaste", HookCaps::NONE),
+   ("superReactionTweaks", HookCaps::NONE),
 ];
-
-fn wasm_availability_spec(id: &'static str) -> PluginSpec {
-   PluginSpec {
-      id,
-      name: id,
-      description: id,
-      authors: &[],
-      tags: &[],
-      required: false,
-      hidden: false,
-      requires_restart: false,
-      default_enabled: false,
-      dependencies: &[],
-      capabilities: super::api::HookCaps::NONE,
-      settings: &[],
-   }
-}
 
 struct AvailabilityCache {
    fakenitro:  CachedEntry,
@@ -306,12 +299,9 @@ impl AvailabilityCache {
          .iter()
          .map(|p| support_entry(p.spec(), platform, scan))
          .collect();
-      let wasm_extra = WASM_AVAILABILITY_IDS
+      let wasm_extra = WASM_AVAILABILITY
          .iter()
-         .map(|&id| {
-            let spec = wasm_availability_spec(id);
-            (id, support_entry(&spec, platform, scan))
-         })
+         .map(|&(id, caps)| (id, support_entry_by_id(id, caps, platform, scan)))
          .collect();
       Self {
          fakenitro,
