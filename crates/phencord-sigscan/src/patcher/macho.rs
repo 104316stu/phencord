@@ -356,7 +356,7 @@ pub(super) fn patch_install_with_signer(
 
    // Re-sign WITHOUT Hardened Runtime so macOS loads
    // `@executable_path/libphencord.dylib`, using our persistent local identity
-   // so TCC permissions and Keychain ACLs survive Discord updates.
+   // so TCC permissions survive Discord updates.
    let sign_note = match sign(&bundle)? {
       super::macos_sign::MacosSignMode::PersistentIdentity(_) => "persistent local codesign",
       super::macos_sign::MacosSignMode::AdHocFallback => "ad-hoc codesign",

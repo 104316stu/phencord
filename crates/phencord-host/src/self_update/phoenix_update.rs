@@ -3,9 +3,9 @@
 //!
 //! Downloads official Discord Phoenix `full.distro` with streaming progress,
 //! verifies SHA-256 strictly before decompression, pre-patches and signs the
-//! staged build (using the persistent macOS local signing identity so TCC and
-//! Keychain permissions survive updates), schedules an atomic post-exit swap,
-//! and restarts Discord cleanly.
+//! staged build (using the persistent macOS local signing identity so TCC
+//! permissions survive updates), schedules an atomic post-exit swap, and
+//! restarts Discord cleanly.
 #![forbid(unsafe_code)]
 
 use std::{

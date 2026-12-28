@@ -10,10 +10,15 @@
 //! the user's `login.keychain-db` anchors the bundle's Designated Requirement
 //! to `identifier "<bundle-id>" and certificate leaf = H"<sha1>"`. Subsequent
 //! Discord updates signed with the same certificate retain an identical
-//! Designated Requirement so TCC permissions and Keychain ACLs survive updates
-//! without `sudo` or storing any plaintext passphrase on disk. Because the
-//! private key's ACL is never silently widened, macOS SecurityAgent enforces
-//! user authorization before `codesign` accesses the key.
+//! Designated Requirement so TCC permissions survive updates without `sudo` or
+//! storing any plaintext passphrase on disk. Because the private key's ACL is
+//! never silently widened, macOS SecurityAgent enforces user authorization
+//! before `codesign` accesses the key.
+//!
+//! What Discord itself keeps in the keychain gains nothing from it. Unless
+//! Apple has issued the certificate, macOS opens such a record only for the
+//! exact program (`partition_id` `cdhash:...`) and asks for the password after
+//! every Discord update.
 #![forbid(unsafe_code)]
 
 #[path = "macos_sign_keygen.rs"] mod keygen;
