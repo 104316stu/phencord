@@ -9,6 +9,10 @@ pub const DISCORD_CHANNEL: &str = "stable";
 /// and that one is never touched.
 pub const DISCORD_COPY_NAME: &str = "Discord Phoenix";
 
+/// The bundle identifier of that copy on macOS, which keeps the permissions of
+/// programs under it.
+pub const DISCORD_COPY_BUNDLE_ID: &str = "com.hnc.DiscordDevelopment";
+
 /// What Discord calls its release channel `channel`.
 pub fn channel_name(channel: &str) -> &str {
    match channel {

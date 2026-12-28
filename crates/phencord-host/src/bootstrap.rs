@@ -537,7 +537,9 @@ pub(crate) fn bootstrap_entry() {
 
          // Background update check -> drives Discord-style interactive update
          // popup and periodic 6-hour / wake checks.
-         self_update::start_background_updater(paths, upd_cfg);
+         self_update::start_background_updater(paths.clone(), upd_cfg);
+         #[cfg(target_os = "macos")]
+         self_update::forget_dead_permissions(&paths);
       });
 }
 

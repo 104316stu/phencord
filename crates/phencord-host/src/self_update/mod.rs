@@ -4,6 +4,7 @@
 //! launching the standalone GUI installer.
 
 mod check;
+#[cfg(any(target_os = "macos", test))] mod permissions;
 mod phoenix_info;
 mod phoenix_swap;
 mod phoenix_update;
@@ -36,6 +37,8 @@ use check::{
    handle_prompt_dismiss,
    should_prompt_at_startup,
 };
+#[cfg(target_os = "macos")]
+pub(crate) use permissions::forget_dead_permissions;
 use phencord_backdrop::toast::{
    PromptProgress,
    update_prompt_status,
