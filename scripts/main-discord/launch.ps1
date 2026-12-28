@@ -4,6 +4,10 @@
 # Crash guard: every pair of Discord build and phencord.dll starts on probation, and this script stays (hidden) to
 # watch it. When Discord crashes, it is opened again at once without the mod, and that pair is not used again. A new
 # Discord build or a new phencord.dll gets a new chance by itself.
+#
+# Discord restarts itself (after an update, or with a shortcut) by opening its own program, without the mod. So this
+# script stays as long as Discord is open, and when another Discord follows right after it closed, that one is opened
+# again with the mod.
 #   launch.ps1 -Reset   forgets everything the guard has learned
 # Files next to this script: launch-guard.json (state), launch-guard.log, mod-off.txt (only while the mod is off).
 param(
@@ -15,6 +19,7 @@ param(
   [string]$HomeDir,
   [int]$WatchNew = 1800,
   [int]$WatchKnown = 180,
+  [int]$WatchRestart = 10,
   [switch]$LibraryOnly
 )
 $ErrorActionPreference = "Continue"
@@ -304,6 +309,28 @@ function Test-LauncherAlive($trial) {
   return [bool]($p -and $p.ProcessName -match '^(powershell|pwsh)')
 }
 
+# Whether a Discord without the mod came up within $seconds after the one with it was closed. It is closed again then.
+function Stop-PlainRestart([double]$seconds) {
+  $until = (Get-Date).AddSeconds($seconds)
+  while (-not (Get-RunningDiscord "phoenix")) {
+    if ((Get-Date) -ge $until) { return $false }
+    Start-Sleep -Milliseconds 100
+  }
+  # Another launcher holds the lock until its Discord is there, and is named in the state from then on.
+  Enter-Lock 45
+  try {
+    if (-not $script:held -or (Test-LauncherAlive (Read-State).trial)) { return $false }
+    for ($i = 0; $i -lt 50; $i++) {
+      $d = Get-RunningDiscord "phoenix"
+      if (-not $d) { return $true }
+      Stop-Process -Id $d.Id -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Milliseconds 100
+    }
+    Write-Log "Discord restarted without the mod and could not be closed"
+    return $false
+  } finally { Exit-Lock }
+}
+
 # ---------------------------------------------------------------- main
 
 if ($LibraryOnly) { return }
@@ -416,6 +443,21 @@ try {
   }
   $pair = $state.pairs[$key]
   Write-Log ("Discord {0}: {1} after {2:n0} s ({3}), good={4} points={5} bad={6}{7}" -f $version, $verdict, $seconds, $detail, $pair.good, $pair.points, (Test-Bad $pair), $(if ($reopened) { ", opened again without the mod" }))
+  Exit-Lock
+
+  if ($verdict -eq "alive") {
+    $d.WaitForExit()
+    $code = $null; try { $code = $d.ExitCode } catch {}
+    $verdict = Get-ExitVerdict $code
+  }
+  # Not after a crash: that Discord is meant to be without the mod.
+  if ($verdict -eq "quit" -and -not (Test-Bad $pair) -and (Stop-PlainRestart $WatchRestart)) {
+    Write-Log "Discord restarted itself, opening it again with the mod"
+    $up = $false
+    $again = "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", "`"$PSCommandPath`""
+    Start-Process (Join-Path $PSHOME "powershell.exe") -ArgumentList $again -WindowStyle Hidden -ErrorAction Stop
+    $up = $true
+  }
 } catch {
   Write-Log "launcher error: $_"
 } finally {
