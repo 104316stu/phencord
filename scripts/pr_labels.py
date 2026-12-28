@@ -129,6 +129,15 @@ def gh(args: list[str]) -> str:
     return subprocess.run(["gh", *args], capture_output=True, text=True, check=True, encoding="utf-8").stdout
 
 
+def write(run: Runner, words: list[str], done_already: str) -> None:
+    """Changes something on GitHub. When another run or somebody by hand was faster, there is nothing left to do."""
+    try:
+        run(["api", "-X", *words])
+    except subprocess.CalledProcessError as error:
+        if done_already not in f"{error.stdout}{error.stderr}":
+            raise
+
+
 def kind_of(title: str) -> Label | None:
     # The button of GitHub that takes a pull request back writes such a title.
     if title.startswith('Revert "'):
@@ -256,12 +265,7 @@ def update_pull(repo: str, number: int, run: Runner, sleep: Sleep, looks: int = 
         if new:
             run(["api", "-X", "POST", address, *(word for name in new for word in ("-f", f"labels[]={name}"))])
         for name in old:
-            try:
-                run(["api", "-X", "DELETE", f"{address}/{quote(name)}"])
-            except subprocess.CalledProcessError as error:
-                # Another run or somebody by hand was faster.
-                if "HTTP 404" not in error.stderr:
-                    raise
+            write(run, ["DELETE", f"{address}/{quote(name)}"], done_already="HTTP 404")
         changes += "".join(f" +{name}" for name in new) + "".join(f" -{name}" for name in old)
     return f"#{number}{changes}"
 
@@ -279,7 +283,7 @@ def update_descriptions(repo: str, run: Runner) -> list[str]:
         if name.lower() in there:
             run(["api", "-X", "PATCH", f"repos/{repo}/labels/{quote(name)}", "-f", f"new_name={name}", *words])
         else:
-            run(["api", "-X", "POST", f"repos/{repo}/labels", "-f", f"name={name}", *words])
+            write(run, ["POST", f"repos/{repo}/labels", "-f", f"name={name}", *words], done_already="already_exists")
         changed.append(name)
     return changed
 

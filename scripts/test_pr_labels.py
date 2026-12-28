@@ -48,8 +48,8 @@ def a_pull(**changes: Any) -> dict[str, Any]:
 class FakeGitHub:
     """Answers like `gh` does and writes down what was changed."""
 
-    def __init__(self, pulls: list[dict[str, Any]], labels: str = "", refuses: str = "") -> None:
-        self.pulls, self.labels, self.refuses = pulls, labels, refuses
+    def __init__(self, pulls: list[dict[str, Any]], labels: str = "", refuses: str = "", why: str = "") -> None:
+        self.pulls, self.labels, self.refuses, self.why = pulls, labels, refuses, why
         self.files: list[dict[str, str]] = [{"filename": "plugins/wasm/x/src/lib.rs"}]
         self.changes: list[list[str]] = []
         # What another run writes right after our first change.
@@ -59,7 +59,7 @@ class FakeGitHub:
         if "-X" in args:
             self.changes.append(args[args.index("-X") + 1 :])
             if self.refuses:
-                raise subprocess.CalledProcessError(1, args, stderr=f"gh: {self.refuses}")
+                raise subprocess.CalledProcessError(1, args, output=self.why, stderr=f"gh: {self.refuses}")
             self.write(*self.changes[-1])
             return ""
         if args[-1] == ".[].number":
@@ -291,6 +291,15 @@ class Updates(unittest.TestCase):
         self.assertEqual(post[:4], ["POST", "repos/o/r/labels", "-f", "name=on hold"])
         github.labels = lines.replace('["ready"', '["Ready"')
         self.assertEqual(pr_labels.update_descriptions("o/r", github), ["ready"])
+
+    def test_a_label_that_another_run_has_just_created_is_no_failure(self) -> None:
+        # What GitHub answered on 2026-12-29.
+        why = '{"message":"Validation Failed","errors":[{"resource":"Label","code":"already_exists","field":"name"}]}'
+        github = FakeGitHub([a_pull()], refuses="Validation Failed (HTTP 422)", why=why)
+        self.assertIn("ready", pr_labels.update_descriptions("o/r", github))
+        github.why = why.replace("already_exists", "invalid")
+        with self.assertRaises(subprocess.CalledProcessError):
+            pr_labels.update_descriptions("o/r", github)
 
 
 class Runs(unittest.TestCase):
