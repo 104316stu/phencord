@@ -63,6 +63,7 @@ pub use phoenix::{
    current_discord_platform,
    fetch_phoenix_manifest,
    fetch_phoenix_manifest_for_channel,
+   installed_build,
    validate_discord_channel,
 };
 #[cfg(feature = "phoenix-download")]

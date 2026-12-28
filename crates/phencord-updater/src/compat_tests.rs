@@ -140,8 +140,8 @@ fn upstream_pre_update_states_cover_supported_patch_ready_and_wait() {
 
    // 4. Dismissing `UpstreamWaitForPatch` for 2.0.102043 must suppress only
    //    `UpstreamWaitForPatch`, NOT `UpstreamPatchReady` or
-   //    `UpstreamSupported`; `UpstreamSupported` uses its own
-   //    `supported:<version>` key.
+   //    `UpstreamSupported`. Nothing suppresses `UpstreamSupported`, versions
+   //    before v0.3.13 kept a `supported:<version>` for it.
    let patch_rel = mk_release("1.0.4", Some("2.0.102043"));
    let info_ready_after_wait = evaluate_phoenix_compat(&PhoenixCompatInput {
       current_phencord_version:  "1.0.3",
@@ -191,7 +191,7 @@ fn upstream_pre_update_states_cover_supported_patch_ready_and_wait() {
    );
    assert!(!info_supported_after_wait.dismissed);
 
-   let info_supported_dismissed = evaluate_phoenix_compat(&PhoenixCompatInput {
+   let info_supported_again = evaluate_phoenix_compat(&PhoenixCompatInput {
       current_phencord_version:  "1.0.4",
       current_commit:            "def5678",
       current_build_channel:     "beta",
@@ -210,10 +210,10 @@ fn upstream_pre_update_states_cover_supported_patch_ready_and_wait() {
       dismissed_phoenix_version: Some("supported:2.0.102043"),
    });
    assert_eq!(
-      info_supported_dismissed.status,
+      info_supported_again.status,
       PhoenixCompatStatus::UpstreamSupported
    );
-   assert!(info_supported_dismissed.dismissed);
+   assert!(!info_supported_again.dismissed);
 
    let info_wait_not_suppressed_by_supported_key = evaluate_phoenix_compat(&PhoenixCompatInput {
       current_phencord_version:  "1.0.3",

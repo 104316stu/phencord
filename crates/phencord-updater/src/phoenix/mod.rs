@@ -2,6 +2,7 @@
 #[cfg(all(test, feature = "phoenix-download"))]
 mod extract_tests;
 #[cfg(feature = "phoenix-download")] mod fs_copy;
+mod installed;
 #[cfg(all(feature = "phoenix-download", target_os = "macos"))]
 mod macos_install;
 #[cfg(feature = "phoenix-download")] mod paths;
@@ -34,9 +35,13 @@ pub use fs_copy::{
    copy_dir_recursive,
    is_cross_device,
 };
+pub use installed::installed_build;
 #[cfg(all(feature = "phoenix-download", target_os = "macos"))]
 pub use macos_install::find_staged_macos_app_bundle;
-use phencord_common::discord::DISCORD_CHANNEL;
+use phencord_common::discord::{
+   DISCORD_CHANNEL,
+   channel_name,
+};
 use serde::{
    Deserialize,
    Serialize,
@@ -296,16 +301,6 @@ fn friendly_system_name(platform: &str, arch: &str) -> String {
    format!("{os} {cpu}")
 }
 
-fn friendly_channel_name(channel: &str) -> &str {
-   match channel {
-      "stable" => "Stable",
-      "development" => "Development",
-      "ptb" => "PTB",
-      "canary" => "Canary",
-      other => other,
-   }
-}
-
 /// Turns a missing-target Discord manifest HTTP error (404 on any target, or
 /// 500 on Linux ARM64 where Discord has no Stable build) into a plain-English
 /// message rather than a raw "Internal Server Error".
@@ -326,7 +321,7 @@ pub(super) fn map_manifest_fetch_error(
    if is_missing_build {
       return anyhow::anyhow!(
          "Discord does not have a {} build of Discord Phoenix for {} yet.",
-         friendly_channel_name(channel),
+         channel_name(channel),
          friendly_system_name(platform, arch),
       );
    }

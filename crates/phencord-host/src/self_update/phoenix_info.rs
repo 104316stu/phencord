@@ -23,8 +23,8 @@ use phencord_common::{
    health,
 };
 use phencord_updater::{
+   installed_build,
    parse_phoenix_version,
-   validate_discord_channel,
 };
 
 const MAX_PE_RSRC_BYTES: usize = 8 * 1024 * 1024;
@@ -34,31 +34,6 @@ pub(crate) struct InstalledPhoenixInfo {
    pub(crate) version: Option<String>,
    pub(crate) channel: String,
    pub(crate) sha:     Option<String>,
-}
-
-fn parse_build_info_json(raw: &str) -> (Option<String>, Option<String>) {
-   let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
-      return (None, None);
-   };
-   let version = val
-      .get("version")
-      .and_then(|v| v.as_str())
-      .map(str::trim)
-      .filter(|v| parse_phoenix_version(v).is_some())
-      .map(str::to_owned);
-   let channel = val
-      .get("releaseChannel")
-      .or_else(|| val.get("channel"))
-      .and_then(|v| v.as_str())
-      .and_then(|c| validate_discord_channel(c).ok())
-      .map(str::to_owned);
-   (version, channel)
-}
-
-fn parse_packaging_channel(raw: &str) -> Option<String> {
-   let val = serde_json::from_str::<serde_json::Value>(raw).ok()?;
-   let ch = val.get("channel")?.as_str()?;
-   validate_discord_channel(ch).ok().map(str::to_owned)
 }
 
 fn parse_plist_short_version(raw: &str) -> Option<String> {
@@ -177,64 +152,14 @@ pub(crate) fn detect_installed_phoenix(
    exe_path: Option<&Path>,
    sha: Option<String>,
 ) -> InstalledPhoenixInfo {
-   let mut version: Option<String> = None;
-   let mut channel: Option<String> = None;
-
-   if let Some(exe) = exe_path {
-      let exe_dir = exe.parent();
-      let parent_dir = exe_dir.and_then(Path::parent);
-
-      // 1. Check `build_info.json` (macOS `Contents/Resources/build_info.json`,
-      //    or adjacent).
-      let build_info_candidates = [
-         parent_dir.map(|p| p.join("Resources").join("build_info.json")),
-         exe_dir.map(|d| d.join("build_info.json")),
-         parent_dir.map(|p| p.join("resources").join("build_info.json")),
-      ];
-      for cand in build_info_candidates.into_iter().flatten() {
-         if let Ok(raw) = fs::read_to_string(&cand) {
-            let (v, c) = parse_build_info_json(&raw);
-            if version.is_none() {
-               version = v;
-            }
-            if channel.is_none() {
-               channel = c;
-            }
-            if version.is_some() && channel.is_some() {
-               break;
-            }
-         }
-      }
-
-      // 2. Check macOS `Contents/Info.plist` for `CFBundleShortVersionString`.
-      if version.is_none() {
-         if let Some(plist) = parent_dir.map(|p| p.join("Info.plist")) {
-            if let Ok(raw) = fs::read_to_string(plist) {
-               version = parse_plist_short_version(&raw);
-            }
-         }
-      }
-
-      // 3. Check `discord-packaging.json` (Windows/Linux) for channel.
-      if channel.is_none() {
-         let pkg_candidates = [
-            exe_dir.map(|d| d.join("discord-packaging.json")),
-            parent_dir.map(|p| p.join("discord-packaging.json")),
-         ];
-         for cand in pkg_candidates.into_iter().flatten() {
-            if let Ok(raw) = fs::read_to_string(&cand) {
-               if let Some(ch) = parse_packaging_channel(&raw) {
-                  channel = Some(ch);
-                  break;
-               }
-            }
-         }
-      }
-
-      // 4. Windows PE fallback: read UTF-16LE `FileVersion` from `.rsrc`.
-      if version.is_none() {
-         version = read_pe_file_version(exe);
-      }
+   let (mut version, channel) = exe_path.map(installed_build).unwrap_or_default();
+   if let (None, Some(exe)) = (&version, exe_path) {
+      version = exe
+         .parent()
+         .and_then(Path::parent)
+         .and_then(|contents| fs::read_to_string(contents.join("Info.plist")).ok())
+         .and_then(|raw| parse_plist_short_version(&raw))
+         .or_else(|| read_pe_file_version(exe));
    }
 
    InstalledPhoenixInfo {
@@ -273,12 +198,7 @@ mod tests {
    }
 
    #[test]
-   fn parses_macos_build_info_and_plist() {
-      let (v, c) =
-         parse_build_info_json(r#"{"releaseChannel": "development", "version": "2.0.101686"}"#);
-      assert_eq!(v.as_deref(), Some("2.0.101686"));
-      assert_eq!(c.as_deref(), Some("development"));
-
+   fn parses_macos_plist() {
       let plist = "<dict><key>CFBundleShortVersionString</key><string>2.0.101686</string></dict>";
       assert_eq!(
          parse_plist_short_version(plist).as_deref(),
@@ -287,7 +207,7 @@ mod tests {
    }
 
    #[test]
-   fn parses_utf16_pe_file_version_and_packaging_channel() {
+   fn parses_utf16_pe_file_version() {
       let mut rsrc = vec![0u8; 16];
       for ch in "FileVersion\0\u{0000}2.0.101686\0".encode_utf16() {
          rsrc.extend_from_slice(&ch.to_le_bytes());
@@ -295,10 +215,6 @@ mod tests {
       assert_eq!(
          extract_utf16_file_version(&rsrc).as_deref(),
          Some("2.0.101686")
-      );
-      assert_eq!(
-         parse_packaging_channel(r#"{"channel":"stable","platform":"win"}"#).as_deref(),
-         Some("stable")
       );
    }
 

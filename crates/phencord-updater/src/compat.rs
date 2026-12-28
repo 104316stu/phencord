@@ -8,7 +8,10 @@
 
 use std::cmp::Ordering;
 
-use phencord_common::discord::DISCORD_CHANNEL;
+use phencord_common::discord::{
+   DISCORD_CHANNEL,
+   channel_name,
+};
 use serde::{
    Deserialize,
    Serialize,
@@ -141,15 +144,8 @@ impl PhoenixCompatInfo {
       let rel = latest_phencord
          .map(|v| format!("v{}", v.trim_start_matches(['v', 'V'])))
          .unwrap_or_else(|| "a newer release".to_owned());
-      let channel_label = match DISCORD_CHANNEL {
-         "stable" => "Stable",
-         "development" => "Development",
-         "ptb" => "PTB",
-         "canary" => "Canary",
-         other => other,
-      };
       let target = if self.is_channel_switch() {
-         format!("Discord {channel_label} {up}")
+         format!("Discord {} {up}", channel_name(DISCORD_CHANNEL))
       } else {
          format!("Discord {up}")
       };
@@ -342,16 +338,12 @@ pub fn evaluate_phoenix_compat(input: &PhoenixCompatInput<'_>) -> PhoenixCompatI
       } else {
          PhoenixCompatStatus::UpstreamWaitForPatch
       };
-      let dismiss_key = match st {
-         PhoenixCompatStatus::UpstreamSupported => Some(format!("supported:{}", up.trim())),
-         PhoenixCompatStatus::UpstreamWaitForPatch => Some(up.trim().to_owned()),
-         _ => None,
-      };
-      let dis = dismiss_key.is_some_and(|k| {
-         input
+      // Only bad news can be put away for good. A build of Discord stops two
+      // weeks after it was made, so one that can be updated asks again.
+      let dis = st == PhoenixCompatStatus::UpstreamWaitForPatch
+         && input
             .dismissed_phoenix_version
-            .is_some_and(|d| d.trim().eq_ignore_ascii_case(&k))
-      });
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case(up.trim()));
       (st, dis)
    } else if phoenix_just_updated {
       let dis = sha_matches(input.dismissed_phoenix_sha, input.installed_phoenix_sha);

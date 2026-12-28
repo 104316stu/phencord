@@ -16,6 +16,10 @@ use phencord_backdrop::toast::{
 use phencord_common::{
    PhencordConfig,
    PhencordPaths,
+   discord::{
+      DISCORD_CHANNEL,
+      channel_name,
+   },
 };
 use phencord_updater::{
    CURRENT_VERSION,
@@ -314,15 +318,30 @@ pub(super) fn build_prompt_draft(
                }
             },
          };
+         let (title, body) = if phx.is_channel_switch() {
+            let from = channel_name(phx.installed_channel.as_deref().unwrap_or_default());
+            let to = channel_name(DISCORD_CHANNEL);
+            (
+               format!("Discord {to} Available"),
+               format!(
+                  "Phencord has moved to Discord {to}. {from} stops working soon. Your account and settings stay."
+               ),
+            )
+         } else {
+            (
+               format!("Discord {up} Available"),
+               format!(
+                  "Phencord v{CURRENT_VERSION} supports Discord {up}. Update Discord in place and restart?"
+               ),
+            )
+         };
          PromptDraft {
             tone: PromptTone::Update,
-            title: format!("Discord {up} Available"),
+            title,
             busy_title: Some("Updating Discord".to_owned()),
             complete_title: Some("Discord Updated".to_owned()),
             header_meta,
-            body: format!(
-               "Phencord v{CURRENT_VERSION} supports Discord {up}. Update Discord in place and restart?"
-            ),
+            body,
             primary_label: "Update Discord".to_owned(),
             busy_primary_label: Some("Updating...".to_owned()),
             secondary_label: Some("Later".to_owned()),

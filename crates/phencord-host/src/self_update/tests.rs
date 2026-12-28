@@ -525,10 +525,8 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
       "Discord Updated, Patch Ready"
    );
 
-   // 5. `UpstreamSupported` uses its own `supported:<version>` dismissal key so
-   //    a prior `UpstreamWaitForPatch` dismissal does not suppress it and
-   //    dismissing `UpstreamSupported` does not suppress
-   //    `UpstreamWaitForPatch`.
+   // 5. A Discord that can be updated comes up again at the next start, neither
+   //    a dismissal of `UpstreamWaitForPatch` nor `Later` puts it away.
    let mut sup_after_wait = phencord_updater::compute_banner_for_channel(
       "0.3.1",
       "2222222",
@@ -564,7 +562,8 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
    assert!(!sup_after_wait.phoenix.dismissed);
    assert!(should_prompt_at_startup(&sup_after_wait, true));
    let sup_draft = prompt::build_prompt_draft(&sup_after_wait, UpdateChannel::Beta, false).unwrap();
-   assert_eq!(sup_draft.title, "Discord 2.0.102043 Available");
+   assert_eq!(sup_draft.title, "Discord Stable Available");
+   assert!(sup_draft.body.contains("Development stops working soon"));
    assert_eq!(sup_draft.primary_label, "Update Discord");
    assert_eq!(sup_draft.secondary_label.as_deref(), Some("Later"));
    assert!(!sup_draft.primary_dismisses);
@@ -575,7 +574,7 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
    );
    handle_prompt_dismiss(&paths, &sup_draft.dismiss_target, DismissKind::Later);
    let cfg_sup = PhencordConfig::load_or_default(&paths.config_file).unwrap();
-   assert_eq!(
+   assert_ne!(
       cfg_sup.updates.dismissed_phoenix_version.as_deref(),
       Some("supported:2.0.102043")
    );
@@ -597,9 +596,13 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
       dismissed_phoenix_sha:     None,
       dismissed_phoenix_version: cfg_sup.updates.dismissed_phoenix_version.as_deref(),
    });
-   assert!(sup_after_wait.phoenix.dismissed);
-   assert!(!should_prompt_at_startup(&sup_after_wait, true));
-   assert!(prompt::build_prompt_draft(&sup_after_wait, UpdateChannel::Beta, false).is_none());
+   assert!(!sup_after_wait.phoenix.dismissed);
+   assert!(should_prompt_at_startup(&sup_after_wait, true));
+   sup_after_wait.phoenix.installed_channel = Some("stable".to_owned());
+   let same_channel =
+      prompt::build_prompt_draft(&sup_after_wait, UpdateChannel::Beta, false).unwrap();
+   assert_eq!(same_channel.title, "Discord 2.0.102043 Available");
+   assert!(same_channel.body.contains("supports Discord 2.0.102043"));
 
    wait_only.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
       current_phencord_version:  "0.3.0",
@@ -617,7 +620,7 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
       active_hooks:              7,
       total_hooks:               7,
       dismissed_phoenix_sha:     None,
-      dismissed_phoenix_version: cfg_sup.updates.dismissed_phoenix_version.as_deref(),
+      dismissed_phoenix_version: Some("supported:2.0.102043"),
    });
    assert_eq!(
       wait_only.phoenix.status,

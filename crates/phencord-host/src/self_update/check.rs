@@ -109,6 +109,8 @@ pub(super) fn handle_prompt_dismiss(
             true
          });
       },
+      // Until the next start, see `evaluate_phoenix_compat`.
+      DismissTarget::PhoenixUpstreamVersion(ver) if ver.starts_with("supported:") => {},
       DismissTarget::PhoenixUpstreamVersion(ver) if !ver.trim().is_empty() => {
          let v = ver.trim().to_owned();
          save_update_cfg_mutation(paths, |u| {
