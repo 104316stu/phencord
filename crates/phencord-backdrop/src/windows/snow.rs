@@ -18,6 +18,7 @@ use std::{
 
 use super::{
    LOCAL,
+   LocalState,
    snow_layers::{
       SceneKey,
       SnowLayers,
@@ -186,21 +187,17 @@ pub(super) unsafe fn shutdown(hwnd: *mut c_void) {
 /// # Safety
 /// On the backdrop's thread for its live `hwnd`, without a borrow of `LOCAL`.
 pub(super) unsafe fn follow(hwnd: *mut c_void, is_wanted: bool) {
-   let (is_shown, width_px, height_px) = LOCAL.with_borrow(|local| {
-      (
-         local.visible && !local.bitmap.is_null(),
-         local.target_w,
-         local.target_h,
-      )
-   });
+   let size = LOCAL.with_borrow(LocalState::window_size);
    // SAFETY: `hwnd` is live on the calling thread.
    let dpi = unsafe { window_dpi(hwnd) };
-   let key = SceneKey {
-      width_px,
-      height_px,
-      dpi,
-   };
-   if !is_wanted || !is_shown || !key.is_valid() {
+   let key = size.map(|(width_px, height_px)| {
+      SceneKey {
+         width_px,
+         height_px,
+         dpi,
+      }
+   });
+   let Some(key) = key.filter(|key| is_wanted && key.is_valid()) else {
       let had_timer = SNOW.with_borrow_mut(|snow| {
          snow.backend.release_layers();
          snow.last.take().is_some()
@@ -210,7 +207,7 @@ pub(super) unsafe fn follow(hwnd: *mut c_void, is_wanted: bool) {
          unsafe { KillTimer(hwnd, TIMER_ID) };
       }
       return;
-   }
+   };
 
    let in_front = is_discord_in_front();
    let use_fallback = SNOW.with_borrow_mut(|snow| {
@@ -280,11 +277,12 @@ pub(super) unsafe fn step(hwnd: *mut c_void) {
          local.bitmap,
          local.bmp_w as usize,
          local.bmp_h as usize,
-         local.bmp_w == local.target_w && local.bmp_h == local.target_h,
+         local.window_size() == Some((local.bmp_w, local.bmp_h)),
       )
    });
    // The picture for a window that is wider than 3840 pixels is a smaller one,
-   // and Windows stretches it. A part of it would not fit in there.
+   // and for a moment it is that of the last size. Windows stretches them, and
+   // a part of one would not fit in there.
    if bitmap.is_null() || !has_window_size {
       return;
    }

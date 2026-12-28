@@ -489,7 +489,7 @@ fn boot_scan_keeps_its_index_under_cache_and_refuses_symlinks() {
    assert!(listed.contains("disableCallIdle"));
    // Nothing is compiled before a plugin is enabled.
    assert!(!has_engine_for_tests());
-   assert!(!paths.cache_dir.join("wasmtime").exists());
+   assert!(!paths.cache_dir.join("plugin-code").exists());
 
    #[cfg(unix)]
    {
@@ -501,6 +501,62 @@ fn boot_scan_keeps_its_index_under_cache_and_refuses_symlinks() {
       pre_scan_for_boot(&paths);
       assert_eq!(ui_snapshot().plugins.len(), 1);
       assert_eq!(fs::read(&outside).unwrap(), b"keep");
+   }
+}
+
+#[test]
+fn old_wasmtime_cache_directory_is_removed_while_symlink_or_file_stays() {
+   let home = TempHome::new("remove-old-cache");
+   let paths = home.paths();
+   paths.ensure_dirs().unwrap();
+   let legacy = paths.cache_dir.join("wasmtime");
+   fs::create_dir_all(legacy.join("modules")).unwrap();
+   fs::write(legacy.join("modules/entry"), b"old").unwrap();
+
+   super::remove_old_compile_cache(&paths);
+   assert!(!legacy.exists());
+
+   // A regular file in its place is left alone.
+   fs::write(&legacy, b"keep").unwrap();
+   super::remove_old_compile_cache(&paths);
+   assert_eq!(fs::read(&legacy).unwrap(), b"keep");
+   fs::remove_file(&legacy).unwrap();
+
+   #[cfg(unix)]
+   {
+      // Symlink pointing outside Phencord root stays untouched along with its
+      // target.
+      let outside = home.0.join("outside-dir");
+      fs::create_dir_all(&outside).unwrap();
+      fs::write(outside.join("keep.txt"), b"outside").unwrap();
+      std::os::unix::fs::symlink(&outside, &legacy).unwrap();
+      super::remove_old_compile_cache(&paths);
+      assert!(fs::symlink_metadata(&legacy).unwrap().is_symlink());
+      assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"outside");
+      fs::remove_file(&legacy).unwrap();
+
+      // Symlink pointing inside Phencord root also stays untouched.
+      let inside = paths.cache_dir.join("real-dir");
+      fs::create_dir_all(&inside).unwrap();
+      fs::write(inside.join("keep.txt"), b"inside").unwrap();
+      std::os::unix::fs::symlink(&inside, &legacy).unwrap();
+      super::remove_old_compile_cache(&paths);
+      assert!(fs::symlink_metadata(&legacy).unwrap().is_symlink());
+      assert_eq!(fs::read(inside.join("keep.txt")).unwrap(), b"inside");
+
+      // Symlinked `cache/` directory never deletes through the link.
+      let link_home = TempHome::new("remove-old-cache-dirlink");
+      let link_paths = link_home.paths();
+      fs::create_dir_all(&link_paths.root).unwrap();
+      let outside_cache = link_home.0.join("outside-cache");
+      fs::create_dir_all(outside_cache.join("wasmtime")).unwrap();
+      fs::write(outside_cache.join("wasmtime/keep.txt"), b"outer").unwrap();
+      std::os::unix::fs::symlink(&outside_cache, &link_paths.cache_dir).unwrap();
+      super::remove_old_compile_cache(&link_paths);
+      assert_eq!(
+         fs::read(outside_cache.join("wasmtime/keep.txt")).unwrap(),
+         b"outer"
+      );
    }
 }
 

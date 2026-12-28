@@ -534,6 +534,7 @@ pub(crate) fn bootstrap_entry() {
 
          // Slow file work nothing above waits for.
          self_update::cleanup_stale_update_artifacts(&paths);
+         crate::wasm_bridge::remove_old_compile_cache(&paths);
          log::info!(
             "discord binary: sha256={}",
             self_update::running_binary_sha256(&paths)

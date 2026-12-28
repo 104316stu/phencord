@@ -53,14 +53,17 @@ use crate::{
       PluginHealth,
    },
    engine::{
+      EPOCH_TICK_INTERVAL,
       EpochWatchdog,
       build_pulley_engine,
    },
    host::WasmPluginHost,
    limits::{
+      MAX_MEMORY_BYTES,
       MAX_TOASTS_PER_WINDOW,
       TOAST_WINDOW_MS,
       TokenBucket,
+      build_store_limits,
       truncate_utf8,
    },
    manifest::{
@@ -493,7 +496,7 @@ fn scan_dir_and_register_keep_engine_lazy_and_block_symlinks() {
 #[test]
 fn epoch_watchdog_parks_when_idle_and_ticks_only_in_flight() {
    let engine = build_pulley_engine().unwrap();
-   let watchdog = EpochWatchdog::new(engine).unwrap();
+   let watchdog = EpochWatchdog::new(engine, EPOCH_TICK_INTERVAL).unwrap();
 
    std::thread::sleep(Duration::from_millis(40));
    assert_eq!(watchdog.tick_count(), 0);
@@ -518,6 +521,22 @@ fn epoch_watchdog_parks_when_idle_and_ticks_only_in_flight() {
 
    std::thread::sleep(Duration::from_millis(50));
    assert_eq!(watchdog.tick_count(), after_call);
+}
+
+#[test]
+fn watchdog_that_ticks_without_a_pause_lets_a_call_end() {
+   let watchdog = EpochWatchdog::new(build_pulley_engine().unwrap(), Duration::ZERO).unwrap();
+   let (tx, ended) = std::sync::mpsc::channel();
+   std::thread::spawn(move || {
+      let call = watchdog.enter();
+      while watchdog.tick_count() < 2 {
+         std::thread::yield_now();
+      }
+      drop(call);
+      drop(watchdog);
+      tx.send(())
+   });
+   assert_eq!(ended.recv_timeout(Duration::from_secs(20)), Ok(()));
 }
 
 #[test]
@@ -608,4 +627,36 @@ fn switching_a_tripped_plugin_off_and_on_tries_it_again() {
    assert!(!host.choose(&BTreeSet::new()));
    assert_eq!(host.plugin_health("noCode"), PluginHealth::Disabled);
    assert!(host.choose(&on));
+}
+
+#[test]
+fn linear_memory_grows_to_limit_without_moving() {
+   // Core module exporting a 1-page memory with no declared maximum.
+   let wasm: &[u8] = &[
+      0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, // magic + version
+      0x05, 0x03, 0x01, 0x00, 0x01, // memory section: min 1 page, no max
+      0x07, 0x05, 0x01, 0x01, b'm', 0x02, 0x00, // export "m" -> memory 0
+   ];
+   let engine = build_pulley_engine().unwrap();
+   let module = wasmtime::Module::new(&engine, wasm).unwrap();
+   let mut store = wasmtime::Store::new(&engine, build_store_limits());
+   store.limiter(|limits| limits);
+   let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+   let mem = instance.get_memory(&mut store, "m").unwrap();
+   let before = mem.data_ptr(&store);
+   assert_eq!(mem.data_size(&store), 64 * 1024);
+
+   // Keep another allocation live so a reallocating allocator cannot extend in
+   // place silently.
+   let _pin = vec![0xA5u8; 2 * 1024 * 1024];
+
+   let target_pages = (MAX_MEMORY_BYTES / (64 * 1024)) as u64;
+   mem.grow(&mut store, target_pages - 1).unwrap();
+   assert_eq!(mem.data_size(&store), MAX_MEMORY_BYTES);
+   assert_eq!(
+      mem.data_ptr(&store),
+      before,
+      "linear memory moved while growing to {MAX_MEMORY_BYTES} bytes"
+   );
+   assert!(mem.grow(&mut store, 1).is_err());
 }

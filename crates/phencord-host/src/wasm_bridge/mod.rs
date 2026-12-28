@@ -86,6 +86,7 @@ pub(crate) use dispatch::{
    remember_gateway_event,
    remember_message,
 };
+pub(crate) use host_caches::remove_old_compile_cache;
 use host_impl::LoaderHostBackend;
 pub(crate) use live::takes_events;
 use phencord_common::{

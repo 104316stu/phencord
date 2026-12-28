@@ -5,6 +5,7 @@
 //! frame for every piece of the edge. Over it fall the grains, and the
 //! listeners for the mouse are attached here.
 
+use phencord_backdrop::snow_stages::texels_for;
 use phencord_themes::{
    EdgeLengths,
    ElementStyle,
@@ -35,6 +36,7 @@ use crate::{
       SnowStyleGeometry,
       pictures::{
          self,
+         Size,
          Stages,
       },
       scale_vertical,
@@ -61,6 +63,11 @@ pub(super) fn set_top_left(s: &mut StyleMut<'_>, top: LengthVal, left: LengthVal
 /// and each goes on a bit into the next one, in case a number is a bit too
 /// small.
 const OVERLAP: f32 = 1.0 / 32.0;
+/// Discord puts both ends of a picture on whole pixels too. When the element
+/// begins in the middle of one, they might be rounded in different ways, and
+/// the picture would be a pixel higher. This much of a row keeps them away from
+/// the middle.
+const ASIDE: f32 = 1.0 / 16.0;
 
 /// The radius for the corners of a dot, in points. Discord makes a corner no
 /// rounder than half of the side, so that is a circle of any size.
@@ -84,6 +91,20 @@ struct Frame {
    images: Vec<(DivChildImgFn, RawImg)>,
 }
 
+/// How much larger Discord's zoom shows this element.
+fn zoom_of(style: &ElementStyle, screen: Screen) -> f32 {
+   match style.height {
+      Some(LengthVal::Rem(_)) => screen.rem / 16.0,
+      _ => 1.0,
+   }
+}
+
+/// How many rows a point of this element has in pictures for the `screen`.
+/// Whole points are whole pixels on most screens that nobody knows.
+pub(super) fn texels_on(screen: Option<Screen>, style: &ElementStyle) -> f32 {
+   texels_for(screen.map_or(1.0, |screen| screen.scale * zoom_of(style, screen)))
+}
+
 impl Builder {
    /// Builds a live lying-snow pseudo-element backed by `lying_snow`'s
    /// per-instance `Pile`. Returns `None` when snow is disabled or symbols are
@@ -99,13 +120,16 @@ impl Builder {
       let plan =
          crate::lying_snow::prepare_frame(instance_key, geom.css_width_hint, geom.edge_pts)?;
       let is_full = matches!(plan.stretches, SnowStretches::FullWidth { depth } if depth >= 1.0);
+      let screen = Screen::now();
       let stages = if is_full || !self.can_show_stages(style) {
          Stages::Never
       } else {
-         pictures::stages(image_path, [geom.height_pts, geom.edge_pts])
+         pictures::stages(image_path, Size {
+            lies:   [geom.height_pts, geom.edge_pts],
+            texels: texels_on(screen, style),
+         })
       };
       let attach_mouse = !phencord_backdrop::prefers_less_motion();
-      let screen = Screen::now();
       self.build_snow_pseudo_div_with_plan(
          style,
          tag,
@@ -175,48 +199,34 @@ impl Builder {
             });
          },
       };
+      let pictures = &sheet.pictures;
       // In the unit of the element, Discord's zoom changes both alike.
-      let points = |length: f32| {
-         match style.height {
-            Some(LengthVal::Rem(_)) => LengthVal::Rem(length / 16.0),
-            _ => LengthVal::DevicePx(length),
+      let rows = |rows: f32| {
+         let points = rows / pictures.texels;
+         match (screen, style.height) {
+            (Some(screen), _) => LengthVal::DevicePx(points * zoom_of(style, screen)),
+            (None, Some(LengthVal::Rem(_))) => LengthVal::Rem(points / 16.0),
+            (None, _) => LengthVal::DevicePx(points),
          }
       };
-      let between_pixels = |[top, height]: [f32; 2]| {
-         let Some(screen) = screen else {
-            return [top, height + OVERLAP].map(points);
-         };
-         let zoom = match style.height {
-            Some(LengthVal::Rem(_)) => screen.rem / 16.0,
-            _ => 1.0,
-         };
-         let [top, end] = [top, top + height].map(|at| screen.between_pixels(at * zoom));
-         [top, end - top + OVERLAP].map(LengthVal::DevicePx)
-      };
-      let tall = points(sheet.series.count() as f32 * sheet.pitch);
+      let tall = encode_length(rows(pictures.rows as f32));
       let stretched = ElementStyle::default();
-      let mut frames = Vec::with_capacity(sheet.parts.len());
-      for (number, snow) in sheet.parts.iter().enumerate() {
-         // Of two parts the second one hangs below the edge.
-         let images = sheet
-            .series
-            .shown(depth, number > 0, is_narrow)
-            .map(|picture| {
-               let from = picture.number as f32 * sheet.pitch + snow.from;
-               self.prepare_pseudo_file_img_with(&sheet.path, &stretched, |s| {
-                  s.position(POSITION_ABSOLUTE);
-                  set_top_left(s, points(-from), left);
-                  s.width(wide);
-                  s.height(encode_length(tall));
-                  s.opacity(picture.opacity);
-               })
+      let frames = pictures.shown(depth, is_narrow).map(|frame| {
+         let images = frame.pictures().map(|picture| {
+            self.prepare_pseudo_file_img_with(&sheet.path, &stretched, |s| {
+               s.position(POSITION_ABSOLUTE);
+               set_top_left(s, rows(ASIDE - picture.from as f32), left);
+               s.width(wide);
+               s.height(tall);
+               s.opacity(picture.opacity);
             })
-            .collect::<Option<Vec<_>>>()?;
-         frames.push(Frame {
-            place: Some(between_pixels([snow.top, snow.height])),
-            images,
          });
-      }
+         Some(Frame {
+            place:  Some([frame.top as f32, frame.rows as f32 + OVERLAP].map(rows)),
+            images: images.collect::<Option<_>>()?,
+         })
+      });
+      let frames = frames.collect::<Option<_>>()?;
       Some(Piece { part, frames })
    }
 

@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 use std::{
-   fs,
    path::Path,
    sync::{
       Arc,
@@ -26,20 +25,16 @@ use std::{
    },
 };
 
-use anyhow::{
-   Context,
-   Result,
-   bail,
-};
-use phencord_common::private_file::is_symlink;
+use anyhow::Result;
 use wasmtime::{
-   Cache,
-   CacheConfig,
    Config,
    Engine,
 };
 
-use crate::limits::MAX_DISCOVERED_PLUGINS;
+use crate::{
+   code_files::CodeFiles,
+   limits::MAX_MEMORY_BYTES,
+};
 
 /// Wall-clock interval between epoch increments while at least one WASM call is
 /// in flight.
@@ -47,65 +42,12 @@ pub const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
 /// How long the watchdog stays awake after the last call.
 const EPOCH_LINGER: Duration = Duration::from_millis(50);
 
-/// Compiled plugins above this size are dropped, the longest unused first.
-const COMPILE_CACHE_SOFT_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
-/// Zstandard level of compiled plugins.
-const COMPRESSION_LEVEL: i32 = 3;
-
 /// Builds a Wasmtime `Engine` targeting the `pulley64` optimizing bytecode
 /// interpreter.
 ///
 /// Zero executable memory mappings, zero process-wide signal handlers, zero
 /// WASI/async fibers.
 pub fn build_pulley_engine() -> Result<Engine> {
-   build_pulley_engine_with_cache(None)
-}
-
-/// Same as [`build_pulley_engine`], and keeps compiled components in
-/// `cache_dir`, so that a plugin is compiled once and loaded from then on.
-///
-/// Without a usable directory the engine compiles every time.
-pub fn build_pulley_engine_with_cache(cache_dir: Option<&Path>) -> Result<Engine> {
-   build_engine(usable_compile_cache(cache_dir))
-}
-
-fn usable_compile_cache(dir: Option<&Path>) -> Option<Cache> {
-   open_compile_cache(dir?)
-      .inspect_err(|e| {
-         log::warn!("wasm compile cache is off: {e:#}");
-      })
-      .ok()
-}
-
-/// Opens the compile cache in `dir`, private to the user.
-///
-/// Wasmtime trusts what it reads from there, therefore a symlink in place of
-/// the directory is refused. Its cache worker lowers its own priority with
-/// `nice(3)`, which on macOS raises the nice value of the whole process.
-pub(crate) fn open_compile_cache(dir: &Path) -> Result<Cache> {
-   if is_symlink(dir) {
-      bail!("{} is a symlink", dir.display());
-   }
-   fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
-   #[cfg(unix)]
-   {
-      use std::os::unix::fs::PermissionsExt;
-      fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-         .with_context(|| format!("failed to set permissions on {}", dir.display()))?;
-   }
-   let mut cfg = CacheConfig::new();
-   cfg.with_directory(dir)
-      .with_files_total_size_soft_limit(COMPILE_CACHE_SOFT_LIMIT_BYTES)
-      // One usage event per plugin at start-up, the default of 16 drops them.
-      .with_worker_event_queue_size(MAX_DISCOVERED_PLUGINS as u64)
-      // The default would compress all plugins again at the 256th start-up, and
-      // they would load slower from then on.
-      .with_optimized_compression_level(COMPRESSION_LEVEL)
-      .with_baseline_compression_level(COMPRESSION_LEVEL);
-   Ok(Cache::new(cfg)?)
-}
-
-pub(crate) fn build_engine(cache: Option<Cache>) -> Result<Engine> {
    let mut cfg = Config::new();
    cfg.target("pulley64")?;
    cfg.wasm_component_model(true);
@@ -113,8 +55,11 @@ pub(crate) fn build_engine(cache: Option<Cache>) -> Result<Engine> {
    cfg.epoch_interruption(true);
    cfg.signals_based_traps(false);
    cfg.memory_guard_size(0);
-   cfg.memory_reservation(0);
-   cfg.memory_reservation_for_growth(1024 * 1024);
+   // With no reservation the memory of a plugin would come from the heap and be
+   // zeroed, more than 1 MiB each. Reserved, it is there only where the plugin
+   // has written.
+   cfg.memory_reservation(MAX_MEMORY_BYTES as u64);
+   cfg.memory_reservation_for_growth(0);
    cfg.memory_init_cow(false);
    cfg.memory_guaranteed_dense_image_size(0);
    cfg.max_wasm_stack(256 * 1024);
@@ -126,7 +71,6 @@ pub(crate) fn build_engine(cache: Option<Cache>) -> Result<Engine> {
    cfg.wasm_relaxed_simd(false);
    cfg.wasm_tail_call(false);
    cfg.debug_info(false);
-   cfg.cache(cache);
    Ok(Engine::new(&cfg)?)
 }
 
@@ -137,6 +81,7 @@ struct WatchdogState {
 
 struct WatchdogShared {
    engine:     Engine,
+   tick:       Duration,
    state:      Mutex<WatchdogState>,
    in_flight:  AtomicUsize,
    /// The thread waits to be woken for the next call.
@@ -157,10 +102,12 @@ pub struct EpochWatchdog {
 }
 
 impl EpochWatchdog {
-   /// Spawns the `"phencord-wasm-epoch"` watchdog thread bound to `engine`.
-   pub fn new(engine: Engine) -> Result<Self> {
+   /// Spawns the `"phencord-wasm-epoch"` watchdog thread bound to `engine`,
+   /// which it ticks every `tick`.
+   pub fn new(engine: Engine, tick: Duration) -> Result<Self> {
       let shared = Arc::new(WatchdogShared {
          engine,
+         tick,
          state: Mutex::new(WatchdogState::default()),
          in_flight: AtomicUsize::new(0),
          is_parked: AtomicBool::new(false),
@@ -238,7 +185,7 @@ fn watchdog_loop(shared: Arc<WatchdogShared>) {
       shared.is_parked.store(false, Ordering::SeqCst);
 
       let mut last_call = Instant::now();
-      let mut next_tick = last_call + EPOCH_TICK_INTERVAL;
+      let mut next_tick = last_call + shared.tick;
       loop {
          if guard.stop {
             return;
@@ -252,8 +199,9 @@ fn watchdog_loop(shared: Arc<WatchdogShared>) {
             } else if now.saturating_duration_since(last_call) >= EPOCH_LINGER {
                break;
             }
-            next_tick = now + EPOCH_TICK_INTERVAL;
+            next_tick = now + shared.tick;
          }
+         // Every round gives the lock back, or a call could never end.
          let wait_for = next_tick.saturating_duration_since(now);
          let (next_guard, _) = shared
             .cv
@@ -268,20 +216,24 @@ fn watchdog_loop(shared: Arc<WatchdogShared>) {
 pub(crate) struct EngineRuntime {
    pub engine:     Engine,
    pub watchdog:   EpochWatchdog,
-   /// Compiled plugins are kept for the next run.
-   pub keeps_code: bool,
+   /// Keeps the compiled plugins for the next run. Without a usable directory
+   /// they are compiled every time.
+   pub code_files: Option<CodeFiles>,
 }
 
 impl EngineRuntime {
-   pub fn new(cache_dir: Option<&Path>) -> Result<Self> {
-      let cache = usable_compile_cache(cache_dir);
-      let keeps_code = cache.is_some();
-      let engine = build_engine(cache)?;
-      let watchdog = EpochWatchdog::new(engine.clone())?;
+   pub fn new(code_dir: Option<&Path>, tick: Duration) -> Result<Self> {
+      let code_files = code_dir.and_then(|dir| {
+         CodeFiles::open(dir)
+            .inspect_err(|e| log::warn!("wasm compile cache is off: {e:#}"))
+            .ok()
+      });
+      let engine = build_pulley_engine()?;
+      let watchdog = EpochWatchdog::new(engine.clone(), tick)?;
       Ok(Self {
          engine,
          watchdog,
-         keeps_code,
+         code_files,
       })
    }
 }

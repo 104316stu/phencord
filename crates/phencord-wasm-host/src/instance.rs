@@ -70,15 +70,20 @@ pub(crate) fn fmt_wt_err(err: wasmtime::Error) -> String {
    format!("{err:#}")
 }
 
-/// Compiles portable component bytes for Pulley64 and enforces the
+/// Compiles or maps portable component bytes for Pulley64 and enforces the
 /// ABI-appropriate import allowlist.
 pub(crate) fn compile_and_audit_for_abi(
-   engine: &Engine,
+   runtime: &EngineRuntime,
    wasm_bytes: &[u8],
+   wasm_sha256: &[u8; 32],
    abi_version: u32,
 ) -> Result<Arc<Component>, HostInitError> {
-   let component = Component::from_binary(engine, wasm_bytes)
-      .map_err(|e| HostInitError::Compile(fmt_wt_err(e)))?;
+   let engine = &runtime.engine;
+   let component = match &runtime.code_files {
+      Some(code_files) => code_files.load(engine, wasm_bytes, wasm_sha256),
+      None => Component::from_binary(engine, wasm_bytes),
+   }
+   .map_err(|e| HostInitError::Compile(fmt_wt_err(e)))?;
 
    let ctype = component.component_type();
    let allow: fn(&str) -> bool = if abi_version >= 2 {

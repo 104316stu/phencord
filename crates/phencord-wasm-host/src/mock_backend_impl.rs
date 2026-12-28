@@ -2,7 +2,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::{
+   collections::BTreeMap,
+   time::Duration,
+};
 
 use phencord_sdk::{
    types::{
@@ -56,6 +59,7 @@ use phencord_sdk::{
 
 use crate::{
    backend::HostBackend,
+   engine::EPOCH_TICK_INTERVAL,
    mock_backend::MockHostBackend,
 };
 
@@ -78,6 +82,11 @@ impl HostBackend for MockHostBackend {
    }
    fn unix_ms(&self) -> u64 {
       self.with_state_mut(|s| s.unix_ms)
+   }
+   /// A frame has two ticks. A machine that runs tests is often so busy that
+   /// 20 ms go by before the plugin gets to run at all.
+   fn clock_tick(&self) -> Duration {
+      EPOCH_TICK_INTERVAL * 20
    }
    fn get_setting_bool(&self, p: &str, k: &str) -> Option<bool> {
       self.with_state_mut(|s| {

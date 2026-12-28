@@ -5,6 +5,7 @@ use std::{
       c_void,
    },
    ptr,
+   time::Instant,
 };
 
 use phencord_common::{
@@ -23,7 +24,10 @@ use super::objc::{
    cls,
    sel,
 };
-use crate::picture::DecodedImage;
+use crate::{
+   picture::DecodedImage,
+   wallpaper::KEPT_FOR,
+};
 
 const MSL_SOURCE: &str = r#"
 #include <metal_stdlib>
@@ -146,6 +150,33 @@ pub(super) struct MetalContext {
    texture:                 Id,
    pub(super) tex_size:     (u32, u32),
    pub(super) uploaded_gen: u64,
+   /// When somebody wanted to draw the texture last.
+   pub(super) used:         Instant,
+}
+
+impl MetalContext {
+   /// Lets the texture go when nobody has drawn it for a while, nor tried to.
+   pub(super) fn rest(&mut self, now: Instant) {
+      if now.saturating_duration_since(self.used) >= KEPT_FOR {
+         self.forget_texture();
+      }
+   }
+
+   /// The picture is drawn, the next size of the window needs it again.
+   pub(super) fn forget_texture(&mut self) {
+      if !self.texture.is_null() {
+         // SAFETY: an owned +1 `MTLTexture`, nulled right after. A command
+         // buffer that still draws it holds a reference of its own.
+         unsafe { msg_send!(self.texture, sel(c"release") => ()) };
+         self.texture = ptr::null_mut();
+      }
+      self.uploaded_gen = 0;
+   }
+
+   #[cfg(test)]
+   pub(super) fn has_texture(&self) -> bool {
+      !self.texture.is_null()
+   }
 }
 
 impl Drop for MetalContext {
@@ -282,6 +313,7 @@ pub(super) unsafe fn init_metal() -> Option<MetalContext> {
       texture:      ptr::null_mut(),
       tex_size:     (0, 0),
       uploaded_gen: 0,
+      used:         Instant::now(),
    })
 }
 
@@ -308,12 +340,7 @@ pub(super) unsafe fn upload_texture(ctx: &mut MetalContext, img: &DecodedImage) 
       return false;
    };
 
-   if !ctx.texture.is_null() {
-      // SAFETY: `ctx.texture` is an owned +1 `MTLTexture`; nulled immediately
-      // after release.
-      unsafe { msg_send!(ctx.texture, sel(c"release") => ()) };
-      ctx.texture = ptr::null_mut();
-   }
+   ctx.forget_texture();
    // SAFETY: Validated non-zero dimensions and `img.rgba.len() >= min_bytes`;
    // `ctx.device` is live and caller holds an active autorelease pool for the
    // autoreleased `MTLTextureDescriptor`.

@@ -52,7 +52,7 @@ Windows and Macs with Apple Silicon get everything below. Linux and Intel Macs g
 
 ## What this fork adds
 
-It is built on version 0.3.11 of the main project and adds this on Windows:
+It is built on version 0.3.12 of the main project and adds this on Windows:
 
 - **Phencord in your usual Discord.** The main project makes a second Discord for it. Here it goes into yours, with your login and your icon. [Install](#install)
 - **StreamClips** keeps the last minutes of every screen share you watch. **Alt+C** saves them as a clip, only the stream and without sound.

@@ -8,6 +8,7 @@ mod bindings;
 mod bindings_v2;
 mod bindings_v3;
 mod breaker;
+mod code_files;
 mod convert;
 mod convert_v2;
 mod convert_v2_frozen;
@@ -61,7 +62,6 @@ pub use engine::{
    EpochWatchdog,
    InFlightGuard,
    build_pulley_engine,
-   build_pulley_engine_with_cache,
 };
 pub use host::{
    Answer,

@@ -37,9 +37,15 @@ impl Drop for Home {
 }
 
 const ICON: &str = "snow-icon-a.webp";
-const ICON_SIZE: Size = [22.0, 10.0];
+const ICON_SIZE: Size = Size {
+   lies:   [22.0, 10.0],
+   texels: 2.0,
+};
 const BAR: &str = "snow-bar.webp";
-const BAR_SIZE: Size = [33.0, 18.0];
+const BAR_SIZE: Size = Size {
+   lies:   [33.0, 18.0],
+   texels: 1.25,
+};
 
 fn long_ago(days: u64) -> SystemTime {
    SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)
@@ -55,51 +61,25 @@ fn age_in_days(path: &Path) -> u64 {
    modified.elapsed().unwrap().as_secs() / (24 * 60 * 60)
 }
 
-/// The rows of a picture, they are given in points.
-fn rows(picture: &picture::DecodedImage, from: f32, height: f32) -> &[u8] {
-   let line = picture.width as usize * 4;
-   let at = |points: f32| (points * TEXELS).round() as usize * line;
-   &picture.rgba[at(from)..at(from + height)]
-}
-
 #[test]
-fn every_part_of_every_picture_lies_where_the_sheet_says() {
-   let home = Home::new("parts");
-   for (name, size, parts) in [(ICON, ICON_SIZE, 1), (BAR, BAR_SIZE, 2)] {
+fn the_file_holds_all_pictures_of_the_sheet() {
+   let home = Home::new("whole");
+   for (name, size) in [(ICON, ICON_SIZE), (BAR, BAR_SIZE)] {
       let picture = home.picture(name);
       let sheet = home.sheet(&picture, size);
-      let drawn = picture::load_picture(Path::new(&sheet.path)).unwrap();
+      let file = picture::load_picture(Path::new(&sheet.path)).unwrap();
       let full = picture::load_picture(&picture).unwrap();
-      let snow = Snow::of(&full.rgba, [full.width, full.height], size).unwrap();
-      let count = sheet.series.count();
-      assert_eq!(drawn.width as usize, snow.width(), "{name}");
-      assert_eq!(
-         drawn.height as f32,
-         count as f32 * sheet.pitch * TEXELS,
-         "{name}"
+      let snow = Snow::of(
+         &full.rgba,
+         [full.width, full.height],
+         size.lies,
+         size.texels,
       );
-      assert_eq!(
-         (sheet.parts.len(), snow.parts.len()),
-         (parts, parts),
-         "{name}"
-      );
-      // Whole pixels with nearly every zoom.
-      assert_eq!(sheet.pitch % GRID, 0.0, "{name}");
-      let (line, wanted) = (snow.width() * 4, snow.parts.clone());
-      for (number, picture) in snow.draw().iter().enumerate() {
-         for (i, texels) in picture.iter().enumerate() {
-            let (part, shown) = (sheet.parts[i], &wanted[i]);
-            assert_eq!((part.top, part.height), (shown.top, shown.height), "{name}");
-            assert_eq!((part.from - shown.hidden()) % GRID, 0.0, "{name}");
-            let hidden = (shown.hidden() * TEXELS) as usize * line;
-            let seen = (shown.height * TEXELS) as usize * line;
-            let from = number as f32 * sheet.pitch + part.from;
-            assert!(
-               rows(&drawn, from, part.height) == &texels[hidden..hidden + seen],
-               "{name}, picture {number}"
-            );
-         }
-      }
+      let snow = snow.unwrap();
+      assert_eq!(snow.sheet().as_ref(), Some(&sheet.pictures), "{name}");
+      let sides = [file.width, file.height].map(|side| side as usize);
+      assert_eq!(sides, [sheet.pictures.width, sheet.pictures.rows], "{name}");
+      assert!(file.rgba == snow.draw(&sheet.pictures), "{name}");
    }
 }
 
@@ -114,9 +94,19 @@ fn the_stages_are_drawn_once_for_a_picture_and_a_size() {
    assert_eq!(home.sheet(&picture, ICON_SIZE), sheet);
    assert_eq!(age_in_days(file), 3, "it was drawn again");
 
-   // Shown in another size, and after somebody changed the picture.
-   let larger = home.sheet(&picture, [24.0, 11.0]);
-   assert_ne!(larger.path, sheet.path);
+   // Shown in another size or on another screen, and after somebody changed
+   // the picture.
+   let larger = Size {
+      lies: [24.0, 11.0],
+      ..ICON_SIZE
+   };
+   let coarser = Size {
+      texels: 1.0,
+      ..ICON_SIZE
+   };
+   for size in [larger, coarser] {
+      assert_ne!(home.sheet(&picture, size).path, sheet.path);
+   }
    make_old(&picture, 5);
    assert_ne!(home.sheet(&picture, ICON_SIZE).path, sheet.path);
 
@@ -156,9 +146,15 @@ fn snow_that_no_graphics_card_can_hold_has_no_stages() {
       picture::png_of(&[255; 40 * 20 * 4], [40, 20]).unwrap(),
    )
    .unwrap();
-   assert!(sheet_of(&home.paths, &picture, [40.0, 20.0]).is_ok());
+   let sheet = |high: f32| {
+      sheet_of(&home.paths, &picture, Size {
+         lies:   [high, high / 2.0],
+         texels: 2.0,
+      })
+   };
+   assert!(sheet(40.0).is_ok());
    for high in [80.0, 5000.0, 1.0e9, f32::MAX, f32::INFINITY] {
-      let sheet = sheet_of(&home.paths, &picture, [high, high / 2.0]);
+      let sheet = sheet(high);
       assert!(sheet.is_err(), "{high}: {sheet:?}");
    }
    let files = fs::read_dir(home.paths.cache_dir.join(FOLDER)).unwrap();
@@ -176,6 +172,42 @@ fn a_picture_that_was_broken_gets_another_chance() {
    assert_eq!(stages(broken, ICON_SIZE), Stages::Never);
    look_again();
    assert!(DESK.lock().unwrap().find(broken, ICON_SIZE).is_none());
+}
+
+#[test]
+fn another_screen_shows_the_old_pictures_until_it_has_its_own() {
+   let home = Home::new("blurred");
+   let here = Stages::Here(Arc::new(home.sheet(&home.picture(ICON), ICON_SIZE)));
+   let known = |texels: f32, stages: &Stages| {
+      Known {
+         picture: "a.webp".to_owned(),
+         size:    Size {
+            texels,
+            ..ICON_SIZE
+         },
+         stages:  stages.clone(),
+      }
+   };
+   let mut desk = Desk {
+      known:      vec![known(2.0, &here), known(1.0, &Stages::Soon)],
+      changes:    0,
+      parts:      None,
+      is_drawing: true,
+   };
+   let coarse = known(1.0, &Stages::Soon).size;
+   let larger = Size {
+      lies: [44.0, 20.0],
+      ..coarse
+   };
+   let shown = |desk: &Desk, picture: &str, size| desk.or_blurred(Stages::Soon, picture, size);
+   assert_eq!(shown(&desk, "a.webp", coarse), here);
+   assert_eq!(shown(&desk, "b.webp", coarse), Stages::Soon);
+   assert_eq!(shown(&desk, "a.webp", larger), Stages::Soon);
+   // Whoever has stages, or never gets some, does not need them.
+   let never = desk.or_blurred(Stages::Never, "a.webp", coarse);
+   assert_eq!(never, Stages::Never);
+   desk.known.remove(0);
+   assert_eq!(shown(&desk, "a.webp", coarse), Stages::Soon);
 }
 
 #[test]
