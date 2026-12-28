@@ -1,8 +1,8 @@
-//! Windows `.lnk` Start Menu registration, scoped legacy shortcut cleanup, and
-//! user-shortcut re-pointing after a Discord executable rename.
+//! Windows Start Menu shortcuts, user shortcut re-pointing, and HKCU Uninstall
+//! registry registration.
 
 use std::{
-   collections::HashSet,
+   ffi::OsStr,
    fs,
    path::{
       Path,
@@ -10,510 +10,404 @@ use std::{
    },
 };
 
-use anyhow::Result;
+use anyhow::{
+   Context,
+   Result,
+   bail,
+};
+use winreg::{
+   RegKey,
+   enums::{
+      HKEY_CURRENT_USER,
+      KEY_READ,
+   },
+};
 
 use super::{
-   DISCORD_EXE_NAME,
    LEGACY_WINDOWS_SHORTCUT_FILENAME,
-   OLD_DEV_EXE_NAME,
    OLD_DEV_SHORTCUT_FILENAME,
-   WINDOWS_SHORTCUT_DESCRIPTION,
    WINDOWS_SHORTCUT_FILENAME,
    com::{
       ComSession,
-      KnownFolder,
       ShellLink,
-      known_folder_path,
+      desktop_dir,
    },
-   path_match::{
-      is_phoenix_exe_name,
-      is_stock_regular_discord_path,
-      normalize_win_path_key,
-      path_is_inside_dir,
-      paths_match_win,
-      replace_path_in_args,
-      start_menu_shortcut_path_from,
-      strip_verbatim_prefix,
-   },
-   registry::{
-      UNINSTALL_SUBKEY,
-      delete_uninstall_registry_at,
-      read_uninstall_install_dir_at,
-      update_uninstall_registry_at,
-      write_uninstall_registry_at,
-   },
+   is_inside,
+   same_path,
+   strip_verbatim_prefix,
 };
 use crate::PhencordPaths;
 
-const MAX_SHORTCUT_WALK_DEPTH: usize = 6;
+const UNINSTALL_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Phencord";
+const MAX_WALK_DEPTH: usize = 6;
+pub(super) const SLOT_SET_DESC: usize = 7;
+pub(super) const SLOT_GET_WORKDIR: usize = 8;
+pub(super) const SLOT_SET_WORKDIR: usize = 9;
+pub(super) const SLOT_SET_PATH: usize = 20;
 
-/// One directory scanned for `.lnk` files to re-point after a move.
 #[derive(Clone, Debug)]
 pub struct ShortcutSearchDir {
    pub path:      PathBuf,
    pub recursive: bool,
 }
 
-/// Parameterized shell integration targets so tests operate strictly on
-/// temporary folders and temporary HKCU registry keys.
 #[derive(Clone, Debug)]
 pub struct WindowsShellTargets {
-   pub programs_dir:     PathBuf,
+   pub programs_dir:     Option<PathBuf>,
    pub search_dirs:      Vec<ShortcutSearchDir>,
    pub uninstall_subkey: String,
 }
 
-fn is_regular_non_symlink_file(path: &Path) -> bool {
-   fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
-}
-
-fn is_regular_non_symlink_dir(path: &Path) -> bool {
-   fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-}
-
-fn is_discord_inc_dir(path: &Path) -> bool {
-   path
-      .file_name()
-      .and_then(|n| n.to_str())
-      .is_some_and(|n| n.eq_ignore_ascii_case("Discord Inc"))
-}
-
-fn default_programs_dir() -> Option<PathBuf> {
-   if let Some(dir) = known_folder_path(KnownFolder::Programs) {
-      return Some(dir);
+fn warn_err<T>(what: &str, res: Result<T>) {
+   if let Err(e) = res {
+      log::warn!("windows_shell: {what} skipped: {e}");
    }
-   let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
-   start_menu_shortcut_path_from(Path::new(&appdata), WINDOWS_SHORTCUT_FILENAME)
-      .parent()
-      .map(Path::to_path_buf)
 }
 
-fn default_shell_targets() -> Option<WindowsShellTargets> {
-   let programs_dir = default_programs_dir()?;
-   let roaming = known_folder_path(KnownFolder::RoamingAppData).or_else(|| {
-      std::env::var_os("APPDATA")
-         .filter(|v| !v.is_empty())
-         .map(PathBuf::from)
-   });
-   let start_menu = known_folder_path(KnownFolder::StartMenu).or_else(|| {
-      roaming
-         .as_deref()
-         .map(|a| a.join("Microsoft").join("Windows").join("Start Menu"))
-   });
-
-   let mut search_dirs = Vec::new();
-   if let Some(sm) = &start_menu {
-      search_dirs.push(ShortcutSearchDir {
-         path:      sm.clone(),
-         recursive: true,
-      });
-      if !paths_match_win(&programs_dir, sm) && !path_is_inside_dir(&programs_dir, sm) {
-         search_dirs.push(ShortcutSearchDir {
-            path:      programs_dir.clone(),
-            recursive: true,
-         });
-      }
-   } else {
-      search_dirs.push(ShortcutSearchDir {
-         path:      programs_dir.clone(),
-         recursive: true,
-      });
-   }
-
-   let known_desktop = known_folder_path(KnownFolder::Desktop);
-   let profile_desktop = std::env::var_os("USERPROFILE")
+fn env_path(key: &str) -> Option<PathBuf> {
+   std::env::var_os(key)
       .filter(|v| !v.is_empty())
-      .map(|u| PathBuf::from(u).join("Desktop"));
-   if let Some(d) = &known_desktop {
-      search_dirs.push(ShortcutSearchDir {
-         path:      d.clone(),
-         recursive: false,
-      });
-   }
-   if let Some(d) = &profile_desktop {
-      let already = known_desktop
-         .as_deref()
-         .is_some_and(|kd| paths_match_win(kd, d));
-      if !already && is_regular_non_symlink_dir(d) {
-         search_dirs.push(ShortcutSearchDir {
-            path:      d.clone(),
-            recursive: false,
-         });
-      }
-   }
+      .map(PathBuf::from)
+}
 
-   if let Some(appdata) = &roaming {
-      search_dirs.push(ShortcutSearchDir {
-         path:      appdata
-            .join("Microsoft")
-            .join("Internet Explorer")
-            .join("Quick Launch")
-            .join("User Pinned")
-            .join("TaskBar"),
-         recursive: false,
-      });
-   }
+fn regular(path: &Path, dir: bool) -> bool {
+   fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir() == dir)
+}
 
-   Some(WindowsShellTargets {
+fn old_dev_beside_stable(clean: &Path) -> Option<PathBuf> {
+   let stable = clean
+      .file_name()
+      .and_then(OsStr::to_str)
+      .is_some_and(|n| n.eq_ignore_ascii_case("Discord.exe"));
+   stable
+      .then(|| clean.parent().map(|d| d.join("DiscordDevelopment.exe")))
+      .flatten()
+      .filter(|p| !p.exists())
+}
+
+fn default_shell_targets() -> WindowsShellTargets {
+   let sd = |path, recursive| ShortcutSearchDir { path, recursive };
+   let appdata = env_path("APPDATA");
+   let programs_dir = appdata.as_deref().and_then(|a| {
+      super::start_menu_shortcut_path_from(a, WINDOWS_SHORTCUT_FILENAME)
+         .parent()
+         .map(Path::to_path_buf)
+   });
+   let mut search_dirs = Vec::new();
+   if let Some(a) = appdata.as_deref() {
+      search_dirs.push(sd(a.join(r"Microsoft\Windows\Start Menu"), true));
+      search_dirs.push(sd(
+         a.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"),
+         false,
+      ));
+   }
+   if let Some(d) = desktop_dir().or_else(|| env_path("USERPROFILE").map(|u| u.join("Desktop"))) {
+      search_dirs.push(sd(d, false));
+   }
+   WindowsShellTargets {
       programs_dir,
       search_dirs,
       uninstall_subkey: UNINSTALL_SUBKEY.to_owned(),
-   })
-}
-
-/// Removes `Programs\Discord Development.lnk` (directly in `programs_dir`,
-/// never in `Programs\Discord Inc`) ONLY when it is a regular `.lnk` file
-/// whose target lies inside `install_dir`.
-fn remove_old_dev_shortcut_if_owned(
-   session: &ComSession,
-   programs_dir: &Path,
-   install_dir: &Path,
-) -> bool {
-   let old_lnk = programs_dir.join(OLD_DEV_SHORTCUT_FILENAME);
-   if !is_regular_non_symlink_file(&old_lnk) {
-      return false;
-   }
-   let target = ShellLink::load(session, &old_lnk)
-      .ok()
-      .and_then(|link| link.path().ok().flatten());
-   if target.is_some_and(|t| path_is_inside_dir(&t, install_dir)) {
-      fs::remove_file(&old_lnk).is_ok()
-   } else {
-      false
    }
 }
 
-fn create_start_menu_shortcut_in(programs_dir: &Path, phoenix_exe: &Path) -> Result<()> {
-   let _ = fs::create_dir_all(programs_dir);
-   let clean_exe = strip_verbatim_prefix(phoenix_exe);
-   let work_dir = clean_exe
-      .parent()
-      .map(Path::to_path_buf)
-      .unwrap_or_else(|| PathBuf::from("."));
-   let icon_path = clean_exe
-      .parent()
-      .map(|d| d.join("app.ico"))
-      .filter(|p| p.is_file())
-      .unwrap_or_else(|| clean_exe.clone());
-   let lnk_path = programs_dir.join(WINDOWS_SHORTCUT_FILENAME);
-   if fs::symlink_metadata(&lnk_path).is_ok_and(|m| m.file_type().is_symlink()) {
-      anyhow::bail!(
-         "refusing to overwrite symlinked shortcut {}",
-         lnk_path.display()
-      );
-   }
+fn uninstall_cmd(paths: &PhencordPaths, exe: &Path) -> String {
+   super::format_uninstall_command(&paths.root.join(r"bin\phencord.exe"), exe)
+}
 
-   let session = ComSession::init_sta()?;
-   let link = ShellLink::create(&session)?;
-   link.set_path(&clean_exe)?;
-   link.set_working_directory(&work_dir)?;
-   link.set_description(WINDOWS_SHORTCUT_DESCRIPTION)?;
-   link.set_icon_location(&icon_path, 0)?;
-   link.save(&lnk_path)?;
-   drop(link);
-
-   let legacy = programs_dir.join(LEGACY_WINDOWS_SHORTCUT_FILENAME);
-   if legacy != lnk_path && is_regular_non_symlink_file(&legacy) {
-      let _ = fs::remove_file(legacy);
+fn write_uninstall(subkey: &str, exe: &Path, paths: &PhencordPaths, ver: &str) -> Result<()> {
+   let clean = strip_verbatim_prefix(exe);
+   let dir = clean
+      .parent()
+      .map_or_else(|| strip_verbatim_prefix(&paths.root), Path::to_path_buf);
+   let bytes: u64 = fs::read_dir(&dir)
+      .into_iter()
+      .flatten()
+      .flatten()
+      .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| m.len()))
+      .fold(0, u64::saturating_add);
+   let kb = u32::try_from((bytes / 1024).max(10_240)).unwrap_or(u32::MAX);
+   let uninstall = uninstall_cmd(paths, &clean);
+   let icon = super::choose_display_icon(&clean);
+   let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+      .create_subkey(subkey)
+      .with_context(|| format!("failed to create HKCU Uninstall key {subkey}"))?;
+   for (k, v) in [
+      ("DisplayName", super::WINDOWS_DISPLAY_NAME),
+      ("DisplayVersion", ver),
+      ("Publisher", "Phencord"),
+      ("InstallLocation", &dir.display().to_string()),
+      ("DisplayIcon", &icon),
+      ("UninstallString", &uninstall),
+      ("QuietUninstallString", &uninstall),
+      ("URLInfoAbout", "https://github.com/aerosstube/phencord"),
+   ] {
+      key.set_value(k, &v)?;
    }
-   let _ = remove_old_dev_shortcut_if_owned(&session, programs_dir, &work_dir);
+   for (k, v) in [("NoModify", 1u32), ("NoRepair", 1), ("EstimatedSize", kb)] {
+      key.set_value(k, &v)?;
+   }
    Ok(())
 }
 
-fn walk_lnk_files(
-   dir: &Path,
-   recursive: bool,
-   depth: usize,
-   seen: &mut HashSet<String>,
-   out: &mut Vec<PathBuf>,
-) {
-   if !is_regular_non_symlink_dir(dir) {
+fn read_uninstall_entry(subkey: &str) -> Option<(PathBuf, String)> {
+   let key = RegKey::predef(HKEY_CURRENT_USER)
+      .open_subkey_with_flags(subkey, KEY_READ)
+      .ok()?;
+   let loc: String = key.get_value("InstallLocation").ok()?;
+   let loc = loc.trim();
+   if loc.is_empty() {
+      return None;
+   }
+   let cmd: String = key.get_value("UninstallString").unwrap_or_default();
+   Some((strip_verbatim_prefix(Path::new(loc)), cmd))
+}
+
+fn remove_owned_old_dev(s: &ComSession, programs: &Path, dir: &Path) -> bool {
+   let old = programs.join(OLD_DEV_SHORTCUT_FILENAME);
+   regular(&old, false)
+      && ShellLink::load(s, &old)
+         .ok()
+         .and_then(|l| l.path().ok().flatten())
+         .is_some_and(|t| is_inside(&t, dir))
+      && fs::remove_file(&old).is_ok()
+}
+
+fn write_start_menu(programs: &Path, exe: &Path, only_if_present: bool) -> Result<()> {
+   let clean = strip_verbatim_prefix(exe);
+   let work = clean
+      .parent()
+      .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+   let lnk = programs.join(WINDOWS_SHORTCUT_FILENAME);
+   let leg = programs.join(LEGACY_WINDOWS_SHORTCUT_FILENAME);
+   let s = ComSession::init_sta()?;
+   let (had_cur, had_leg) = (regular(&lnk, false), leg != lnk && regular(&leg, false));
+   if had_leg {
+      let _ = fs::remove_file(&leg);
+   }
+   let had_dev = remove_owned_old_dev(&s, programs, &work);
+   if only_if_present && !(had_cur || had_leg || had_dev) {
+      return Ok(());
+   }
+   if fs::symlink_metadata(&lnk).is_ok_and(|m| m.file_type().is_symlink()) {
+      bail!("refusing to overwrite symlinked shortcut {}", lnk.display());
+   }
+   let _ = fs::create_dir_all(programs);
+   let ico = work.join("app.ico");
+   let icon = if ico.is_file() { ico } else { clean.clone() };
+   let link = ShellLink::create(&s)?;
+   link.set_str(SLOT_SET_PATH, clean.as_os_str())?;
+   link.set_str(SLOT_SET_WORKDIR, work.as_os_str())?;
+   link.set_str(
+      SLOT_SET_DESC,
+      OsStr::new(super::WINDOWS_SHORTCUT_DESCRIPTION),
+   )?;
+   link.set_icon(&icon, 0)?;
+   link.save(&lnk)
+}
+
+fn walk_lnks(dir: &Path, rec: bool, depth: usize, out: &mut Vec<PathBuf>) {
+   if !regular(dir, true) {
       return;
    }
    let Ok(entries) = fs::read_dir(dir) else {
       return;
    };
-   for entry in entries.flatten() {
-      let path = entry.path();
-      let Ok(meta) = fs::symlink_metadata(&path) else {
+   for p in entries.flatten().map(|e| e.path()) {
+      let Ok(m) = fs::symlink_metadata(&p) else {
          continue;
       };
-      if meta.file_type().is_symlink() {
+      if m.file_type().is_symlink() {
          continue;
       }
-      if meta.is_file() {
-         let is_lnk = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-         if is_lnk {
-            let key = normalize_win_path_key(&path);
-            if !key.is_empty() && seen.insert(key) {
-               out.push(path);
-            }
-         }
-      } else if meta.is_dir()
-         && recursive
-         && depth < MAX_SHORTCUT_WALK_DEPTH
-         && !is_discord_inc_dir(&path)
-      {
-         walk_lnk_files(&path, true, depth + 1, seen, out);
+      let is_lnk = p
+         .extension()
+         .and_then(OsStr::to_str)
+         .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+      if m.is_file() && is_lnk {
+         out.push(p);
+      } else if m.is_dir() && rec && depth < MAX_WALK_DEPTH {
+         walk_lnks(&p, true, depth + 1, out);
       }
    }
 }
 
-fn repoint_one_shortcut(
-   session: &ComSession,
-   lnk_path: &Path,
-   old_exe: &Path,
-   new_exe: &Path,
-) -> Result<bool> {
-   let link = ShellLink::load(session, lnk_path)?;
-   let Some(target) = link.path()? else {
-      return Ok(false);
-   };
-   if !paths_match_win(&target, old_exe) {
+fn repoint_one(s: &ComSession, lnk: &Path, old: &Path, new: &Path) -> Result<bool> {
+   let link = ShellLink::load(s, lnk)?;
+   if !link.path()?.is_some_and(|t| same_path(&t, old)) {
       return Ok(false);
    }
-   let clean_new = strip_verbatim_prefix(new_exe);
-   link.set_path(&clean_new)?;
-
-   let workdir = link.working_directory().unwrap_or_default();
-   if !workdir.as_os_str().is_empty() && paths_match_win(&workdir, old_exe) {
-      if let Some(new_dir) = clean_new.parent() {
-         link.set_working_directory(new_dir)?;
+   let clean = strip_verbatim_prefix(new);
+   link.set_str(SLOT_SET_PATH, clean.as_os_str())?;
+   let wd = PathBuf::from(link.get_str(SLOT_GET_WORKDIR).unwrap_or_default());
+   if !wd.as_os_str().is_empty() && same_path(&wd, old) {
+      if let Some(d) = clean.parent() {
+         link.set_str(SLOT_SET_WORKDIR, d.as_os_str())?;
       }
    }
-
-   let args = link.arguments().unwrap_or_default();
-   if let Some(updated_args) = replace_path_in_args(&args, old_exe, &clean_new) {
-      link.set_arguments(&updated_args)?;
-   }
-
-   if let Ok((icon_path, icon_index)) = link.icon_location() {
-      if !icon_path.as_os_str().is_empty() && paths_match_win(&icon_path, old_exe) {
-         link.set_icon_location(&clean_new, icon_index)?;
+   if let Ok((ic, idx)) = link.icon_location() {
+      if !ic.as_os_str().is_empty() && same_path(&ic, old) {
+         link.set_icon(&clean, idx)?;
       }
    }
-
-   link.save(lnk_path)?;
+   link.save(lnk)?;
    Ok(true)
 }
 
-/// Re-points every `.lnk` inside `search_dirs` whose target is `old_exe` to
-/// `new_exe`, preserving arguments, working folder, and icon unless they also
-/// point to `old_exe`. Every non-matching `.lnk` is left untouched byte for
-/// byte.
 pub fn repoint_shortcuts_in_dirs(
-   old_exe: &Path,
-   new_exe: &Path,
-   search_dirs: &[ShortcutSearchDir],
+   old: &Path,
+   new: &Path,
+   dirs: &[ShortcutSearchDir],
 ) -> Result<usize> {
-   if paths_match_win(old_exe, new_exe) {
+   if same_path(old, new) {
       return Ok(0);
    }
-   let mut lnk_files = Vec::new();
-   let mut seen = HashSet::new();
-   for dir in search_dirs {
-      walk_lnk_files(&dir.path, dir.recursive, 0, &mut seen, &mut lnk_files);
+   let mut lnks = Vec::new();
+   for d in dirs {
+      walk_lnks(&d.path, d.recursive, 0, &mut lnks);
    }
-   if lnk_files.is_empty() {
+   if lnks.is_empty() {
       return Ok(0);
    }
-   let session = ComSession::init_sta()?;
-   let mut updated = 0usize;
-   for lnk in lnk_files {
-      match repoint_one_shortcut(&session, &lnk, old_exe, new_exe) {
-         Ok(true) => updated += 1,
-         Ok(false) => {},
-         Err(e) => log::debug!("windows_shell: skipping {}: {e}", lnk.display()),
-      }
-   }
-   Ok(updated)
+   let s = ComSession::init_sta()?;
+   Ok(lnks
+      .iter()
+      .filter(|l| repoint_one(&s, l, old, new).unwrap_or(false))
+      .count())
 }
 
-/// Updates Start Menu shortcut, user shortcuts, and Uninstall registry entry
-/// after an in-place Phoenix swap from `old_exe` to `new_exe` using explicit
-/// `targets`.
 pub fn sync_after_phoenix_move_in(
-   old_exe: &Path,
-   new_exe: &Path,
+   old: &Path,
+   new: &Path,
    paths: &PhencordPaths,
-   version: &str,
-   targets: &WindowsShellTargets,
+   ver: &str,
+   t: &WindowsShellTargets,
 ) -> Result<usize> {
-   let clean_old = strip_verbatim_prefix(old_exe);
-   let clean_new = strip_verbatim_prefix(new_exe);
-   if let Err(e) = create_start_menu_shortcut_in(&targets.programs_dir, &clean_new) {
-      log::warn!("windows_shell: Start Menu shortcut update skipped: {e}");
-   }
-   let repointed = repoint_shortcuts_in_dirs(&clean_old, &clean_new, &targets.search_dirs)?;
-   if let Err(e) =
-      update_uninstall_registry_at(&targets.uninstall_subkey, &clean_new, paths, version)
-   {
-      log::warn!("windows_shell: Uninstall registry update skipped: {e}");
-   }
-   Ok(repointed)
-}
-
-/// Production entry point called by `phencord apply-phoenix-update` once after
-/// a successful Phoenix directory swap.
-pub fn sync_after_phoenix_move(
-   old_exe: &Path,
-   new_exe: &Path,
-   paths: &PhencordPaths,
-   version: &str,
-) {
-   let Some(targets) = default_shell_targets() else {
-      return;
-   };
-   if let Err(e) = sync_after_phoenix_move_in(old_exe, new_exe, paths, version, &targets) {
-      log::warn!("windows_shell: post-swap shortcut sync skipped: {e}");
-   }
-}
-
-fn inferred_old_exe_for_current(clean_exe: &Path) -> PathBuf {
-   let is_stable_exe = clean_exe
-      .file_name()
-      .and_then(|n| n.to_str())
-      .is_some_and(|n| n.eq_ignore_ascii_case(DISCORD_EXE_NAME));
-   if is_stable_exe {
-      if let Some(dir) = clean_exe.parent() {
-         let old_dev = dir.join(OLD_DEV_EXE_NAME);
-         if !old_dev.exists() {
-            return old_dev;
-         }
-      }
-   }
-   clean_exe.to_path_buf()
-}
-
-/// Fallback sync invoked by the host when the running Discord binary changed
-/// since the last start (covering updates applied by the PowerShell fallback).
-pub fn sync_after_discord_change_in(
-   current_exe: &Path,
-   paths: &PhencordPaths,
-   version: &str,
-   targets: &WindowsShellTargets,
-   local_appdata: Option<&Path>,
-) -> Result<usize> {
-   let clean_exe = strip_verbatim_prefix(current_exe);
-   if !is_phoenix_exe_name(&clean_exe) || is_stock_regular_discord_path(&clean_exe, local_appdata) {
+   if same_path(old, new) {
       return Ok(0);
    }
-   let old_exe = inferred_old_exe_for_current(&clean_exe);
-   sync_after_phoenix_move_in(&old_exe, &clean_exe, paths, version, targets)
-}
-
-/// Production host entry point invoked once when the Discord executable SHA
-/// changes (never on a normal start).
-pub fn sync_after_discord_change(current_exe: &Path, paths: &PhencordPaths, version: &str) {
-   let Some(targets) = default_shell_targets() else {
-      return;
-   };
-   let local_appdata = std::env::var_os("LOCALAPPDATA")
-      .filter(|v| !v.is_empty())
-      .map(PathBuf::from);
-   if let Err(e) = sync_after_discord_change_in(
-      current_exe,
-      paths,
-      version,
-      &targets,
-      local_appdata.as_deref(),
-   ) {
-      log::warn!("windows_shell: post-change shortcut sync skipped: {e}");
+   let (old_c, new_c) = (strip_verbatim_prefix(old), strip_verbatim_prefix(new));
+   if let Some(p) = t.programs_dir.as_deref() {
+      warn_err("Start Menu update", write_start_menu(p, &new_c, true));
    }
+   let moved = repoint_shortcuts_in_dirs(&old_c, &new_c, &t.search_dirs)?;
+   if let (Some(dir), Some((reg_dir, _))) =
+      (new_c.parent(), read_uninstall_entry(&t.uninstall_subkey))
+   {
+      if same_path(&reg_dir, dir) {
+         warn_err(
+            "Uninstall update",
+            write_uninstall(&t.uninstall_subkey, &new_c, paths, ver),
+         );
+      }
+   }
+   Ok(moved)
 }
 
-/// Registers Discord Phoenix in `HKCU` Uninstall, writes the Start Menu
-/// shortcut, cleans up any owned `Programs\Discord Development.lnk`, and
-/// re-points user shortcuts if this install replaced `DiscordDevelopment.exe`.
-pub fn register_windows_installation_in(
-   phoenix_exe: &Path,
+pub fn sync_after_phoenix_move(old: &Path, new: &Path, paths: &PhencordPaths, ver: &str) {
+   warn_err(
+      "post-swap sync",
+      sync_after_phoenix_move_in(old, new, paths, ver, &default_shell_targets()),
+   );
+}
+
+pub fn sync_after_discord_change_in(
+   exe: &Path,
    paths: &PhencordPaths,
-   version: &str,
+   ver: &str,
+   t: &WindowsShellTargets,
+) -> Result<usize> {
+   let clean = strip_verbatim_prefix(exe);
+   let Some(old_dev) = old_dev_beside_stable(&clean) else {
+      return Ok(0);
+   };
+   let Some(dir) = clean.parent() else {
+      return Ok(0);
+   };
+   let Some((reg_dir, reg_cmd)) = read_uninstall_entry(&t.uninstall_subkey) else {
+      return Ok(0);
+   };
+   if !same_path(&reg_dir, dir) || reg_cmd.eq_ignore_ascii_case(&uninstall_cmd(paths, &clean)) {
+      return Ok(0);
+   }
+   sync_after_phoenix_move_in(&old_dev, &clean, paths, ver, t)
+}
+
+pub fn sync_after_discord_change(exe: &Path, paths: &PhencordPaths, ver: &str) {
+   warn_err(
+      "post-change sync",
+      sync_after_discord_change_in(exe, paths, ver, &default_shell_targets()),
+   );
+}
+
+pub fn register_windows_installation_in(
+   exe: &Path,
+   paths: &PhencordPaths,
+   ver: &str,
    launcher_src: Option<&Path>,
-   targets: &WindowsShellTargets,
+   t: &WindowsShellTargets,
 ) -> Result<()> {
    if let Some(src) = launcher_src {
-      let bin_dir = paths.root.join("bin");
-      let dest = bin_dir.join("phencord.exe");
-      let src_clean = strip_verbatim_prefix(src);
-      let dest_clean = strip_verbatim_prefix(&dest);
-      if src_clean.is_file() && src_clean != dest_clean {
-         let _ = fs::create_dir_all(&bin_dir);
-         let _ = fs::copy(&src_clean, &dest_clean);
+      let bin = paths.root.join("bin");
+      let (s, d) = (
+         strip_verbatim_prefix(src),
+         strip_verbatim_prefix(&bin.join("phencord.exe")),
+      );
+      if s.is_file() && s != d {
+         let _ = fs::create_dir_all(&bin);
+         let _ = fs::copy(&s, &d);
       }
    }
-   let clean_exe = strip_verbatim_prefix(phoenix_exe);
-   write_uninstall_registry_at(&targets.uninstall_subkey, &clean_exe, paths, version)?;
-   if let Err(e) = create_start_menu_shortcut_in(&targets.programs_dir, &clean_exe) {
-      log::warn!("windows_shell: Start Menu shortcut creation skipped: {e}");
+   let clean = strip_verbatim_prefix(exe);
+   write_uninstall(&t.uninstall_subkey, &clean, paths, ver)?;
+   if let Some(p) = t.programs_dir.as_deref() {
+      warn_err(
+         "Start Menu shortcut creation",
+         write_start_menu(p, &clean, false),
+      );
    }
-   let old_exe = inferred_old_exe_for_current(&clean_exe);
-   if let Err(e) = repoint_shortcuts_in_dirs(&old_exe, &clean_exe, &targets.search_dirs) {
-      log::warn!("windows_shell: shortcut re-pointing skipped: {e}");
+   if let Some(old_dev) = old_dev_beside_stable(&clean) {
+      warn_err(
+         "shortcut re-pointing",
+         repoint_shortcuts_in_dirs(&old_dev, &clean, &t.search_dirs),
+      );
    }
    Ok(())
 }
 
-/// Registers Discord Phoenix in Windows Control Panel ("Programs and Features")
-/// under `HKCU` and creates the Start Menu shortcut.
 pub fn register_windows_installation(
-   phoenix_exe: &Path,
+   exe: &Path,
    paths: &PhencordPaths,
-   version: &str,
+   ver: &str,
    launcher_src: Option<&Path>,
 ) -> Result<()> {
-   if let Some(targets) = default_shell_targets() {
-      return register_windows_installation_in(phoenix_exe, paths, version, launcher_src, &targets);
-   }
-   if let Some(src) = launcher_src {
-      let bin_dir = paths.root.join("bin");
-      let dest = bin_dir.join("phencord.exe");
-      let src_clean = strip_verbatim_prefix(src);
-      let dest_clean = strip_verbatim_prefix(&dest);
-      if src_clean.is_file() && src_clean != dest_clean {
-         let _ = fs::create_dir_all(&bin_dir);
-         let _ = fs::copy(&src_clean, &dest_clean);
-      }
-   }
-   write_uninstall_registry_at(UNINSTALL_SUBKEY, phoenix_exe, paths, version)
+   register_windows_installation_in(exe, paths, ver, launcher_src, &default_shell_targets())
 }
 
-/// Removes the HKCU Uninstall registry key, `Discord Phoenix.lnk`, legacy
-/// `Discord Phoenix (Phencord).lnk`, and—only when it points into this copy's
-/// folder—`Programs\Discord Development.lnk`.
-pub fn unregister_windows_installation_in(
-   programs_dir: Option<&Path>,
-   uninstall_subkey: &str,
-   fallback_install_dir: Option<&Path>,
-) {
-   let install_dir = read_uninstall_install_dir_at(uninstall_subkey)
-      .or_else(|| fallback_install_dir.map(Path::to_path_buf));
-   delete_uninstall_registry_at(uninstall_subkey);
-   let Some(programs) = programs_dir else {
+pub fn unregister_windows_installation_in(t: &WindowsShellTargets) {
+   let dir = read_uninstall_entry(&t.uninstall_subkey).map(|(d, _)| d);
+   let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&t.uninstall_subkey);
+   let Some(programs) = t.programs_dir.as_deref() else {
       return;
    };
    for name in [WINDOWS_SHORTCUT_FILENAME, LEGACY_WINDOWS_SHORTCUT_FILENAME] {
       let lnk = programs.join(name);
-      if is_regular_non_symlink_file(&lnk) {
+      if regular(&lnk, false) {
          let _ = fs::remove_file(lnk);
       }
    }
-   if let Some(dir) = install_dir.as_deref() {
-      if let Ok(session) = ComSession::init_sta() {
-         let _ = remove_old_dev_shortcut_if_owned(&session, programs, dir);
-      }
+   if let (Some(d), Ok(s)) = (dir.as_deref(), ComSession::init_sta()) {
+      let _ = remove_owned_old_dev(&s, programs, d);
    }
 }
 
-/// Removes the Windows Control Panel Uninstall registry key and Start Menu
-/// shortcuts owned by this copy.
 pub fn unregister_windows_installation() {
-   let programs = default_programs_dir();
-   let fallback = PhencordPaths::resolve()
-      .ok()
-      .map(|p| p.root.join("phoenix"));
-   unregister_windows_installation_in(programs.as_deref(), UNINSTALL_SUBKEY, fallback.as_deref());
+   unregister_windows_installation_in(&default_shell_targets());
+}
+
+pub fn wants_less_motion() -> bool {
+   RegKey::predef(HKEY_CURRENT_USER)
+      .open_subkey(r"Control Panel\Desktop")
+      .and_then(|d| d.get_raw_value("UserPreferencesMask"))
+      .is_ok_and(|prefs| !super::has_animations(&prefs.bytes))
 }

@@ -125,32 +125,6 @@ pub(super) fn handle_prompt_dismiss(
    }
 }
 
-/// Persists `cur_sha` into `config.updates.last_phoenix_sha` and invokes
-/// `on_change` once strictly when the recorded binary digest changed.
-pub(super) fn persist_last_phoenix_sha_and_sync<F>(
-   paths: &PhencordPaths,
-   cur_sha: &str,
-   on_change: F,
-) -> bool
-where
-   F: FnOnce(),
-{
-   let mut changed = false;
-   let cur_owned = cur_sha.to_owned();
-   save_update_cfg_mutation(paths, |u| {
-      if u.last_phoenix_sha.as_deref() == Some(cur_owned.as_str()) {
-         return false;
-      }
-      changed = true;
-      u.last_phoenix_sha = Some(cur_owned);
-      true
-   });
-   if changed {
-      on_change();
-   }
-   changed
-}
-
 /// Runs a complete update + Discord Phoenix compatibility check (GitHub
 /// Releases + Discord manifest).
 pub(crate) fn run_full_update_check(
@@ -255,14 +229,15 @@ fn run_full_update_check_with(
    });
 
    // Persist the current Discord binary SHA so `UpdatedAllGood` triggers only
-   // once per Discord update, and re-sync Windows shortcuts once after a
-   // fallback swap (zero cost on a normal start).
+   // once per Discord update.
    if let Some(cur_sha) = installed.sha.as_deref().filter(|s| !s.is_empty()) {
-      persist_last_phoenix_sha_and_sync(paths, cur_sha, || {
-         #[cfg(target_os = "windows")]
-         if let Ok(exe) = env::current_exe() {
-            phencord_common::windows_shell::sync_after_discord_change(&exe, paths, CURRENT_VERSION);
+      let cur_owned = cur_sha.to_owned();
+      save_update_cfg_mutation(paths, |u| {
+         if u.last_phoenix_sha.as_deref() == Some(cur_owned.as_str()) {
+            return false;
          }
+         u.last_phoenix_sha = Some(cur_owned);
+         true
       });
    }
 
