@@ -311,7 +311,7 @@ class TestDiscordWatch(unittest.TestCase):
         ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
 
         # Fork guard on every job in discord-watch.yml
-        self.assertIn('cron: "0 */3 * * *"', watch_text)
+        self.assertIn('cron: "23 */3 * * *"', watch_text)
         self.assertIn("workflow_dispatch:", watch_text)
         self.assertIn("permissions: {}", watch_text)
         self.assertGreaterEqual(watch_text.count("github.repository == 'aerosstube/phencord'"), 3)

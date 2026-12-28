@@ -2,7 +2,8 @@ name: Discord Stable Watch
 
 on:
   schedule:
-    - cron: "0 */3 * * *"
+    # Not on the hour, that is when GitHub is late or leaves runs out.
+    - cron: "23 */3 * * *"
   workflow_dispatch:
 
 concurrency:
