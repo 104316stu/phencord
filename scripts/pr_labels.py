@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Keeps the labels of open pull requests right: what they are, what they touch and whose turn it is.
+
+The workflow `labels.yml` runs this from `main` with the right to write labels, for pull requests from forks too.
+So it only asks GitHub about them and never fetches or runs anything of theirs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+from typing import Any, Callable, Iterable, NamedTuple
+from urllib.parse import quote
+
+Runner = Callable[[list[str]], str]
+
+
+class Label(NamedTuple):
+    name: str
+    color: str
+    description: str
+
+
+# From the title, `feat: ...` and so on. The first three come with every repository on GitHub.
+KINDS = {
+    "feat": Label("enhancement", "a2eeef", "New feature or request"),
+    "fix": Label("bug", "d73a4a", "Something isn't working"),
+    "docs": Label("documentation", "0075ca", "Improvements or additions to documentation"),
+    "perf": Label("performance", "1d76db", "Faster, or needs less memory"),
+}
+MAINTENANCE = Label("maintenance", "bfdadc", "Nothing changes for people who use Phencord")
+OTHER_KINDS = ("style", "refactor", "test", "build", "ci", "chore", "revert")
+
+# From the files. The first area that fits a file is the one it counts for.
+AREAS = (
+    (Label("plugins", "bfd4f2", "Built-in plugins"), ("plugins/",)),
+    (
+        Label("core", "bfd4f2", "Runs inside Discord, so a mistake here can take Discord down"),
+        (
+            "crates/phencord-common/",
+            "crates/phencord-hook/",
+            "crates/phencord-host/",
+            "crates/phencord-loader/",
+            "crates/phencord-sigscan/",
+            "crates/phencord-wasm-host/",
+        ),
+    ),
+    (
+        Label("sdk", "bfd4f2", "What plugins are written with, also those of other people"),
+        ("wit/", "crates/phencord-sdk", "crates/phencord-wasm-build/"),
+    ),
+    (
+        Label("themes", "bfd4f2", "Themes, wallpapers and snow"),
+        ("themes/", "crates/phencord-themes/", "crates/phencord-backdrop/"),
+    ),
+    (
+        Label("installer", "bfd4f2", "Installs, starts and updates Phencord and Discord"),
+        (
+            "crates/phencord-installer/",
+            "crates/phencord-launcher/",
+            "crates/phencord-processes/",
+            "crates/phencord-updater/",
+            "scripts/create-dmg.sh",
+            "scripts/dmg-background.html",
+            "scripts/install.",
+            "scripts/package-",
+        ),
+    ),
+    (
+        Label("website", "bfd4f2", "phencord.com"),
+        (
+            ".github/workflows/pages.yml",
+            "crates/phencord-site-bird/",
+            "docs/site/",
+            "scripts/build_site.py",
+            "scripts/site_",
+        ),
+    ),
+    (Label("ci", "bfd4f2", "Checks, builds and scripts"), (".githooks/", ".github/", "scripts/")),
+)
+
+READY = Label("ready", "0e8a16", "Our turn: nothing is missing from the author")
+NEEDS_WORK = Label("needs work", "fbca04", "The author's turn: open comments, failed checks or gaps in the text")
+NEEDS_REBASE = Label("needs rebase", "d93f0b", "The author's turn: it conflicts with main")
+STATES = (READY, NEEDS_WORK, NEEDS_REBASE)
+COMMUNITY = Label("community", "006b75", "Sent by somebody from outside the project")
+
+# Put on by hand, and then nothing is ready.
+ON_HOLD = Label("on hold", "b60205", "Not to be merged yet, a comment says why")
+
+SET_HERE = (*KINDS.values(), MAINTENANCE, *(label for label, _ in AREAS), *STATES, COMMUNITY)
+
+# The same titles pass scripts/check-git-conventions.sh.
+TITLE = re.compile(r"([a-z]+)(?:\([a-z0-9][a-z0-9._/-]*\))?!?: \S")
+PARTS = ("problem", "change", "verification")
+TEAM = ("OWNER", "MEMBER", "COLLABORATOR")
+# The job of labels.yml, which is still running when it looks at the checks.
+OWN_CHECK = "labels"
+# A canceled check is left out, it says that GitHub had no machine and not that the change is wrong.
+FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+RUNNING = {"PENDING", "EXPECTED"}
+
+PULL_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state title body isDraft mergeable authorAssociation
+      labels(first: 100) { nodes { name } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(last: 100) { nodes {
+        ... on CheckRun { databaseId name conclusion }
+        ... on StatusContext { context state }
+      } } } } } }
+      reviewThreads(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved comments(first: 1) { nodes { authorAssociation } } }
+      }
+    }
+  }
+}
+"""
+
+
+def gh(args: list[str]) -> str:
+    return subprocess.run(["gh", *args], capture_output=True, text=True, check=True, encoding="utf-8").stdout
+
+
+def kind_of(title: str) -> Label | None:
+    # The button of GitHub that takes a pull request back writes such a title.
+    if title.startswith('Revert "'):
+        return MAINTENANCE
+    match = TITLE.match(title)
+    if not match:
+        return None
+    return KINDS.get(match[1]) or (MAINTENANCE if match[1] in OTHER_KINDS else None)
+
+
+def areas_of(paths: Iterable[str]) -> set[Label]:
+    found = set()
+    for path in paths:
+        found.update([label for label, starts in AREAS if path.startswith(starts)][:1])
+    return found
+
+
+def empty_parts(body: str) -> list[str]:
+    """The parts of the template that say nothing."""
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL)
+    _, *pieces = re.split(r"^## +(.+)$", text, flags=re.MULTILINE)
+    filled = [title.lower() for title, words in zip(pieces[::2], pieces[1::2]) if words.strip()]
+    return [part for part in PARTS if not any(title.startswith(part) for title in filled)]
+
+
+def results_of(checks: Iterable[dict[str, Any]]) -> set[str]:
+    """How the checks of a commit ended. One that ran again, for a new title for example, counts with its last run."""
+    last = {}
+    for check in sorted(checks, key=lambda check: check.get("databaseId", 0)):
+        last[check.get("name") or check.get("context")] = check.get("conclusion") or check.get("state") or "PENDING"
+    last.pop(OWN_CHECK, None)
+    return set(last.values())
+
+
+def is_open_comment(thread: dict[str, Any]) -> bool:
+    """Only for what one of us began, or any stranger could take `ready` from the pull request of another."""
+    ours = any(comment["authorAssociation"] in TEAM for comment in thread["comments"]["nodes"])
+    return ours and not thread["isResolved"]
+
+
+def whose_turn(pull: dict[str, Any]) -> Label | None:
+    """None while it is a draft, on hold or being checked."""
+    if pull["isDraft"] or ON_HOLD.name in pull["labels"]:
+        return None
+    if pull["mergeable"] == "UNKNOWN":
+        return next((label for label in STATES if label.name in pull["labels"]), None)
+    if pull["mergeable"] == "CONFLICTING":
+        return NEEDS_REBASE
+    results = results_of(pull["checks"])
+    if (
+        any(map(is_open_comment, pull["threads"]))
+        or results & FAILED
+        or kind_of(pull["title"]) is None
+        or empty_parts(pull["body"])
+    ):
+        return NEEDS_WORK
+    return None if results & RUNNING else READY
+
+
+def wanted_labels(pull: dict[str, Any], paths: Iterable[str]) -> set[str]:
+    wanted = {label.name for label in areas_of(paths)}
+    if kind := kind_of(pull["title"]):
+        wanted.add(kind.name)
+    if pull["authorAssociation"] not in TEAM:
+        wanted.add(COMMUNITY.name)
+    if turn := whose_turn(pull):
+        wanted.add(turn.name)
+    return wanted
+
+
+def read_pull(repo: str, number: int, run: Runner) -> dict[str, Any]:
+    owner, name = repo.split("/")
+    fields = ["-f", f"query={PULL_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"]
+    pages = json.loads(run(["api", "graphql", "--paginate", "--slurp", *fields]))
+    pulls = [page["data"]["repository"]["pullRequest"] for page in pages]
+    pull = pulls[0]
+    commit = pull["commits"]["nodes"][0]["commit"] if pull["commits"]["nodes"] else {}
+    return pull | {
+        "body": pull["body"] or "",
+        "labels": {label["name"] for label in pull["labels"]["nodes"]},
+        "checks": ((commit.get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes") or [],
+        "threads": [thread for page in pulls for thread in page["reviewThreads"]["nodes"]],
+    }
+
+
+def update_pull(repo: str, number: int, run: Runner = gh, sleep: Callable[[float], None] = time.sleep) -> str:
+    """Puts the labels of one pull request right and says what changed."""
+    pull = read_pull(repo, number, run)
+    for _ in range(4):
+        # A merged one never gets an answer.
+        if pull["state"] != "OPEN" or pull["mergeable"] != "UNKNOWN":
+            break
+        # The first question makes GitHub look for conflicts, it knows the answer a moment later.
+        sleep(3)
+        pull = read_pull(repo, number, run)
+    if pull["state"] != "OPEN":
+        return f"#{number} is not open"
+
+    files = run(["api", "--paginate", f"repos/{repo}/pulls/{number}/files?per_page=100", "--jq", ".[].filename"])
+    wanted = wanted_labels(pull, files.splitlines())
+    new = sorted(wanted - pull["labels"])
+    old = sorted((pull["labels"] & {label.name for label in SET_HERE}) - wanted)
+    labels = f"repos/{repo}/issues/{number}/labels"
+    if new:
+        run(["api", "-X", "POST", labels, *(word for name in new for word in ("-f", f"labels[]={name}"))])
+    for name in old:
+        try:
+            run(["api", "-X", "DELETE", f"{labels}/{quote(name)}"])
+        except subprocess.CalledProcessError as error:
+            # Another run or somebody by hand was faster.
+            if "HTTP 404" not in error.stderr:
+                raise
+    return f"#{number}" + "".join(f" +{name}" for name in new) + "".join(f" -{name}" for name in old)
+
+
+def update_descriptions(repo: str, run: Runner = gh) -> list[str]:
+    """Creates the labels that the repository does not have yet and brings their colors and texts up to date."""
+    fields = ".[] | [.name, .color, .description] | @json"
+    lines = run(["api", "--paginate", f"repos/{repo}/labels?per_page=100", "--jq", fields])
+    there = {label[0].lower(): Label(*label) for label in map(json.loads, lines.splitlines())}
+    changed = []
+    for name, color, text in (*SET_HERE, ON_HOLD):
+        if there.get(name.lower()) == (name, color, text):
+            continue
+        words = ["-f", f"color={color}", "-f", f"description={text}"]
+        if name.lower() in there:
+            run(["api", "-X", "PATCH", f"repos/{repo}/labels/{quote(name)}", "-f", f"new_name={name}", *words])
+        else:
+            run(["api", "-X", "POST", f"repos/{repo}/labels", "-f", f"name={name}", *words])
+        changed.append(name)
+    return changed
+
+
+def main(words: list[str] | None = None, github: Runner = gh) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True, help="owner/name")
+    parser.add_argument("--pull", default="", help="number of the pull request, all open ones without it")
+    parser.add_argument("--dry-run", action="store_true", help="only say what would change")
+    args = parser.parse_args(words)
+
+    def run(call: list[str]) -> str:
+        return "" if args.dry_run and "-X" in call else github(call)
+
+    for name in update_descriptions(args.repo, run):
+        print(f"label {name} is up to date now")
+    numbers = args.pull or run(["api", "--paginate", f"repos/{args.repo}/pulls?per_page=100", "--jq", ".[].number"])
+    failed = 0
+    for number in numbers.split():
+        try:
+            print(update_pull(args.repo, int(number), run))
+        except subprocess.CalledProcessError as error:
+            # The others still get theirs.
+            print(f"#{number} failed, {error.stderr.strip()}")
+            failed = 1
+    return failed
+
+
+if __name__ == "__main__":
+    sys.exit(main())
