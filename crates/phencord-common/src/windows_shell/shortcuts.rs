@@ -29,6 +29,7 @@ use super::{
    WINDOWS_SHORTCUT_FILENAME,
    com::{
       ComSession,
+      LinkText,
       ShellLink,
       desktop_dir,
    },
@@ -40,9 +41,6 @@ use crate::PhencordPaths;
 
 const UNINSTALL_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Phencord";
 const MAX_WALK_DEPTH: usize = 6;
-const SLOT_SET_DESC: usize = 7;
-const SLOT_SET_WORKDIR: usize = 9;
-const SLOT_SET_PATH: usize = 20;
 
 #[derive(Clone, Debug)]
 pub struct ShortcutSearchDir {
@@ -195,10 +193,10 @@ fn write_start_menu(programs: &Path, exe: &Path, only_if_present: bool) -> Resul
    let ico = work.join("app.ico");
    let icon = if ico.is_file() { ico } else { clean.clone() };
    let link = ShellLink::create(&s)?;
-   link.set_str(SLOT_SET_PATH, clean.as_os_str())?;
-   link.set_str(SLOT_SET_WORKDIR, work.as_os_str())?;
+   link.set_str(LinkText::Target, clean.as_os_str())?;
+   link.set_str(LinkText::WorkDir, work.as_os_str())?;
    link.set_str(
-      SLOT_SET_DESC,
+      LinkText::Description,
       OsStr::new(super::WINDOWS_SHORTCUT_DESCRIPTION),
    )?;
    link.set_icon(&icon, 0)?;
@@ -237,7 +235,7 @@ fn repoint_one(s: &ComSession, lnk: &Path, old: &Path, new: &Path) -> Result<boo
       return Ok(false);
    }
    let clean = strip_verbatim_prefix(new);
-   link.set_str(SLOT_SET_PATH, clean.as_os_str())?;
+   link.set_str(LinkText::Target, clean.as_os_str())?;
    if let Ok((ic, idx)) = link.icon_location() {
       if !ic.as_os_str().is_empty() && same_path(&ic, old) {
          link.set_icon(&clean, idx)?;

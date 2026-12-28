@@ -82,6 +82,8 @@ mod win {
    use super::{
       com::{
          ComSession,
+         LinkText,
+         LinkTextRead,
          ShellLink,
       },
       *,
@@ -179,12 +181,12 @@ mod win {
       }
       let s = ComSession::init_sta().unwrap();
       let l = ShellLink::create(&s).unwrap();
-      l.set_str(20, tgt.as_os_str()).unwrap();
+      l.set_str(LinkText::Target, tgt.as_os_str()).unwrap();
       if !wd.as_os_str().is_empty() {
-         l.set_str(9, wd.as_os_str()).unwrap();
+         l.set_str(LinkText::WorkDir, wd.as_os_str()).unwrap();
       }
       if !args.is_empty() {
-         l.set_str(11, OsStr::new(args)).unwrap();
+         l.set_str(LinkText::Arguments, OsStr::new(args)).unwrap();
       }
       if let Some((ic, i)) = icon {
          l.set_icon(ic, i).unwrap();
@@ -195,11 +197,12 @@ mod win {
    fn rd_lnk(p: &Path) -> (PathBuf, PathBuf, String, String, (PathBuf, i32)) {
       let s = ComSession::init_sta().unwrap();
       let l = ShellLink::load(&s, p).unwrap();
+      let text = |what| l.get_str(what).unwrap().to_string_lossy().into_owned();
       (
          l.path().unwrap().unwrap(),
-         PathBuf::from(l.get_str(8).unwrap()),
-         l.get_str(10).unwrap().to_string_lossy().into_owned(),
-         l.get_str(6).unwrap().to_string_lossy().into_owned(),
+         PathBuf::from(l.get_str(LinkTextRead::WorkDir).unwrap()),
+         text(LinkTextRead::Arguments),
+         text(LinkTextRead::Description),
          l.icon_location().unwrap(),
       )
    }

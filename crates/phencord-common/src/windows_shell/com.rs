@@ -160,6 +160,25 @@ impl Drop for ComPtr {
    }
 }
 
+/// A text of a shortcut, each with the slot of `IShellLinkW` that sets it.
+#[derive(Clone, Copy)]
+pub(super) enum LinkText {
+   Description = 7,
+   WorkDir     = 9,
+   #[cfg(test)]
+   Arguments   = 11,
+   Target      = 20,
+}
+
+/// The same texts with the slots that read them.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(super) enum LinkTextRead {
+   Description = 6,
+   WorkDir     = 8,
+   Arguments   = 10,
+}
+
 pub(super) struct ShellLink<'a> {
    _session: &'a ComSession,
    link:     ComPtr,
@@ -223,26 +242,24 @@ impl<'a> ShellLink<'a> {
    }
 
    #[cfg(test)]
-   pub(super) fn get_str(&self, slot: usize) -> Result<OsString> {
+   pub(super) fn get_str(&self, what: LinkTextRead) -> Result<OsString> {
       let mut buf = vec![0u16; BUF];
-      // SAFETY: `slot` is an `IShellLinkW` `(this, *mut u16, cch)` getter
-      // (6=Description, 8=WorkingDirectory, 10=Arguments).
+      // SAFETY: every `LinkTextRead` is a `(this, *mut u16, cch)` getter.
       let hr = unsafe {
          let f: unsafe extern "system" fn(*mut c_void, *mut u16, i32) -> i32 =
-            transmute(self.link.slot(slot));
+            transmute(self.link.slot(what as usize));
          f(self.link.0, buf.as_mut_ptr(), BUF as i32)
       };
       check(hr, "IShellLinkW getter")?;
       Ok(from_wide(&buf))
    }
 
-   pub(super) fn set_str(&self, slot: usize, val: &OsStr) -> Result<()> {
+   pub(super) fn set_str(&self, what: LinkText, val: &OsStr) -> Result<()> {
       let w = wide(val);
-      // SAFETY: `slot` is an `IShellLinkW` `(this, *const u16)` setter
-      // (7=Description, 9=WorkingDirectory, 11=Arguments, 20=Path).
+      // SAFETY: every `LinkText` is a `(this, *const u16)` setter.
       let hr = unsafe {
          let f: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
-            transmute(self.link.slot(slot));
+            transmute(self.link.slot(what as usize));
          f(self.link.0, w.as_ptr())
       };
       check(hr, "IShellLinkW setter")
