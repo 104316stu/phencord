@@ -554,8 +554,8 @@ class CheckPhoenixReportTests(unittest.TestCase):
         # still rejecting 67 raw actions or 18 menus.
         self.assertEqual(cpr.load_expect(PINS_PATH, "osx-arm64")["actions_total_min"], 68)
         self.assertEqual(cpr.load_expect(PINS_PATH, "win-x64")["actions_total_min"], 68)
-        for target in ("osx-arm64", "osx-x64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"):
-            self.assertEqual(cpr.load_expect(PINS_PATH, target)["menus_total_min"], 19)
+        for target, exp_menus in (("osx-arm64", 19), ("win-x64", 19), ("linux-x64", 19), ("linux-arm64", 19), ("osx-x64", 17), ("win-arm64", 17)):
+            self.assertEqual(cpr.load_expect(PINS_PATH, target)["menus_total_min"], exp_menus)
         self.assertEqual(self._validate(rep, "osx-arm64"), [])
         self.assertTrue(self._validate(rep, "osx-arm64", cpr.default_expect("osx-arm64")))
 

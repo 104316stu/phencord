@@ -295,123 +295,26 @@ jobs:
   phoenix-sigscan-check:
     name: phoenix-sigscan-check
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Validate phoenix-pins.json and report checker
+      - name: Validate phoenix-pins.json and report scripts
         id: pins
         run: |
-          python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/check-phoenix-report.py').read_text(encoding='utf-8'))"
+          python3 -B -c "import ast, pathlib; [ast.parse(p.read_text(encoding='utf-8')) for p in sorted(pathlib.Path('scripts').glob('*.py'))]"
           python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
-          python3 -B - <<'PY'
-          import hashlib
-          import json
-          import os
-          import re
-          from pathlib import Path, PurePosixPath
-
-          HEX64 = re.compile(r"^[0-9a-f]{64}$")
-          LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-
-          def is_distro_url(url: str) -> bool:
-              if not url or any(not (0x21 <= ord(c) <= 0x7e) for c in url):
-                  return False
-              if not url.startswith("https://") or "?" in url or "#" in url or not url.endswith("/full.distro"):
-                  return False
-              rest = url[len("https://"):]
-              idx = rest.find("/")
-              if idx <= 0:
-                  return False
-              authority = rest[:idx]
-              if "@" in authority or ":" in authority:
-                  return False
-              host = authority.lower()
-              if len(host) > 253 or not all(LABEL.match(p) for p in host.split(".")):
-                  return False
-              if host == "dl.discordapp.net":
-                  return True
-              if host.endswith(".discordapp.net"):
-                  sub = host[:-len(".discordapp.net")]
-                  if sub.startswith("dl-") and LABEL.match(sub[3:]):
-                      return True
-                  if sub.endswith(".dl2") and LABEL.match(sub[:-4]):
-                      return True
-              return False
-
-          data = json.loads(Path(".github/phoenix-pins.json").read_text(encoding="utf-8"))
-          targets = data.get("targets")
-          if not isinstance(targets, list) or not targets:
-              raise SystemExit("phoenix-pins.json: targets must be a non-empty list")
-
-          seen = set()
-          enabled = []
-          skipped = []
-          for t in targets:
-              tid = t["id"]
-              if tid in seen:
-                  raise SystemExit(f"phoenix-pins.json: duplicate target id {tid!r}")
-              seen.add(tid)
-              if t["platform"] not in ("osx", "win", "linux"):
-                  raise SystemExit(f"phoenix-pins.json: invalid platform for {tid}: {t['platform']!r}")
-              if t["arch"] not in ("arm64", "x64"):
-                  raise SystemExit(f"phoenix-pins.json: invalid arch for {tid}: {t['arch']!r}")
-              expected_tid = f"{t['platform']}-{t['arch']}"
-              if tid != expected_tid:
-                  raise SystemExit(f"phoenix-pins.json: target id {tid!r} must equal {expected_tid!r}")
-              if t["channel"] not in ("development", "canary", "ptb", "stable"):
-                  raise SystemExit(f"phoenix-pins.json: invalid channel for {tid}: {t['channel']!r}")
-              raw_rel = t.get("binary_relpath", "")
-              if not isinstance(raw_rel, str) or "\\" in raw_rel or "\x00" in raw_rel:
-                  raise SystemExit(f"phoenix-pins.json: unsafe binary_relpath for {tid}: {raw_rel!r}")
-              rel = PurePosixPath(raw_rel)
-              if rel.is_absolute() or ".." in rel.parts or not rel.parts or any(p in ("", ".") for p in rel.parts):
-                  raise SystemExit(f"phoenix-pins.json: unsafe binary_relpath for {tid}: {raw_rel!r}")
-              is_enabled = t.get("enabled", False)
-              if not isinstance(is_enabled, bool):
-                  raise SystemExit(f"phoenix-pins.json: enabled must be boolean for {tid}")
-              raw_size = t.get("size", 0)
-              if not isinstance(raw_size, int) or isinstance(raw_size, bool):
-                  raise SystemExit(f"phoenix-pins.json: size must be a non-bool integer for {tid}: {raw_size!r}")
-              sha = str(t.get("sha256", "")).strip().lower()
-              url = str(t.get("url", "")).strip()
-              bin_sha = str(t.get("binary_sha256", "")).strip().lower()
-
-              if not is_enabled:
-                  skipped.append(f"SKIP {tid}: disabled in .github/phoenix-pins.json")
-                  continue
-              if not sha or not url or raw_size <= 0 or not bin_sha:
-                  raise SystemExit(f"phoenix-pins.json: enabled target {tid} must populate url, sha256, size > 0, and binary_sha256")
-              if not HEX64.match(sha):
-                  raise SystemExit(f"phoenix-pins.json: malformed sha256 for {tid}")
-              if not HEX64.match(bin_sha):
-                  raise SystemExit(f"phoenix-pins.json: malformed binary_sha256 for {tid}")
-              if not is_distro_url(url):
-                  raise SystemExit(f"phoenix-pins.json: invalid Discord distro url for {tid}: {url!r}")
-              enabled.append((tid, t["version"], url, sha, raw_size, raw_rel, bin_sha))
-
-          enabled.sort()
-          digest = hashlib.sha256(json.dumps(enabled, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"has_enabled={'true' if enabled else 'false'}\n")
-              out.write(f"cache_key={digest}\n")
-
-          summary = Path(os.environ["GITHUB_STEP_SUMMARY"]) if os.environ.get("GITHUB_STEP_SUMMARY") else None
-          lines = ["### Phoenix Sigscan Check"]
-          lines.extend(f"- {s}" for s in skipped)
-          if not enabled:
-              lines.append("- No enabled pins with populated SHA-256 yet; skipping download and scan.")
-          else:
-              lines.append(f"- Enabled pins to verify: {', '.join(e[0] for e in enabled)}")
-          text = "\n".join(lines) + "\n"
-          print(text)
-          if summary is not None:
-              with summary.open("a", encoding="utf-8") as fh:
-                  fh.write(text)
-          PY
-      - uses: dtolnay/rust-toolchain@stable
-        if: steps.pins.outputs.has_enabled == 'true'
-      - uses: Swatinem/rust-cache@v2
+          python3 -B scripts/phoenix_pins.py validate \
+            --pins .github/phoenix-pins.json \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: steps.pins.outputs.has_enabled == 'true'
         with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.pins.outputs.has_enabled == 'true'
+        with:
+          prefix-key: v2-rust
           shared-key: ci-phoenix-checker
       - name: Cache pinned Phoenix binaries by SHA-256
         if: steps.pins.outputs.has_enabled == 'true'
@@ -423,37 +326,22 @@ jobs:
         if: steps.pins.outputs.has_enabled == 'true'
         run: cargo build --release -p phencord-launcher
       - name: Download, verify, scan, and check enabled Phoenix pins
+        id: scan
         if: steps.pins.outputs.has_enabled == 'true'
         run: |
           python3 -B - <<'PY'
-          import hashlib
           import json
           import os
-          import re
           import shutil
           import subprocess
-          from pathlib import Path, PurePosixPath
+          import sys
+          from pathlib import Path
 
-          HEX64 = re.compile(r"^[0-9a-f]{64}$")
-
-          def sha256_file(path: Path) -> str:
-              h = hashlib.sha256()
-              with path.open("rb") as fh:
-                  for chunk in iter(lambda: fh.read(65536), b""):
-                      h.update(chunk)
-              return h.hexdigest()
-
-          def verify_no_symlinks(root: Path, rel: PurePosixPath) -> Path:
-              cur = root
-              for part in rel.parts:
-                  cur = cur / part
-                  if cur.is_symlink():
-                      raise RuntimeError(f"refusing symlink component in binary_relpath: {cur}")
-              if not cur.is_file() or not cur.resolve().is_relative_to(root.resolve()):
-                  raise RuntimeError(f"binary_relpath missing or escaped extract dir: {rel}")
-              return cur
+          sys.path.insert(0, str(Path("scripts").resolve()))
+          import phoenix_pins
 
           data = json.loads(Path(".github/phoenix-pins.json").read_text(encoding="utf-8"))
+          phoenix_pins.validate_pins(data)
           reports_dir = Path("phoenix-reports")
           reports_dir.mkdir(parents=True, exist_ok=True)
           runner_temp = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
@@ -465,19 +353,12 @@ jobs:
               if not t.get("enabled", False):
                   continue
               tid = t["id"]
-              expected_tid = f"{t['platform']}-{t['arch']}"
-              if tid != expected_tid:
-                  raise SystemExit(f"phoenix-pins.json: target id {tid!r} must equal {expected_tid!r}")
-              raw_size = t.get("size", 0)
-              sha = str(t.get("sha256", "")).strip().lower()
-              url = str(t.get("url", "")).strip()
-              expected_bin_sha = str(t.get("binary_sha256", "")).strip().lower()
-              if not isinstance(raw_size, int) or isinstance(raw_size, bool) or raw_size <= 0:
-                  raise SystemExit(f"{tid}: size must be a positive non-bool integer")
-              if not HEX64.match(sha) or not HEX64.match(expected_bin_sha) or not url:
-                  raise SystemExit(f"{tid}: missing or malformed url/sha256/binary_sha256")
+              raw_size = int(t["size"])
+              sha = str(t["sha256"]).strip().lower()
+              url = str(t["url"]).strip()
+              expected_bin_sha = str(t["binary_sha256"]).strip().lower()
               try:
-                  rel = PurePosixPath(t["binary_relpath"])
+                  rel = phoenix_pins.validate_relpath(t["binary_relpath"], tid)
                   bin_dir = Path("phoenix-bin") / tid
                   bin_dir.mkdir(parents=True, exist_ok=True)
                   cached_bin = bin_dir / rel.name
@@ -496,10 +377,10 @@ jobs:
                           ],
                           check=True,
                       )
-                      src_bin = verify_no_symlinks(dl_dir, rel)
+                      src_bin = phoenix_pins.verify_no_symlinks(dl_dir, rel)
                       shutil.move(str(src_bin.resolve()), str(cached_bin))
                       shutil.rmtree(dl_dir)
-                  actual_bin_sha = sha256_file(cached_bin)
+                  actual_bin_sha = phoenix_pins.sha256_file(cached_bin)
                   if actual_bin_sha != expected_bin_sha:
                       raise RuntimeError(f"{tid}: binary SHA-256 mismatch: expected {expected_bin_sha}, got {actual_bin_sha}")
                   report_path = reports_dir / f"report-{tid}.json"
@@ -512,7 +393,7 @@ jobs:
                   output = (res.stdout + res.stderr).strip()
                   if res.returncode != 0:
                       failed = True
-              except (subprocess.CalledProcessError, RuntimeError, OSError) as exc:
+              except (subprocess.CalledProcessError, RuntimeError, OSError, ValueError) as exc:
                   output = f"FAIL {tid}: {exc}"
                   failed = True
               print(output)
@@ -523,11 +404,28 @@ jobs:
           if failed:
               raise SystemExit(1)
           PY
+      - name: Evaluate 141-plugin availability table against docs/PLUGINS.md
+        if: steps.pins.outputs.has_enabled == 'true'
+        env:
+          PHENCORD_SCAN_REPORTS_DIR: phoenix-reports
+          PHENCORD_PLUGIN_TABLE_MD: phoenix-reports/plugin-table.md
+          PHENCORD_PLUGIN_TABLE_JSON: phoenix-reports/plugin-table.json
+          PHENCORD_CHECK_PROMISES: "1"
+        run: cargo test -p phencord-host --lib plugins::table::tests::generate_plugin_table_from_env -- --ignored --exact --nocapture
+      - name: Append plugin availability table to job summary
+        if: always() && steps.pins.outputs.has_enabled == 'true'
+        run: |
+          if [ -f phoenix-reports/plugin-table.md ]; then
+            printf '\n' >> "$GITHUB_STEP_SUMMARY"
+            cat phoenix-reports/plugin-table.md >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v7
         if: always() && steps.pins.outputs.has_enabled == 'true'
         with:
           name: phoenix-sigscan-reports
-          path: phoenix-reports/*.json
+          path: |
+            phoenix-reports/*.json
+            phoenix-reports/plugin-table.md
           retention-days: 7
           if-no-files-found: ignore
 
