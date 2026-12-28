@@ -125,6 +125,21 @@ class PhoenixPinsTests(unittest.TestCase):
             reused_by_id = {t["id"]: t for t in reused["targets"]}
             self.assertEqual(reused_by_id["win-x64"]["binary_sha256"], by_id["win-x64"]["binary_sha256"])
 
+    def test_a_bad_moment_of_the_server_switches_no_system_off(self) -> None:
+        pins = json.loads(PINS_PATH.read_text(encoding="utf-8"))
+
+        def down(_platform: str, _arch: str, _channel: str) -> dict[str, object]:
+            raise pp.ManifestUnavailableError(500, "could not build manifest")
+
+        for channel in ("stable", "ptb"):
+            with self.assertRaisesRegex(RuntimeError, "osx-arm64: no .* build at the moment"):
+                pp.update_pins_data(pins, channel=channel, fetcher=down)
+
+        for target in pins["targets"]:
+            target["enabled"] = False
+        updated = pp.update_pins_data(pins, fetcher=down)
+        self.assertFalse(any(target["enabled"] for target in updated["targets"]))
+
     def test_validate_pins_rejects_malformed_entries_and_unsafe_paths(self) -> None:
         base = json.loads(PINS_PATH.read_text(encoding="utf-8"))
         for mut in (

@@ -357,6 +357,12 @@ def update_pins_data(
         try:
             manifest = fetcher(platform, arch, channel)
         except ManifestUnavailableError as exc:
+            if target.get("enabled"):
+                raise RuntimeError(
+                    f"{tid}: no {channel.title()} build at the moment ({exc}). Discord also answers like this "
+                    "when something is wrong on its side, so try again later. If the build is really gone, "
+                    f"first set `enabled` of {tid} to false in the file."
+                ) from exc
             target["enabled"] = False
             target.pop("todo", None)
             target["disabled_reason"] = (
