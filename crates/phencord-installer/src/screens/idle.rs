@@ -64,9 +64,11 @@ impl Model {
       if target.is_usual {
          return misplaced(snapshot);
       }
-      // An older installer does not know what the newer Phencord works in.
-      if let (Some(build), false) = (&target.old_build, target.phencord == InstalledBuild::Newer) {
-         return left_behind(snapshot, target, build);
+      if let Some(build) = &target.old_build {
+         // An older installer does not know what the newer Phencord works in.
+         if target.phencord != InstalledBuild::Newer {
+            return left_behind(snapshot, target, build);
+         }
       }
       match target.phencord {
          InstalledBuild::None => without(snapshot),

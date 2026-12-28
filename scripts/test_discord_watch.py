@@ -142,6 +142,7 @@ class TestDiscordWatch(unittest.TestCase):
         )
         self.assertEqual(title, "Discord Stable update: 2.0.102250")
         self.assertTrue(body.startswith("Nothing is lost in the new Discord Stable build.\n"))
+        self.assertNotIn("Find the lost places", body)
         self.assertNotIn("@", title + body)
         self.assertTrue(all(ch == "\n" or (0x20 <= ord(ch) <= 0x7E) for ch in title + body))
 
@@ -192,6 +193,7 @@ class TestDiscordWatch(unittest.TestCase):
             },
         )
         self.assertNotIn("Nothing is lost", body.splitlines()[0])
+        self.assertIn("1. Find the lost places again", body)
         self.assertIn("Alpha", body)
         self.assertIn("Beta", body)
         self.assertIn("settings.sidebar_rva", body)

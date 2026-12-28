@@ -333,7 +333,7 @@ jobs:
             --bin-dir phoenix-bin \
             --reports phoenix-reports \
             --summary "$GITHUB_STEP_SUMMARY"
-      - name: Evaluate 141-plugin availability table against docs/PLUGINS.md
+      - name: Compare what every plugin needs with docs/PLUGINS.md
         if: steps.pins.outputs.has_enabled == 'true'
         env:
           PHENCORD_SCAN_REPORTS_DIR: phoenix-reports

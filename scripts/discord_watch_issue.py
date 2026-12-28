@@ -211,7 +211,8 @@ def render_issue(
     title = build_issue_title(changed_entries)
     lines: list[str] = []
 
-    if total_lost == 0 and not affected_plugins and not abi_changes:
+    is_broken = bool(total_lost or affected_plugins or abi_changes)
+    if not is_broken:
         lines.append("Nothing is lost in the new Discord Stable build.")
     else:
         summary_parts: list[str] = []
@@ -326,9 +327,9 @@ def render_issue(
             "",
             "Phencord does not offer this build to anybody yet, and a build of Discord stops 14 days after it was made.",
             "",
-            "1. Find what is lost again, see `docs/SIGSCAN_FIX_GUIDE.md`.",
-            "2. Refresh the pins with `python3 -B scripts/phoenix_pins.py update --phencord target/release/phencord`.",
-            "3. Set `phoenix_version` in `Cargo.toml` to the new version and publish a release.",
+            *(["1. Find the lost places again, see `docs/SIGSCAN_FIX_GUIDE.md`."] if is_broken else []),
+            "1. Refresh the pins with `python3 -B scripts/phoenix_pins.py update --phencord target/release/phencord`.",
+            "1. Set `phoenix_version` in `Cargo.toml` to the new version and publish a release.",
             "",
             "---",
             "The Discord Stable watch workflow keeps this issue up to date. "
