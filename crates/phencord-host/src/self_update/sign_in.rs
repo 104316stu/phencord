@@ -284,15 +284,17 @@ pub(crate) fn take_over_sign_in_if_asked() {
    }
    // Whatever happens, no second Discord may open.
    let _ = panic::catch_unwind(|| -> Result<()> {
-      let _quiet = SecKeychain::disable_user_interaction()?;
       let old = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
-      answer(&old, &InKeychain)
+      let taken = SecKeychain::disable_user_interaction()
+         .context("cannot switch the questions of macOS off")
+         .and_then(|_quiet| take_over(&old, &InKeychain));
+      answer(&old, taken)
    });
    process::exit(0);
 }
 
-fn answer(mut old: &UnixStream, record: &impl Record) -> Result<()> {
-   let answer = match take_over(old, record) {
+fn answer(mut old: &UnixStream, taken: Result<()>) -> Result<()> {
+   let answer = match taken {
       Ok(()) => TAKEN.to_owned(),
       Err(e) => format!("{e:#}"),
    };

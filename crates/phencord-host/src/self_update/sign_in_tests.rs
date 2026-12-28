@@ -129,7 +129,7 @@ fn talk(new: &Program<'_>, old: impl FnOnce(&UnixStream) -> Result<()>) -> Resul
    let (ours, theirs) = connection(Duration::from_secs(5)).unwrap();
    let _held_by_another_program = theirs.try_clone().unwrap();
    thread::scope(|scope| {
-      scope.spawn(move || answer(&theirs, new));
+      scope.spawn(move || answer(&theirs, take_over(&theirs, new)));
       let ours = ours;
       old(&ours)
    })
