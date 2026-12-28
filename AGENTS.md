@@ -135,6 +135,7 @@ WASM plugin toolchain & SDK:
 - **NEVER re-sign `/Applications/Discord Development.app`** and **NEVER run `phencord install --app "/Applications/Discord Development.app"`** against an already-patched dev install. Re-signing the main app bundle changes its CDHash and triggers a blocking macOS `SecurityAgent` Keychain password prompt.
 - A copy that was installed with v0.3.13 or later is called `/Applications/Discord Phoenix.app` and has `Contents/MacOS/Discord` inside. The same rules apply to it.
 - **NEVER modify `/Applications/Discord.app` or `~/Library/Application Support/Vencord`.**
+- **The regular Discord has the same file names** as our copy since v0.3.13 (`/Applications/Discord.app`, `%LOCALAPPDATA%\Discord\Discord.exe`, and `phoenix-<version>/` folders inside of its own). Phencord never writes into it, closes it or picks it as a target. `patcher::refuse_usual_discord` decides, and our copy is recognized by its folder, never by the name of the program alone.
 - To deploy a freshly built `libphencord.dylib` during local macOS testing, hot-swap **only** the dylib and verify `SECURITY_AGENT=false`:
 
 ```sh
