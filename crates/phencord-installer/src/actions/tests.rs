@@ -909,8 +909,20 @@ fn remove_replaced_dev_bundles_removes_only_patched_dev_copy() {
       false,
    );
 
-   let removed = super::ops::remove_replaced_dev_bundles(&phoenix, &[apps, user_apps]);
+   // Before v0.3.6 Phencord went into the regular Discord Development too.
+   let more_apps = root.join("MoreApplications");
+   let regular_dev = make_app(
+      &more_apps,
+      "Discord Development.app",
+      "Discord Development",
+      true,
+   );
+   fs::create_dir_all(regular_dev.join("Contents/Resources/app.asar")).unwrap();
+
+   let dirs = [apps, user_apps, more_apps];
+   let removed = super::ops::remove_replaced_dev_bundles(&phoenix, &dirs);
    assert_eq!(removed, vec![patched_dev.clone()]);
+   assert!(regular_dev.exists(), "it is the regular Discord");
    assert!(!patched_dev.exists(), "old patched dev bundle must be gone");
    assert!(phoenix.exists(), "new Discord Phoenix.app must stay");
    assert!(regular.exists(), "regular Discord.app must stay");

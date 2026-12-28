@@ -281,10 +281,29 @@ pub fn launch_phencord(target: &ValidatedPhoenixTarget, safe_mode: bool) -> Resu
    Ok(())
 }
 
-/// Removes legacy `Discord Development.app` copies that already have Phencord
-/// installed when a fresh `Discord Phoenix.app` has just been installed by the
-/// installer, so the user is not left with two Phencord copies. Unpatched
-/// bundles, symlinks, and Phencord's own settings folder are never touched.
+/// Removes what a new Discord Phoenix with Phencord comes instead of. Only
+/// macOS has a new name for it, the other systems keep the folder.
+pub fn remove_replaced(installed: &Path) {
+   #[cfg(target_os = "macos")]
+   {
+      let mut dirs = vec![PathBuf::from("/Applications")];
+      if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+         dirs.push(PathBuf::from(home).join("Applications"));
+      }
+      if let Some(parent) = installed.parent() {
+         if !dirs.iter().any(|d| d == parent) {
+            dirs.push(parent.to_path_buf());
+         }
+      }
+      remove_replaced_dev_bundles(installed, &dirs);
+   }
+   #[cfg(not(target_os = "macos"))]
+   let _ = installed;
+}
+
+/// Removes legacy `Discord Development.app` copies that have Phencord, so the
+/// user is not left with two. Unpatched bundles, the regular Discord
+/// Development, symlinks, and Phencord's own settings folder are never touched.
 #[cfg(target_os = "macos")]
 pub(super) fn remove_replaced_dev_bundles(
    installed: &Path,
@@ -306,7 +325,7 @@ pub(super) fn remove_replaced_dev_bundles(
       {
          continue;
       }
-      if !patcher::is_patched(&candidate) {
+      if !patcher::is_patched(&candidate) || patcher::refuse_usual_discord(&candidate).is_err() {
          continue;
       }
       if fs::remove_dir_all(&candidate).is_ok() {
@@ -329,24 +348,10 @@ pub fn download_official_phoenix(
    let arch = current_discord_arch();
    let manifest = fetch_phoenix_manifest(plat, arch)?;
    let managed = paths.root.join("phoenix");
-   let installed = download_and_install_phoenix_with_progress(
+   download_and_install_phoenix_with_progress(
       &manifest,
       &managed,
       |done, total| on_progress(&manifest.version, done, total),
       before_swap,
-   )?;
-   #[cfg(target_os = "macos")]
-   {
-      let mut dirs = vec![PathBuf::from("/Applications")];
-      if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-         dirs.push(PathBuf::from(home).join("Applications"));
-      }
-      if let Some(parent) = installed.parent() {
-         if !dirs.iter().any(|d| d == parent) {
-            dirs.push(parent.to_path_buf());
-         }
-      }
-      let _ = remove_replaced_dev_bundles(&installed, &dirs);
-   }
-   Ok(installed)
+   )
 }

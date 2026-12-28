@@ -11,6 +11,7 @@ pub use ops::{
    every_discord,
    install_phencord,
    launch_phencord,
+   remove_replaced,
    scan_phoenix_binary,
    uninstall_phencord,
 };

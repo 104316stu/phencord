@@ -46,6 +46,8 @@ pub(crate) trait Computer: Send + 'static {
       before_swap: impl FnOnce() -> Result<()>,
    ) -> Result<PathBuf>;
    fn install(&self, path: &Path, repair: bool) -> Result<String>;
+   /// The new copy has Phencord, so the one it comes instead of can go.
+   fn remove_replaced(&self, new: &Path);
    fn uninstall(&self, path: &Path) -> Result<String>;
 
    fn check_update(&self) -> Result<UpdateSummary>;
@@ -100,6 +102,10 @@ impl Computer for ThisComputer {
 
    fn install(&self, path: &Path, repair: bool) -> Result<String> {
       actions::install_phencord(path, repair)
+   }
+
+   fn remove_replaced(&self, new: &Path) {
+      actions::remove_replaced(new);
    }
 
    fn uninstall(&self, path: &Path) -> Result<String> {
