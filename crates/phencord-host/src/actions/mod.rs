@@ -65,6 +65,11 @@ pub(crate) use addrs::{
    has_toast_sigs,
    has_view_raw_sigs,
 };
+#[cfg(test)]
+pub(crate) use addrs::{
+   has_account_windows_sigs,
+   has_profile_sigs,
+};
 pub(crate) use clipboard::copy_text;
 pub(crate) use composer::{
    composer_insert,

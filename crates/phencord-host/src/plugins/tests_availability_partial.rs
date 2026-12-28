@@ -4,6 +4,7 @@
 use super::{
    availability::{
       ScanAvailability,
+      TargetOs,
       TargetPlatform,
       UnavailabilityKind,
       support_entry,
@@ -130,6 +131,18 @@ fn os_and_arch_rules_use_precise_platform_names_and_keep_notification_volume_nat
          );
          assert!(note.title.contains(expected_label));
          assert!(note.body.contains("Message sounds") && note.body.contains("ringtones"));
+      }
+
+      let mut no_hook = full;
+      no_hook.sound_cmd_send = false;
+      let nv_entry = support_entry(notif_vol, target, Some(&no_hook));
+      if target.os == TargetOs::MacOs {
+         assert_eq!(nv_entry.support, PluginSupport::Native);
+         let note = nv_entry.partial.unwrap();
+         assert!(note.title.contains(expected_label));
+         assert!(note.body.contains("notifications of macOS") && !note.body.contains("ringtones"));
+      } else {
+         assert_ne!(nv_entry.support, PluginSupport::Native);
       }
 
       let ringtone = &super::tests_probes::availability_probe("secretRingTone");
@@ -305,8 +318,25 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
          .body
          .contains("presence changes apply on Discord's next presence update")
    );
+   // Others see the new status without the actions of Discord too.
+   let mut no_set_status = full;
+   no_set_status.actions_set_status = false;
+   for (platform, scan) in [
+      (TargetPlatform::WINDOWS_X64, no_set_status),
+      (TargetPlatform::MACOS_X64, full),
+      (TargetPlatform::WINDOWS_ARM64, full),
+   ] {
+      let entry = support_entry(ad_spec, platform, Some(&scan));
+      assert_eq!(entry.support, PluginSupport::Native, "{platform:?}");
+      let note = entry.partial.unwrap();
+      assert!(note.body.contains("keeps showing the old one"));
+   }
    let mut no_pres = full;
    no_pres.presence_update = false;
+   assert_ne!(
+      support_entry(ad_spec, TargetPlatform::MACOS_X64, Some(&no_pres)).support,
+      PluginSupport::Native
+   );
    let mrp = &super::tests_probes::availability_probe("musicRichPresence");
    let e = support_entry(mrp, TargetPlatform::WINDOWS_X64, Some(&no_pres));
    assert_eq!(e.support, PluginSupport::Native);
@@ -337,7 +367,6 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
       "keepCurrentChannel",
       "newGuildSettings",
       "betterSessions",
-      "autoDndWhilePlaying.discordDesktop",
       "characterCounter",
       "gifPaste",
       "quickMention",

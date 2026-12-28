@@ -35,6 +35,7 @@ use phencord_backdrop::toast::PromptProgress;
 use phencord_common::{
    PhencordConfig,
    PhencordPaths,
+   discord::DISCORD_CHANNEL,
 };
 use phencord_sigscan::{
    patcher,
@@ -44,6 +45,7 @@ use phencord_updater::{
    BUILD_CHANNEL,
    BUILD_COMMIT,
    CURRENT_VERSION,
+   PhoenixManifest,
    SUPPORTED_PHOENIX_VERSION,
    UpdateChannel,
    check_release,
@@ -269,7 +271,6 @@ fn copy_preserved_cli_into_staged(
 
 struct PhoenixStagePlan<'a> {
    paths:                    &'a PhencordPaths,
-   channel:                  &'a str,
    installed_ver:            Option<&'a str>,
    supported_ver:            Option<&'a str>,
    require_explicit_support: bool,
@@ -280,6 +281,20 @@ struct PhoenixStagePlan<'a> {
    relaunch_target:          &'a Path,
 }
 
+pub(super) fn fetch_target_phoenix_manifest_with(
+   fetch: impl FnOnce(&str, &str, &str) -> Result<PhoenixManifest>,
+) -> Result<PhoenixManifest> {
+   fetch(
+      current_discord_platform(),
+      current_discord_arch(),
+      DISCORD_CHANNEL,
+   )
+}
+
+fn fetch_target_phoenix_manifest() -> Result<PhoenixManifest> {
+   fetch_target_phoenix_manifest_with(fetch_phoenix_manifest_for_channel)
+}
+
 fn download_stage_and_patch_phoenix(plan: &PhoenixStagePlan<'_>) -> Result<()> {
    broadcast_progress(
       "Checking Discord Phoenix manifest...",
@@ -287,12 +302,7 @@ fn download_stage_and_patch_phoenix(plan: &PhoenixStagePlan<'_>) -> Result<()> {
       false,
       true,
    );
-   let manifest = fetch_phoenix_manifest_for_channel(
-      current_discord_platform(),
-      current_discord_arch(),
-      plan.channel,
-   )
-   .context("failed to fetch Discord Phoenix manifest")?;
+   let manifest = fetch_target_phoenix_manifest()?;
 
    validate_discord_update_target(
       plan.installed_ver,
@@ -441,7 +451,6 @@ fn run_discord_update(paths: &PhencordPaths) -> Result<()> {
    let supported = (!SUPPORTED_PHOENIX_VERSION.is_empty()).then_some(SUPPORTED_PHOENIX_VERSION);
    download_stage_and_patch_phoenix(&PhoenixStagePlan {
       paths,
-      channel: &installed.channel,
       installed_ver: installed.version.as_deref(),
       supported_ver: supported,
       require_explicit_support: true,
@@ -468,12 +477,7 @@ fn run_combined_update(paths: &PhencordPaths) -> Result<()> {
 
    // Fail closed BEFORE downloading either archive if upstream Discord moved
    // past what the new Phencord release declares support for.
-   let manifest_check = fetch_phoenix_manifest_for_channel(
-      current_discord_platform(),
-      current_discord_arch(),
-      &installed.channel,
-   )
-   .context("failed to fetch Discord Phoenix manifest")?;
+   let manifest_check = fetch_target_phoenix_manifest()?;
    validate_discord_update_target(
       installed.version.as_deref(),
       &manifest_check.version,
@@ -504,7 +508,6 @@ fn run_combined_update(paths: &PhencordPaths) -> Result<()> {
 
    download_stage_and_patch_phoenix(&PhoenixStagePlan {
       paths,
-      channel: &installed.channel,
       installed_ver: installed.version.as_deref(),
       supported_ver: rel.supported_phoenix_version.as_deref(),
       require_explicit_support: true,

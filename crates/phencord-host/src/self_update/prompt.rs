@@ -16,6 +16,10 @@ use phencord_backdrop::toast::{
 use phencord_common::{
    PhencordConfig,
    PhencordPaths,
+   discord::{
+      DISCORD_CHANNEL,
+      channel_name,
+   },
 };
 use phencord_updater::{
    CURRENT_VERSION,
@@ -65,6 +69,13 @@ pub(super) struct PromptDraft {
    pub(super) action:             PromptAction,
 }
 
+/// Whether the notice has something else to offer now than to check again.
+pub(super) fn can_be_updated(banner: &UpdateBannerState) -> bool {
+   banner.phoenix.status.has_installable_patch()
+      || banner.phoenix.status.can_update_discord()
+      || banner.kind == UpdateKind::NewRelease
+}
+
 fn spawn_prompt_recheck(paths: PhencordPaths) {
    let _ = std::thread::Builder::new()
       .name("phencord-prompt-recheck".to_owned())
@@ -77,10 +88,9 @@ fn spawn_prompt_recheck(paths: PhencordPaths) {
          set_banner(banner);
          native_input::schedule_ui_refresh();
 
-         let has_patch = banner_clone.phoenix.status.has_installable_patch()
-            || banner_clone.kind == UpdateKind::NewRelease;
-         super::on_manual_check_finished(channel, &banner_clone, has_patch);
-         if has_patch {
+         let is_ready = can_be_updated(&banner_clone);
+         super::on_manual_check_finished(channel, &banner_clone, is_ready);
+         if is_ready {
             present_banner_prompt(paths, &banner_clone, channel, true);
          } else if let Some(err) = banner_clone.last_error.as_deref() {
             update_prompt_status(
@@ -314,15 +324,30 @@ pub(super) fn build_prompt_draft(
                }
             },
          };
+         let (title, body) = if phx.is_channel_switch() {
+            let from = channel_name(phx.installed_channel.as_deref().unwrap_or_default());
+            let to = channel_name(DISCORD_CHANNEL);
+            (
+               format!("Discord {to} Available"),
+               format!(
+                  "Phencord has moved to Discord {to}. {from} stops working soon. Your account and settings stay."
+               ),
+            )
+         } else {
+            (
+               format!("Discord {up} Available"),
+               format!(
+                  "Phencord v{CURRENT_VERSION} supports Discord {up}. Update Discord in place and restart?"
+               ),
+            )
+         };
          PromptDraft {
             tone: PromptTone::Update,
-            title: format!("Discord {up} Available"),
+            title,
             busy_title: Some("Updating Discord".to_owned()),
             complete_title: Some("Discord Updated".to_owned()),
             header_meta,
-            body: format!(
-               "Phencord v{CURRENT_VERSION} supports Discord {up}. Update Discord in place and restart?"
-            ),
+            body,
             primary_label: "Update Discord".to_owned(),
             busy_primary_label: Some("Updating...".to_owned()),
             secondary_label: Some("Later".to_owned()),

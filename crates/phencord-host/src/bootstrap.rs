@@ -403,13 +403,13 @@ pub(crate) fn bootstrap_entry() {
             Ok(summary) => health::set_subsystem("mana_theme", HookState::Active, summary),
             Err(e) => {
                log::warn!("mana_theme: hook install failed: {e}");
-               health::set_subsystem("mana_theme", HookState::Failed, e);
+               health::set_subsystem("mana_theme", theme_hook::STATE_WITHOUT_HOOK, e);
             },
          }
       },
       Err(e) => {
          log::warn!("mana_theme: {e}");
-         health::set_subsystem("mana_theme", HookState::Failed, e.clone());
+         health::set_subsystem("mana_theme", theme_hook::STATE_WITHOUT_HOOK, e.clone());
       },
    }
 

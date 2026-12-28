@@ -22,7 +22,6 @@ from phoenix_report_fields import (
     ACTIONS_REST_FIELDS,
     ACTIONS_REST_INTERCEPT_FIELDS,
     ACTIONS_STORE_FIELDS,
-    DEFAULT_EXPECT_BY_OS,
     FAKE_NITRO_FIELDS,
     GPUI_REQUIRED_INTS,
     MENU_FIELDS,
@@ -80,99 +79,28 @@ from phoenix_report_fields import (
     WINDOW_BACKGROUND_V53_FIELDS,
 )
 
-def is_int(val: Any) -> bool:
-    return isinstance(val, int) and not isinstance(val, bool)
+from phoenix_report_helpers import (
+    allow_missing_set,
+    default_expect,
+    field_ok,
+    is_code_patch,
+    is_int,
+    is_nonempty_pos_int_list,
+    is_nonneg_int,
+    is_pos_int,
+    load_expect,
+    require_fields,
+    require_poll_site,
+    require_subdict_fields,
+)
 
 
-def is_nonneg_int(val: Any) -> bool:
-    return is_int(val) and val >= 0
-
-
-def is_pos_int(val: Any) -> bool:
-    return is_int(val) and val > 0
-
-
-def field_ok(name: str, val: Any) -> bool:
-    return is_pos_int(val) if name.endswith("_rva") else is_nonneg_int(val)
-
-
-def is_nonempty_pos_int_list(val: Any) -> bool:
-    return isinstance(val, list) and len(val) > 0 and all(is_pos_int(x) for x in val)
-
-
-def is_byte_list(val: Any) -> bool:
-    return isinstance(val, list) and len(val) > 0 and all(is_nonneg_int(b) and b <= 255 for b in val)
-
-
-def is_code_patch(val: Any) -> bool:
-    if not isinstance(val, dict) or not is_pos_int(val.get("rva")):
-        return False
-    orig, patch = val.get("orig_bytes"), val.get("patch_bytes")
-    return is_byte_list(orig) and is_byte_list(patch) and len(orig) == len(patch) and orig != patch
-
-
-def default_expect(target: str) -> dict[str, Any]:
-    parts = target.split("-", 1)
-    if len(parts) != 2 or parts[0] not in DEFAULT_EXPECT_BY_OS or parts[1] not in ("arm64", "x64"):
-        raise ValueError(f"unknown target id {target!r} (expected e.g. osx-arm64, win-x64, linux-x64)")
-    fmt, req_shell = DEFAULT_EXPECT_BY_OS[parts[0]]
-    is_elf = fmt == "elf"
-    return {
-        "format": fmt,
-        "arch": parts[1],
-        "fake_nitro_min": 14 if is_elf else len(FAKE_NITRO_FIELDS),
-        "actions_core_min": 0 if is_elf else len(ACTIONS_CORE_FIELDS),
-        "actions_total_min": 0 if is_elf else 74,
-        "menus_total_min": len(MENU_FIELDS),
-        "require_shell_execute": req_shell,
-        "require_taskbar_patches": parts[0] == "win" and parts[1] == "x64",
-        "require_client_hooks": not is_elf,
-        "require_composer_hooks": not is_elf,
-    }
-
-
-def load_expect(pins_path: Path | None, target: str) -> dict[str, Any]:
-    if pins_path is None or not pins_path.is_file():
-        return default_expect(target)
-    pins = json.loads(pins_path.read_text(encoding="utf-8"))
-    for entry in pins.get("targets", []):
-        if entry.get("id") == target:
-            base = default_expect(target)
-            base.update(entry.get("expect", {}))
-            return base
-    raise ValueError(f"target {target!r} not found in {pins_path}")
-
-
-def require_fields(obj: dict[str, Any], fields: tuple[str, ...], prefix: str, errors: list[str]) -> None:
-    for name in fields:
-        if not field_ok(name, obj.get(name)):
-            kind = "positive integer" if name.endswith("_rva") else "non-negative integer"
-            errors.append(f"{prefix}.{name} is missing or not a {kind}")
-
-
-def require_subdict_fields(
-    parent: dict[str, Any], key: str, fields: tuple[str, ...], prefix: str, errors: list[str]
-) -> dict[str, Any] | None:
-    sub = parent.get(key)
-    if not isinstance(sub, dict):
-        errors.append(f"{prefix}.{key} is missing or not an object")
-        return None
-    require_fields(sub, fields, f"{prefix}.{key}", errors)
-    return sub
-
-
-def require_poll_site(parent: dict[str, Any], key: str, prefix: str, errors: list[str]) -> None:
-    site = parent.get(key)
-    if not isinstance(site, dict):
-        errors.append(f"{prefix}.{key} is missing or not an object")
-        return
-    if not is_pos_int(site.get("rva")):
-        errors.append(f"{prefix}.{key}.rva must be a positive integer")
-    if not is_nonneg_int(site.get("state_offset")):
-        errors.append(f"{prefix}.{key}.state_offset must be a non-negative integer")
-
-
-def validate_theme_p2(gpui: dict[str, Any], is_v40: bool, errors: list[str]) -> str:
+def validate_theme_p2(
+    gpui: dict[str, Any],
+    is_v40: bool,
+    errors: list[str],
+    allow_missing: frozenset[str] = frozenset(),
+) -> str:
     if "theme_p2" not in gpui:
         if is_v40:
             errors.append(f"gpui.theme_p2 is required for schema_version >= {SCHEMA_V40}")
@@ -183,19 +111,24 @@ def validate_theme_p2(gpui: dict[str, Any], is_v40: bool, errors: list[str]) -> 
         errors.append("gpui.theme_p2 is present but null or not an object")
         return "invalid"
     before = len(errors)
-    require_subdict_fields(tp2, "paint", THEME_P2_PAINT_FIELDS, "gpui.theme_p2", errors)
-    require_subdict_fields(tp2, "fonts", THEME_P2_FONT_FIELDS, "gpui.theme_p2", errors)
-    node = require_subdict_fields(tp2, "node", THEME_P2_NODE_FIELDS, "gpui.theme_p2", errors)
+    require_subdict_fields(tp2, "paint", THEME_P2_PAINT_FIELDS, "gpui.theme_p2", errors, allow_missing)
+    require_subdict_fields(tp2, "fonts", THEME_P2_FONT_FIELDS, "gpui.theme_p2", errors, allow_missing)
+    node = require_subdict_fields(tp2, "node", THEME_P2_NODE_FIELDS, "gpui.theme_p2", errors, allow_missing)
     if node is not None:
         rstyle = require_subdict_fields(
-            node, "resolved_style", THEME_P2_RESOLVED_STYLE_FIELDS, "gpui.theme_p2.node", errors
+            node, "resolved_style", THEME_P2_RESOLVED_STYLE_FIELDS, "gpui.theme_p2.node", errors, allow_missing
         )
         if rstyle is not None and not is_pos_int(rstyle.get("size_bytes")):
             errors.append("gpui.theme_p2.node.resolved_style.size_bytes must be > 0")
     return "ok" if len(errors) == before else "invalid"
 
 
-def validate_core_sections(ok_sections: dict[str, dict[str, Any]], is_v40: bool, errors: list[str]) -> str:
+def validate_core_sections(
+    ok_sections: dict[str, dict[str, Any]],
+    is_v40: bool,
+    errors: list[str],
+    allow_missing: frozenset[str] = frozenset(),
+) -> str:
     if "access_gate" in ok_sections:
         ag = ok_sections["access_gate"]
         if not is_nonempty_pos_int_list(ag.get("evaluator_rvas")):
@@ -210,7 +143,7 @@ def validate_core_sections(ok_sections: dict[str, dict[str, Any]], is_v40: bool,
             errors.append("mana_theme.mana_theme_ref_rvas is empty or invalid")
         require_fields(
             mt, ("active_theme_rva", "global_theme_rva", "semantic_get_mut_rva", "semantic_get_rva"),
-            "mana_theme", errors,
+            "mana_theme", errors, allow_missing,
         )
         for key in ("mana_theme_bytes", "semantic_table_bytes", "semantic_anchor_count", "semantic_tag1_offset"):
             if not is_pos_int(mt.get(key)):
@@ -225,12 +158,18 @@ def validate_core_sections(ok_sections: dict[str, dict[str, Any]], is_v40: bool,
 
     if "settings" in ok_sections:
         st = ok_sections["settings"]
-        require_fields(st, SETTINGS_REQUIRED_INTS, "settings", errors)
+        require_fields(st, SETTINGS_REQUIRED_INTS, "settings", errors, allow_missing)
         has_guards = isinstance(st.get("visibility_guards"), list) and len(st["visibility_guards"]) > 0
         if not has_guards and not is_pos_int(st.get("is_page_visible_rva")):
-            errors.append("settings requires visibility_guards or positive is_page_visible_rva")
+            if not ("settings.visibility_guards" in allow_missing and st.get("is_page_visible_rva") is None):
+                errors.append("settings requires visibility_guards or positive is_page_visible_rva")
         if not is_pos_int(st.get("push_rva")) and not (is_pos_int(st.get("entry_grow_one_rva")) and is_pos_int(st.get("sidebar_entries_rva"))):
-            errors.append("settings requires push_rva or (entry_grow_one_rva and sidebar_entries_rva)")
+            if not (
+                "settings.push_rva" in allow_missing
+                and st.get("push_rva") is None
+                and st.get("sidebar_entries_rva") is None
+            ):
+                errors.append("settings requires push_rva or (entry_grow_one_rva and sidebar_entries_rva)")
         if not is_pos_int(st.get("overlay_vec_push_rva")) and not is_pos_int(st.get("overlay_grow_one_rva")):
             errors.append("settings requires overlay_vec_push_rva or overlay_grow_one_rva")
         icons = st.get("icons")
@@ -239,19 +178,19 @@ def validate_core_sections(ok_sections: dict[str, dict[str, Any]], is_v40: bool,
 
     if "gpui" in ok_sections:
         gpui = ok_sections["gpui"]
-        require_fields(gpui, GPUI_REQUIRED_INTS, "gpui", errors)
+        require_fields(gpui, GPUI_REQUIRED_INTS, "gpui", errors, allow_missing)
         style = gpui.get("style")
         if not isinstance(style, dict) or not is_pos_int(style.get("bytes")):
             errors.append("gpui.style is missing or has invalid bytes")
         elif is_v40:
-            require_fields(style, ("display", "flex_direction", "align_self"), "gpui.style", errors)
-        ui_tap = require_subdict_fields(gpui, "ui_tap", UI_TAP_FIELDS, "gpui", errors)
+            require_fields(style, ("display", "flex_direction", "align_self"), "gpui.style", errors, allow_missing)
+        ui_tap = require_subdict_fields(gpui, "ui_tap", UI_TAP_FIELDS, "gpui", errors, allow_missing)
         if ui_tap is not None and is_v40:
             if not is_pos_int(ui_tap.get("style_alloc_size")):
                 errors.append("gpui.ui_tap.style_alloc_size must be a positive integer")
             if not is_nonneg_int(ui_tap.get("hover_style_off")):
                 errors.append("gpui.ui_tap.hover_style_off must be a non-negative integer")
-        return validate_theme_p2(gpui, is_v40, errors)
+        return validate_theme_p2(gpui, is_v40, errors, allow_missing)
     return "absent"
 
 
@@ -260,6 +199,7 @@ def validate_wave3(
     expect: dict[str, Any],
     schema_int: int,
     errors: list[str],
+    allow_missing: frozenset[str] = frozenset(),
 ) -> None:
     is_elf = expect["format"] == "elf"
     is_osx_arm64 = expect["format"] == "macho" and expect["arch"] == "arm64"
@@ -274,46 +214,46 @@ def validate_wave3(
         errors.append("plugin_hooks.wave3 must be an object")
         return
     if schema_int >= SCHEMA_V43 and not is_elf:
-        require_fields(w3, PH_WAVE3_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+        require_fields(w3, PH_WAVE3_REQUIRED_FIELDS, "plugin_hooks.wave3", errors, allow_missing)
         if not is_nonempty_pos_int_list(w3.get("blocked_row_builder_rvas")):
             errors.append("plugin_hooks.wave3.blocked_row_builder_rvas must be a non-empty list of positive integers")
     if schema_int >= SCHEMA_V44 and not is_elf:
-        require_fields(w3, PH_WAVE4_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+        require_fields(w3, PH_WAVE4_REQUIRED_FIELDS, "plugin_hooks.wave3", errors, allow_missing)
     if schema_int >= SCHEMA_V45 and not is_elf:
-        require_fields(w3, PH_WAVE4B_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+        require_fields(w3, PH_WAVE4B_REQUIRED_FIELDS, "plugin_hooks.wave3", errors, allow_missing)
     if schema_int >= SCHEMA_V46 and not is_elf:
-        require_fields(w3, PH_WAVE4C_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+        require_fields(w3, PH_WAVE4C_REQUIRED_FIELDS, "plugin_hooks.wave3", errors, allow_missing)
     if schema_int >= SCHEMA_V47 and not is_elf:
-        require_fields(w3, PH_WAVE4D_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+        require_fields(w3, PH_WAVE4D_REQUIRED_FIELDS, "plugin_hooks.wave3", errors, allow_missing)
     if schema_int >= SCHEMA_V48 and not is_elf:
         req_4e = tuple(
             n for n in PH_WAVE4E_REQUIRED_FIELDS
             if (is_osx_arm64 or n not in PH_WAVE4E_MACOS_ARM64_ONLY_FIELDS)
             and (schema_int < SCHEMA_V54 or n not in PH_WAVE4E_UNTIL_V53_FIELDS)
         )
-        require_fields(w3, req_4e, "plugin_hooks.wave3", errors)
+        require_fields(w3, req_4e, "plugin_hooks.wave3", errors, allow_missing)
         if schema_int < SCHEMA_V54 and not is_nonempty_pos_int_list(w3.get("mention_pill_builder_rvas")):
             errors.append("plugin_hooks.wave3.mention_pill_builder_rvas must be a non-empty list of positive integers")
     if schema_int >= SCHEMA_V49 and not is_elf:
-        require_fields(w3, PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+        require_fields(w3, PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS, "plugin_hooks.wave3", errors, allow_missing)
     if schema_int >= SCHEMA_V50 and not is_elf:
         req_50 = tuple(
             n for n in PH_SCHEMA_V50_REQUIRED_FIELDS
             if is_osx_arm64 or n not in PH_SCHEMA_V50_MACOS_ARM64_ONLY_FIELDS
         )
-        require_fields(w3, req_50, "plugin_hooks.wave3", errors)
+        require_fields(w3, req_50, "plugin_hooks.wave3", errors, allow_missing)
     if schema_int >= SCHEMA_V52 and not is_linux_arm64:
         req_52 = tuple(
             n for n in PH_CHANNEL_LIST_V52_REQUIRED_FIELDS
             if not is_win_arm64 or n not in PH_CHANNEL_LIST_V52_NOT_ON_WIN_ARM64_FIELDS
         )
-        require_fields(w3, req_52, "plugin_hooks.wave3", errors)
+        require_fields(w3, req_52, "plugin_hooks.wave3", errors, allow_missing)
     if schema_int >= SCHEMA_V54 and not is_linux_arm64:
         req_54 = tuple(
             n for n in PH_SCHEMA_V54_WAVE3_REQUIRED_FIELDS
             if not is_win_arm64 or n not in PH_SCHEMA_V54_NOT_ON_WIN_ARM64_FIELDS
         )
-        require_fields(w3, req_54, "plugin_hooks.wave3", errors)
+        require_fields(w3, req_54, "plugin_hooks.wave3", errors, allow_missing)
     for name in (
         PH_WAVE3_REQUIRED_FIELDS
         + PH_WAVE3_OPTIONAL_FIELDS
@@ -342,6 +282,7 @@ def validate_plugin_hooks(
     expect: dict[str, Any],
     schema_int: int,
     errors: list[str],
+    allow_missing: frozenset[str] = frozenset(),
 ) -> None:
     is_elf = expect["format"] == "elf"
     is_v40 = schema_int >= SCHEMA_V40
@@ -350,11 +291,13 @@ def validate_plugin_hooks(
         n for n in PLUGIN_HOOKS_REQUIRED_INTS
         if not (is_elf and n in PLUGIN_HOOKS_ELF_OPTIONAL_INTS)
     )
-    require_fields(ph, req_ints, "plugin_hooks", errors)
+    require_fields(ph, req_ints, "plugin_hooks", errors, allow_missing)
     if is_v42 and not isinstance(ph.get("presence_update_is_sret"), bool):
         errors.append("plugin_hooks.presence_update_is_sret must be a boolean for schema_version >= 42")
     for name in PLUGIN_HOOKS_REQUIRED_PATCHES:
         if is_elf and name in PLUGIN_HOOKS_ELF_OPTIONAL_PATCHES:
+            continue
+        if ph.get(name) is None and f"plugin_hooks.{name}" in allow_missing:
             continue
         if not is_code_patch(ph.get(name)):
             errors.append(f"plugin_hooks.{name} is missing or malformed")
@@ -362,21 +305,25 @@ def validate_plugin_hooks(
     if not isinstance(mg, dict):
         errors.append("plugin_hooks.message_gates is missing or not an object")
     else:
-        if not is_pos_int(mg.get("upload_string_from_rva")) and not (
+        upload_keys = ("upload_string_from_rva", "upload_slot_req_rva", "upload_value_from_str_rva")
+        has_upload = is_pos_int(mg.get("upload_string_from_rva")) or (
             is_pos_int(mg.get("upload_slot_req_rva")) and is_pos_int(mg.get("upload_value_from_str_rva"))
-        ):
-            errors.append("plugin_hooks.message_gates requires upload_string_from_rva or (upload_slot_req_rva and upload_value_from_str_rva)")
+        )
+        if not has_upload:
+            all_none = all(mg.get(k) is None for k in upload_keys)
+            if not (all_none and "plugin_hooks.message_gates.upload_slot" in allow_missing):
+                errors.append("plugin_hooks.message_gates requires upload_string_from_rva or (upload_slot_req_rva and upload_value_from_str_rva)")
         if is_v40:
-            require_fields(mg, PH_MESSAGE_GATE_FIELDS, "plugin_hooks.message_gates", errors)
+            require_fields(mg, PH_MESSAGE_GATE_FIELDS, "plugin_hooks.message_gates", errors, allow_missing)
     if is_v40 or "presence_loop" in ph:
         pl_fields = PH_PRESENCE_LOOP_FIELDS + (PH_PRESENCE_LOOP_V54_FIELDS if schema_int >= SCHEMA_V54 else ())
-        pl = require_subdict_fields(ph, "presence_loop", pl_fields, "plugin_hooks", errors)
+        pl = require_subdict_fields(ph, "presence_loop", pl_fields, "plugin_hooks", errors, allow_missing)
         if pl is not None and schema_int < SCHEMA_V54:
             for name in PH_PRESENCE_LOOP_V54_FIELDS:
                 if pl.get(name) is not None and not field_ok(name, pl.get(name)):
                     errors.append(f"plugin_hooks.presence_loop.{name} must be null or a non-negative integer")
     if expect.get("require_client_hooks", expect["format"] != "elf") and (is_v40 or "client" in ph):
-        require_subdict_fields(ph, "client", PH_CLIENT_FIELDS, "plugin_hooks", errors)
+        require_subdict_fields(ph, "client", PH_CLIENT_FIELDS, "plugin_hooks", errors, allow_missing)
     if is_v40 or "telemetry" in ph:
         tel = ph.get("telemetry")
         if not isinstance(tel, dict):
@@ -385,13 +332,13 @@ def validate_plugin_hooks(
             for site in PH_TELEMETRY_SITES:
                 require_poll_site(tel, site, "plugin_hooks.telemetry", errors)
     if expect.get("require_composer_hooks", expect["format"] != "elf") and (is_v40 or "composer" in ph):
-        comp = require_subdict_fields(ph, "composer", PH_COMPOSER_FIELDS, "plugin_hooks", errors)
+        comp = require_subdict_fields(ph, "composer", PH_COMPOSER_FIELDS, "plugin_hooks", errors, allow_missing)
         if comp is not None:
             for site in PH_COMPOSER_SITES:
                 require_poll_site(comp, site, "plugin_hooks.composer", errors)
     comp_obj = ph.get("composer")
     if schema_int >= SCHEMA_V54:
-        require_subdict_fields(ph, "composer", PH_COMPOSER_V54_FIELDS, "plugin_hooks", errors)
+        require_subdict_fields(ph, "composer", PH_COMPOSER_V54_FIELDS, "plugin_hooks", errors, allow_missing)
     elif isinstance(comp_obj, dict):
         for name in PH_COMPOSER_V54_FIELDS:
             if comp_obj.get(name) is not None and not field_ok(name, comp_obj.get(name)):
@@ -402,7 +349,7 @@ def validate_plugin_hooks(
         for name in ("taskbar_overlay_patch", "tray_unread_patch"):
             if not is_code_patch(ph.get(name)):
                 errors.append(f"plugin_hooks.{name} is required on this target")
-    validate_wave3(ph, expect, schema_int, errors)
+    validate_wave3(ph, expect, schema_int, errors, allow_missing)
 
 
 def validate_report(
@@ -431,14 +378,17 @@ def validate_report(
     for key in ("text_size", "function_count"):
         if not is_pos_int(report.get(key)):
             errors.append(f"{key} must be a positive integer, got {report.get(key)!r}")
+    allow_missing = allow_missing_set(expect)
     ok_sections: dict[str, dict[str, Any]] = {}
     for sec in SECTIONS:
         val = report.get(sec)
-        if not isinstance(val, dict) or not isinstance(val.get("Ok"), dict):
-            errors.append(f"section {sec} failed: {val.get('Err') if isinstance(val, dict) else repr(val)}")
-        else:
+        if isinstance(val, dict) and isinstance(val.get("Ok"), dict):
             ok_sections[sec] = val["Ok"]
-    theme_p2_state = validate_core_sections(ok_sections, is_v40, errors)
+        elif sec in allow_missing and isinstance(val, dict) and isinstance(val.get("Err"), str):
+            continue
+        else:
+            errors.append(f"section {sec} failed: {val.get('Err') if isinstance(val, dict) else repr(val)}")
+    theme_p2_state = validate_core_sections(ok_sections, is_v40, errors, allow_missing)
     window_fields = WINDOW_BACKGROUND_V53_FIELDS.get((expect["format"], expect["arch"]))
     if schema_int >= SCHEMA_V53 and "gpui" in ok_sections and window_fields:
         require_subdict_fields(ok_sections["gpui"], "window_background", window_fields, "gpui", errors)
@@ -476,11 +426,11 @@ def validate_report(
         if fn_count < int(expect["fake_nitro_min"]):
             errors.append(f"fake_nitro resolved {fn_count}/17 (min {expect['fake_nitro_min']}); missing={missing_fn}")
         # The hooks of the channel list are not attached without it.
-        is_linux_x64 = expect["format"] == "elf" and expect["arch"] == "x64"
-        if schema_int >= SCHEMA_V52 and is_linux_x64 and "channel_perms_rva" in missing_fn:
+        is_linux_arm64 = expect["format"] == "elf" and expect["arch"] == "arm64"
+        if schema_int >= SCHEMA_V52 and not is_linux_arm64 and "channel_perms_rva" in missing_fn:
             errors.append("fake_nitro.channel_perms_rva must be a positive integer")
     if "plugin_hooks" in ok_sections:
-        validate_plugin_hooks(ok_sections["plugin_hooks"], expect, schema_int, errors)
+        validate_plugin_hooks(ok_sections["plugin_hooks"], expect, schema_int, errors, allow_missing)
     act_core = act_raw = act_eff = rest_ic_ok = 0
     if "actions" in ok_sections:
         act = ok_sections["actions"]
@@ -490,9 +440,15 @@ def validate_report(
         if is_v41:
             missing_ic = [n for n in ACTIONS_REST_INTERCEPT_FIELDS if not field_ok(n, rest.get(n))]
             rest_ic_ok = len(ACTIONS_REST_INTERCEPT_FIELDS) - len(missing_ic)
-            for n in missing_ic:
-                kind = "positive integer" if n.endswith("_rva") else "non-negative integer"
-                errors.append(f"actions.rest.{n} is missing or not a {kind}")
+            if expect.get("require_rest_intercept", True):
+                for n in missing_ic:
+                    kind = "positive integer" if n.endswith("_rva") else "non-negative integer"
+                    errors.append(f"actions.rest.{n} is missing or not a {kind}")
+            else:
+                for n in ACTIONS_REST_INTERCEPT_FIELDS:
+                    if rest.get(n) is not None and not field_ok(n, rest.get(n)):
+                        kind = "positive integer" if n.endswith("_rva") else "non-negative integer"
+                        errors.append(f"actions.rest.{n} must be null or a {kind}")
         missing_core = [n for n in ACTIONS_CORE_FIELDS if not field_ok(n, act.get(n))]
         all_missing = (
             missing_core
@@ -531,6 +487,8 @@ def validate_report(
         if menu_count < int(expect["menus_total_min"]):
             errors.append(f"menus resolved {menu_count}/20 (min {expect['menus_total_min']}); missing={missing_menus}")
         for key in ("menu_item_stride", "msg_target_msg_off", "hosted_item_stride"):
+            if menus.get(key) is None and f"menus.{key}" in allow_missing:
+                continue
             if not is_pos_int(menus.get(key)):
                 errors.append(f"menus.{key} must be a positive integer")
     summary = (

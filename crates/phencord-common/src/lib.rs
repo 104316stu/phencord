@@ -1,6 +1,7 @@
 #![cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 
 #[forbid(unsafe_code)] pub mod config;
+#[forbid(unsafe_code)] pub mod discord;
 #[forbid(unsafe_code)] pub mod exe_hash;
 #[forbid(unsafe_code)] pub mod health;
 #[forbid(unsafe_code)] pub mod holiday;

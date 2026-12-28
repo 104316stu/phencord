@@ -164,9 +164,13 @@ pub fn show_through(hwnd: *mut c_void, switch: &mut dyn FnMut(bool)) -> Placemen
    }
 }
 
-/// Whether this system can draw a wallpaper behind Discord.
+/// Whether a wallpaper can show behind Discord here. On an Intel Mac and on
+/// Windows for ARM Discord's window stays opaque.
 pub const fn supports_wallpaper() -> bool {
-   cfg!(any(target_os = "macos", target_os = "windows"))
+   cfg!(any(
+      all(target_os = "macos", target_arch = "aarch64"),
+      all(target_os = "windows", target_arch = "x86_64")
+   ))
 }
 
 /// Whether the user told the system to do without animations.
@@ -294,6 +298,11 @@ fn apply_image(paths: &PhencordPaths, cfg: &BackdropConfig, trimmed: &str) -> Re
          "backdrop path is not a regular file: {}",
          img_path.display()
       );
+   }
+
+   if !supports_wallpaper() {
+      disable_backend();
+      return Ok(());
    }
 
    let wallpaper = wallpaper::Wallpaper::load(&img_path)?;

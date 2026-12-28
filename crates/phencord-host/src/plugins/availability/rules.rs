@@ -18,10 +18,7 @@ use super::{
       uses_discord_actions,
    },
 };
-use crate::plugins::api::{
-   HookCaps,
-   PluginSpec,
-};
+use crate::plugins::api::HookCaps;
 
 /// Full unavailability result (rendered as a crimson badge pill; plugin
 /// attaches nothing).
@@ -156,18 +153,16 @@ fn partial_notice(title: Arc<str>, notes: Vec<String>) -> Option<PartialNotice> 
    })
 }
 
-/// Evaluates whether `spec` is unavailable, partially limited, or fully
-/// available on `(platform, scan)`.
-pub(in crate::plugins) fn evaluate(
-   spec: &PluginSpec,
+/// Evaluates plugin availability from a borrowed plugin ID and [`HookCaps`].
+pub(in crate::plugins) fn evaluate_id_caps(
+   plugin_id: &str,
+   caps: HookCaps,
    platform: TargetPlatform,
    scan: Option<&ScanAvailability>,
 ) -> PluginEvaluation {
-   let caps = spec.capabilities;
-
    // 1. OS-level unavailability (no backend or UI-thread bridge on this OS).
    let mut os_missing: Vec<&'static str> = Vec::new();
-   match spec.id {
+   match plugin_id {
       "noF1" if !platform.has_desktop_os_hooks() => {
          push_unique(&mut os_missing, "an OS keyboard hook");
       },
@@ -182,18 +177,18 @@ pub(in crate::plugins) fn evaluate(
       },
       _ => {},
    }
-   if uses_discord_actions(spec.id) {
+   if uses_discord_actions(plugin_id) {
       if !platform.has_desktop_os_hooks() {
          push_unique(&mut os_missing, "the Discord actions runtime");
       } else if platform.os == TargetOs::MacOs && !crate::actions::ACTIONS_ENABLED_ON_MACOS {
          push_unique(&mut os_missing, "the macOS Discord actions runtime");
       }
    }
-   menus::check_os_missing(spec.id, platform, &mut os_missing);
+   menus::check_os_missing(plugin_id, platform, &mut os_missing);
    if caps.contains(HookCaps::UI)
       && !platform.has_desktop_os_hooks()
-      && !uses_discord_actions(spec.id)
-      && !menus::uses_menu_or_motion_layout(spec.id)
+      && !uses_discord_actions(plugin_id)
+      && !menus::uses_menu_or_motion_layout(plugin_id)
    {
       push_unique(&mut os_missing, "UI-thread refresh support");
    }
@@ -210,30 +205,40 @@ pub(in crate::plugins) fn evaluate(
    // 2. Architecture-level unavailability (`onePingPerDM` relies exclusively on
    //    one-shot layout; `notificationVolume` still scales call ringtones
    //    everywhere and gets a partial note below).
-   if spec.id == "onePingPerDM" && !platform.has_one_shot_sound_layout() {
+   if plugin_id == "onePingPerDM" && !platform.has_one_shot_sound_layout() {
       return unavail(platform, UnavailabilityKind::Arch, &[
          "one-shot sound layout",
       ]);
    }
-   if uses_discord_actions(spec.id) && !platform.has_actions_layout() {
+   if uses_discord_actions(plugin_id) && !platform.has_actions_layout() {
       return unavail(platform, UnavailabilityKind::Arch, &[
          "Discord actions layout",
       ]);
    }
-   if let Some(arch_reason) = menus::check_arch_missing(spec.id, platform) {
+   if let Some(arch_reason) = menus::check_arch_missing(plugin_id, platform) {
       return unavail(platform, UnavailabilityKind::Arch, &[arch_reason]);
    }
 
    let mut partial_notes: Vec<String> = Vec::new();
    let mut platform_partial_label: Option<&'static str> = None;
-   if spec.id == "notificationVolume" && !platform.has_one_shot_sound_layout() {
+   // The notifications of macOS have a sound of their own, which needs no hook.
+   let only_mac_notifications = plugin_id == "notificationVolume"
+      && platform.os == TargetOs::MacOs
+      && scan.is_some_and(|s| !s.sound_cmd_send);
+   if only_mac_notifications {
+      platform_partial_label = Some(platform.arch_label());
+      partial_notes.push(format!(
+         "The sounds of Discord are not scaled on {}; only the notifications of macOS are.",
+         platform.arch_label()
+      ));
+   } else if plugin_id == "notificationVolume" && !platform.has_one_shot_sound_layout() {
       platform_partial_label = Some(platform.arch_label());
       partial_notes.push(format!(
          "Message sounds are not scaled on {}; only call ringtones are scaled.",
          platform.arch_label()
       ));
    }
-   if spec.id == "serverInfo" && !actions_platform_supported(platform) {
+   if plugin_id == "serverInfo" && !actions_platform_supported(platform) {
       let label = actions_platform_unavailable_label(platform);
       platform_partial_label = Some(label);
       partial_notes.push(format!(
@@ -253,7 +258,7 @@ pub(in crate::plugins) fn evaluate(
    };
 
    // 3. Dedicated plugin rules with partial-availability semantics.
-   if spec.id == "fakeNitro" {
+   if plugin_id == "fakeNitro" {
       if !s.has_any_core_nitro_hook() {
          return unavail(platform, UnavailabilityKind::Scan, &[
             "Nitro capability hooks",
@@ -306,10 +311,16 @@ pub(in crate::plugins) fn evaluate(
    }
 
    let mut scan_missing: Vec<&'static str> = Vec::new();
-   apply_plugin_scan_rules(spec.id, platform, s, &mut scan_missing, &mut partial_notes);
+   apply_plugin_scan_rules(
+      plugin_id,
+      platform,
+      s,
+      &mut scan_missing,
+      &mut partial_notes,
+   );
 
    menus::evaluate_scan(
-      spec.id,
+      plugin_id,
       actions_platform_supported(platform),
       s,
       &mut scan_missing,
@@ -333,11 +344,11 @@ pub(in crate::plugins) fn evaluate(
    // Live UI tap requirements (`ircColors`, `hideAttachments`,
    // `plainFolderIcon`, `typingIndicator`, `typingTweaks`, `betterRoleDot`;
    // `betterSearch` is handled in `menus`).
-   if caps.contains(HookCaps::UI) && spec.id != "betterSearch" {
+   if caps.contains(HookCaps::UI) && plugin_id != "betterSearch" {
       if !s.ui_tap_div {
          push_unique(&mut scan_missing, "the UI layout tap hook");
       }
-      if spec.id == "ircColors" {
+      if plugin_id == "ircColors" {
          if !s.ui_tap_text {
             push_unique(&mut scan_missing, "the UI text model hook");
          }
@@ -348,16 +359,16 @@ pub(in crate::plugins) fn evaluate(
                 );
          }
       }
-      if spec.id == "hideAttachments" && !s.ui_tap_display {
+      if plugin_id == "hideAttachments" && !s.ui_tap_display {
          push_unique(&mut scan_missing, "the element display style offset");
       }
-      if spec.id == "plainFolderIcon" && !s.ui_tap_icons {
+      if plugin_id == "plainFolderIcon" && !s.ui_tap_icons {
          push_unique(&mut scan_missing, "the GPUI icon builder hooks");
       }
-      if spec.id == "typingTweaks" && !s.ui_tap_text {
+      if plugin_id == "typingTweaks" && !s.ui_tap_text {
          push_unique(&mut scan_missing, "the UI text model hook");
       }
-      if spec.id == "betterRoleDot" && !s.ui_tap_listeners {
+      if plugin_id == "betterRoleDot" && !s.ui_tap_listeners {
          push_unique(&mut scan_missing, "the UI element listener hooks");
       }
    }
@@ -398,8 +409,8 @@ pub(in crate::plugins) fn evaluate(
    // `PRESENCE`: `customIdle` uses `idle_task_poll`; `musicRichPresence` still
    // publishes via RPC; activity filter plugins also use optional
    // `presence_force_publish`.
-   if caps.contains(HookCaps::PRESENCE) && spec.id != "customIdle" {
-      if spec.id == "musicRichPresence" {
+   if caps.contains(HookCaps::PRESENCE) && plugin_id != "customIdle" {
+      if plugin_id == "musicRichPresence" {
          if !s.presence_update {
             partial_notes.push(
                     "The presence update hook was not found, so presence-level activity filtering is unavailable (RPC publishing still works)."
@@ -442,7 +453,7 @@ pub(in crate::plugins) fn evaluate(
 
    // `noReplyMention` still suppresses reply pings on send even if incoming
    // author caching is missing.
-   let no_reply_mention = spec.id == "noReplyMention";
+   let no_reply_mention = plugin_id == "noReplyMention";
    if no_reply_mention && s.outgoing_message && !s.incoming_message {
       partial_notes.push(
             "The incoming message hook was not found, so user and role reply-ping allowlists cannot match authors."
@@ -455,14 +466,17 @@ pub(in crate::plugins) fn evaluate(
       if dual_send_edit && (cap == HookCaps::OUTGOING_MESSAGE || cap == HookCaps::EDIT_MESSAGE) {
          continue;
       }
-      if spec.id == "anonymiseFileNames" && cap == HookCaps::OUTGOING_MESSAGE {
+      if plugin_id == "anonymiseFileNames" && cap == HookCaps::OUTGOING_MESSAGE {
          continue;
       }
       if no_reply_mention && cap == HookCaps::INCOMING_MESSAGE {
          continue;
       }
+      if only_mac_notifications && cap == HookCaps::SOUND {
+         continue;
+      }
       if matches!(
-         spec.id,
+         plugin_id,
          "ircColors" | "plainFolderIcon" | "serverInfo" | "unsuppressEmbeds" | "whoReacted"
       ) && cap == HookCaps::GATEWAY
       {

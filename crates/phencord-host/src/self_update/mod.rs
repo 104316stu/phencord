@@ -264,6 +264,10 @@ pub(crate) fn cleanup_stale_update_artifacts(paths: &PhencordPaths) {
          sweep_old_loaders(parent, fname);
       }
    }
+   #[cfg(target_os = "windows")]
+   if let Ok(exe) = std::env::current_exe() {
+      phencord_common::windows_shell::sync_after_discord_change(&exe, paths, CURRENT_VERSION);
+   }
 }
 
 pub(super) fn format_version_pill(version: &str, channel: UpdateChannel) -> String {

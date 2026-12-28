@@ -281,6 +281,60 @@ pub fn launch_phencord(target: &ValidatedPhoenixTarget, safe_mode: bool) -> Resu
    Ok(())
 }
 
+/// Removes what a new Discord Phoenix with Phencord comes instead of. Only
+/// macOS has a new name for it, the other systems keep the folder.
+pub fn remove_replaced(installed: &Path) {
+   #[cfg(target_os = "macos")]
+   {
+      let mut dirs = vec![PathBuf::from("/Applications")];
+      if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+         dirs.push(PathBuf::from(home).join("Applications"));
+      }
+      if let Some(parent) = installed.parent() {
+         if !dirs.iter().any(|d| d == parent) {
+            dirs.push(parent.to_path_buf());
+         }
+      }
+      remove_replaced_dev_bundles(installed, &dirs);
+   }
+   #[cfg(not(target_os = "macos"))]
+   let _ = installed;
+}
+
+/// Removes legacy `Discord Development.app` copies that have Phencord, so the
+/// user is not left with two. Unpatched bundles, the regular Discord
+/// Development, symlinks, and Phencord's own settings folder are never touched.
+#[cfg(target_os = "macos")]
+pub(super) fn remove_replaced_dev_bundles(
+   installed: &Path,
+   search_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
+   let canon_installed = fs::canonicalize(installed).ok();
+   let mut removed = Vec::new();
+   for dir in search_dirs {
+      let candidate = dir.join("Discord Development.app");
+      let Ok(meta) = fs::symlink_metadata(&candidate) else {
+         continue;
+      };
+      if !meta.is_dir() || meta.file_type().is_symlink() {
+         continue;
+      }
+      if canon_installed
+         .as_ref()
+         .is_some_and(|inst| fs::canonicalize(&candidate).ok().as_ref() == Some(inst))
+      {
+         continue;
+      }
+      if !patcher::is_patched(&candidate) || patcher::refuse_usual_discord(&candidate).is_err() {
+         continue;
+      }
+      if fs::remove_dir_all(&candidate).is_ok() {
+         removed.push(candidate);
+      }
+   }
+   removed
+}
+
 /// Downloads the newest Discord Phoenix and returns where it is now.
 /// `on_progress` gets its version, the bytes so far and all bytes. Discord can
 /// stay open for all of the download, `before_swap` has to close it.

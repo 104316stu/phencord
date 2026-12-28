@@ -28,12 +28,12 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.3.12"
+version = "0.3.13"
 edition = "2021"
 license = "MIT"
 
 [workspace.metadata.phencord]
-phoenix_version = "2.0.102043"
+phoenix_version = "2.0.102204"
 
 [workspace.dependencies]
 anyhow = "1"

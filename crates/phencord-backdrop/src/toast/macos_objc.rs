@@ -24,9 +24,10 @@ pub(super) const NS_FONT_WEIGHT_MEDIUM: f64 = 0.23;
 pub(super) const NS_FONT_WEIGHT_SEMIBOLD: f64 = 0.3;
 pub(super) const NS_FONT_WEIGHT_BOLD: f64 = 0.4;
 
+// `NSTextAlignment` has other numbers on Intel than on Apple Silicon.
 pub(super) const NS_TEXT_ALIGN_LEFT: usize = 0;
-pub(super) const NS_TEXT_ALIGN_CENTER: usize = 1;
-pub(super) const NS_TEXT_ALIGN_RIGHT: usize = 2;
+pub(super) const NS_TEXT_ALIGN_CENTER: usize = if cfg!(target_arch = "x86_64") { 2 } else { 1 };
+pub(super) const NS_TEXT_ALIGN_RIGHT: usize = 3 - NS_TEXT_ALIGN_CENTER;
 
 pub(super) const NS_LINE_BREAK_WORD_WRAP: usize = 0;
 pub(super) const NS_LINE_BREAK_TRUNCATE_TAIL: usize = 4;

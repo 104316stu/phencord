@@ -17,6 +17,7 @@ mod krisp;
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 mod linux;
 mod macho;
+#[cfg(target_os = "macos")] mod macos_plist;
 #[cfg(target_os = "macos")] mod macos_sign;
 mod pe;
 mod pe_header;
@@ -24,6 +25,7 @@ mod pe_header;
 #[cfg(target_os = "windows")] mod windows;
 
 use std::{
+   ffi::OsStr,
    fs,
    io::Read,
    path::{
@@ -55,6 +57,8 @@ pub use macho::{
    macho_remove_load_dylib,
 };
 #[cfg(target_os = "macos")]
+pub use macos_plist::ensure_macos_bundle_identity;
+#[cfg(target_os = "macos")]
 pub use macos_sign::{
    MacosSignMode,
    sign_macos_bundle,
@@ -68,6 +72,7 @@ pub use pe::{
    pe_remove_import_dll,
    pe_remove_import_file,
 };
+use phencord_common::discord::DISCORD_COPY_NAME;
 
 pub const MACOS_DYLIB_LOAD_PATH: &str = "@executable_path/libphencord.dylib";
 pub const WINDOWS_DLL_NAME: &str = "phencord.dll";
@@ -140,7 +145,7 @@ pub(super) fn read_header_prefix(file: &mut fs::File) -> Result<Vec<u8>> {
 fn resolve_linux_wrapper_target(path: &Path) -> Option<PathBuf> {
    const MAX_WRAPPER_PEEK: u64 = 4096;
    let name = path.file_name().and_then(|n| n.to_str())?;
-   if !matches!(name, "DiscordDevelopment" | "DiscordPhoenix") {
+   if !matches!(name, "Discord" | "DiscordDevelopment" | "DiscordPhoenix") {
       return None;
    }
    let candidate = path.parent()?.join("bin/discord-phoenix");
@@ -172,19 +177,29 @@ fn behind_link(path: &Path) -> PathBuf {
 }
 
 /// Resolves the main executable file inside a Discord Phoenix bundle or
-/// directory.
+/// directory, looking for Stable names first and legacy Development names after
+/// them.
 pub fn resolve_executable(app_path: &Path) -> Result<PathBuf> {
    if app_path.is_file() {
       let exe = behind_link(app_path);
       return Ok(resolve_linux_wrapper_target(&exe).unwrap_or(exe));
    }
+   let copy_bundle = format!("{DISCORD_COPY_NAME}.app");
    for c in [
-      app_path.join("Contents/MacOS/Discord Development"),
       app_path.join("Contents/MacOS/Discord"),
+      app_path.join("Contents/MacOS/Discord Development"),
+      app_path.join(&copy_bundle).join("Contents/MacOS/Discord"),
+      app_path
+         .join(&copy_bundle)
+         .join("Contents/MacOS/Discord Development"),
+      app_path.join("Discord.app/Contents/MacOS/Discord"),
+      app_path.join("Discord Development.app/Contents/MacOS/Discord"),
       app_path.join("Discord Development.app/Contents/MacOS/Discord Development"),
       app_path.join("bin/discord-phoenix"),
       app_path.join("bin/DiscordDevelopment"),
+      app_path.join("Discord.exe"),
       app_path.join("DiscordDevelopment.exe"),
+      app_path.join("Discord"),
       app_path.join("DiscordDevelopment"),
    ] {
       if c.is_file() {
@@ -198,18 +213,88 @@ pub fn resolve_executable(app_path: &Path) -> Result<PathBuf> {
    )
 }
 
-/// The usual Discord is made with Electron and keeps its pages in `app.asar`,
-/// no Phoenix has such a file. Phencord finds nothing in it to work with.
-pub fn refuse_usual_discord(app_path: &Path) -> Result<()> {
-   let resources = if cfg!(target_os = "macos") {
-      "../Resources"
-   } else {
-      "resources"
+const REGULAR_DISCORD_OWNED_MSG: &str = "This belongs to the regular Discord, which replaces it on \
+                                         updates. Phencord brings its own copy of Discord Phoenix.";
+
+fn has_update_exe(dir: &Path) -> bool {
+   dir.join("Update.exe").is_file() || dir.join("update.exe").is_file()
+}
+
+fn is_phoenix_version_dir(name: &OsStr) -> bool {
+   let Some(s) = name.to_str() else {
+      return false;
    };
-   let exe = resolve_executable(app_path)?;
-   if exe.with_file_name(resources).join("app.asar").exists() {
-      bail!("This is the usual Discord. Phencord works only in Discord Phoenix.");
+   s.to_ascii_lowercase()
+      .strip_prefix("phoenix-")
+      .is_some_and(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
+}
+
+fn is_macos_discord_data_dir(dir: &Path) -> bool {
+   let Some(app_name) = dir.file_name().and_then(|n| n.to_str()) else {
+      return false;
+   };
+   if !matches!(
+      app_name.to_ascii_lowercase().as_str(),
+      "discord" | "discordptb" | "discordcanary" | "discorddevelopment"
+   ) {
+      return false;
    }
+   let Some(app_support) = dir
+      .parent()
+      .and_then(|p| p.file_name())
+      .and_then(|n| n.to_str())
+   else {
+      return false;
+   };
+   if !app_support.eq_ignore_ascii_case("Application Support") {
+      return false;
+   }
+   dir.parent()
+      .and_then(Path::parent)
+      .and_then(|p| p.file_name())
+      .and_then(|n| n.to_str())
+      .is_some_and(|n| n.eq_ignore_ascii_case("Library"))
+}
+
+/// Refuses any installation that belongs to the regular Discord app:
+/// - Electron installs (`resources/app.asar` or `Contents/Resources/app.asar`)
+/// - Windows Squirrel starter beside `Update.exe`
+/// - Phoenix downloaded inside regular Discord (`phoenix-<version>` beside
+///   `Update.exe` on Windows, or `phoenix-<version>` inside macOS
+///   `Library/Application Support/discord*`).
+pub fn refuse_usual_discord(app_path: &Path) -> Result<()> {
+   if app_path.is_dir() && has_update_exe(app_path) {
+      bail!("{REGULAR_DISCORD_OWNED_MSG}");
+   }
+   let exe = resolve_executable(app_path)?;
+   let exe = fs::canonicalize(&exe).unwrap_or(exe);
+
+   let has_asar = exe
+      .parent()
+      .is_some_and(|d| d.join("resources").join("app.asar").exists())
+      || exe
+         .parent()
+         .and_then(Path::parent)
+         .is_some_and(|d| d.join("Resources").join("app.asar").exists());
+   if has_asar {
+      bail!("This is the usual Discord. Phencord brings its own copy of Discord Phoenix.");
+   }
+
+   if exe.parent().is_some_and(has_update_exe) {
+      bail!("{REGULAR_DISCORD_OWNED_MSG}");
+   }
+
+   let mut anc = exe.parent();
+   while let Some(dir) = anc {
+      if dir.file_name().is_some_and(is_phoenix_version_dir)
+         && (dir.parent().is_some_and(has_update_exe)
+            || dir.ancestors().skip(1).any(is_macos_discord_data_dir))
+      {
+         bail!("{REGULAR_DISCORD_OWNED_MSG}");
+      }
+      anc = dir.parent();
+   }
+
    Ok(())
 }
 

@@ -140,8 +140,8 @@ fn upstream_pre_update_states_cover_supported_patch_ready_and_wait() {
 
    // 4. Dismissing `UpstreamWaitForPatch` for 2.0.102043 must suppress only
    //    `UpstreamWaitForPatch`, NOT `UpstreamPatchReady` or
-   //    `UpstreamSupported`; `UpstreamSupported` uses its own
-   //    `supported:<version>` key.
+   //    `UpstreamSupported`. Nothing suppresses `UpstreamSupported`, versions
+   //    before v0.3.13 kept a `supported:<version>` for it.
    let patch_rel = mk_release("1.0.4", Some("2.0.102043"));
    let info_ready_after_wait = evaluate_phoenix_compat(&PhoenixCompatInput {
       current_phencord_version:  "1.0.3",
@@ -191,7 +191,7 @@ fn upstream_pre_update_states_cover_supported_patch_ready_and_wait() {
    );
    assert!(!info_supported_after_wait.dismissed);
 
-   let info_supported_dismissed = evaluate_phoenix_compat(&PhoenixCompatInput {
+   let info_supported_again = evaluate_phoenix_compat(&PhoenixCompatInput {
       current_phencord_version:  "1.0.4",
       current_commit:            "def5678",
       current_build_channel:     "beta",
@@ -210,10 +210,10 @@ fn upstream_pre_update_states_cover_supported_patch_ready_and_wait() {
       dismissed_phoenix_version: Some("supported:2.0.102043"),
    });
    assert_eq!(
-      info_supported_dismissed.status,
+      info_supported_again.status,
       PhoenixCompatStatus::UpstreamSupported
    );
-   assert!(info_supported_dismissed.dismissed);
+   assert!(!info_supported_again.dismissed);
 
    let info_wait_not_suppressed_by_supported_key = evaluate_phoenix_compat(&PhoenixCompatInput {
       current_phencord_version:  "1.0.3",
@@ -300,6 +300,47 @@ fn degraded_states_distinguish_patch_ready_from_waiting_and_respect_dismissal() 
    assert_eq!(ready.status, PhoenixCompatStatus::DegradedPatchReady);
    assert!(ready.patch_targets_build);
    assert!(!ready.dismissed);
+}
+
+#[test]
+fn a_ready_discord_comes_before_the_wait_for_a_patch() {
+   let degraded = vec!["gateway".to_owned()];
+   let same_rel = mk_release("0.3.13", Some("2.0.102204"));
+   let newer_rel = mk_release("0.3.14", Some("2.0.102204"));
+   let check = |release, upstream| {
+      evaluate_phoenix_compat(&PhoenixCompatInput {
+         current_phencord_version:  "0.3.13",
+         current_commit:            "aaa1111",
+         current_build_channel:     "beta",
+         built_for_phoenix_version: "2.0.102204",
+         channel:                   UpdateChannel::Beta,
+         release:                   Some(release),
+         installed_phoenix_version: Some("2.0.102043"),
+         installed_phoenix_channel: Some("development"),
+         installed_phoenix_sha:     Some("sha-dev"),
+         last_phoenix_sha:          Some("sha-dev"),
+         upstream_phoenix_version:  Some(upstream),
+         degraded_subsystems:       &degraded,
+         active_hooks:              6,
+         total_hooks:               7,
+         dismissed_phoenix_sha:     Some("sha-dev"),
+         dismissed_phoenix_version: None,
+      })
+   };
+
+   // "Got it" on the bad news about the old Discord does not hide the new one.
+   let ready = check(&same_rel, "2.0.102170");
+   assert_eq!(ready.status, PhoenixCompatStatus::UpstreamSupported);
+   assert!(ready.is_channel_switch() && !ready.dismissed);
+   assert_eq!(ready.degraded_subsystems, degraded);
+
+   // Phencord updates itself first and asks again after the restart.
+   let own_first = check(&newer_rel, "2.0.102170");
+   assert_eq!(own_first.status, PhoenixCompatStatus::DegradedPatchReady);
+
+   let unknown = check(&same_rel, "2.0.102500");
+   assert_eq!(unknown.status, PhoenixCompatStatus::DegradedWaitingForPatch);
+   assert!(unknown.dismissed);
 }
 
 #[test]
@@ -465,4 +506,94 @@ fn can_update_discord_helpers_match_supported_and_combined_states() {
       PhoenixCompatStatus::UpstreamPatchReady
    );
    assert!(!phencord_only.can_update_discord_and_phencord());
+}
+
+#[test]
+fn development_to_stable_move_names_stable_and_newer_canary_stays_up_to_date() {
+   let rel = mk_release("0.3.13", Some("2.0.102204"));
+
+   // Development 2.0.102043 sees Stable 2.0.102170 as ready and mentions
+   // Stable.
+   let dev_to_stable = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.13",
+      current_commit:            "aaa1111",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.102204",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&rel),
+      installed_phoenix_version: Some("2.0.102043"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-dev"),
+      last_phoenix_sha:          Some("sha-dev"),
+      upstream_phoenix_version:  Some("2.0.102170"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: None,
+   });
+   assert_eq!(dev_to_stable.status, PhoenixCompatStatus::UpstreamSupported);
+   assert!(dev_to_stable.is_channel_switch());
+   assert!(dev_to_stable.status.should_notify());
+   let summary = dev_to_stable.settings_summary(Some("0.3.13"));
+   assert!(summary.contains("Discord Stable 2.0.102170"), "{summary}");
+   assert!(summary.contains("Ready to update Discord"), "{summary}");
+
+   // Already on Stable -> normal Discord <ver> wording without channel switch.
+   let stable_to_stable = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.13",
+      current_commit:            "aaa1111",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.102204",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&rel),
+      installed_phoenix_version: Some("2.0.102170"),
+      installed_phoenix_channel: Some("stable"),
+      installed_phoenix_sha:     Some("sha-stable"),
+      last_phoenix_sha:          Some("sha-stable"),
+      upstream_phoenix_version:  Some("2.0.102204"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: None,
+   });
+   assert_eq!(
+      stable_to_stable.status,
+      PhoenixCompatStatus::UpstreamSupported
+   );
+   assert!(!stable_to_stable.is_channel_switch());
+   let stable_summary = stable_to_stable.settings_summary(Some("0.3.13"));
+   assert!(
+      stable_summary.starts_with("Discord 2.0.102204 "),
+      "{stable_summary}"
+   );
+
+   // Canary 2.0.102500 is newer than Stable 2.0.102170 -> UpToDate, never
+   // prompts to downgrade.
+   let newer_canary = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.13",
+      current_commit:            "aaa1111",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.102204",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&rel),
+      installed_phoenix_version: Some("2.0.102500"),
+      installed_phoenix_channel: Some("canary"),
+      installed_phoenix_sha:     Some("sha-canary"),
+      last_phoenix_sha:          Some("sha-canary"),
+      upstream_phoenix_version:  Some("2.0.102170"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: None,
+   });
+   assert_eq!(newer_canary.status, PhoenixCompatStatus::UpToDate);
+   assert!(!newer_canary.status.should_notify());
+   assert!(!newer_canary.status.can_update_discord());
+   assert_eq!(
+      newer_canary.settings_summary(Some("0.3.13")),
+      "All hooks healthy on Discord 2.0.102500."
+   );
 }

@@ -16,7 +16,10 @@ use anyhow::{
    Result,
    bail,
 };
-use phencord_common::PhencordPaths;
+use phencord_common::{
+   PhencordPaths,
+   discord::DISCORD_CHANNEL,
+};
 use phencord_updater::{
    PhoenixManifest,
    current_discord_arch,
@@ -46,7 +49,7 @@ fn print_download_usage() {
    println!(
       "Usage:\n  \
          phencord download-phoenix [--out <dir>] [--platform <osx|win|linux>] \
-         [--arch <arm64|x64>] [--channel <development|canary|ptb|stable>]\n  \
+         [--arch <arm64|x64>] [--channel <stable|development|canary|ptb>] (default: {DISCORD_CHANNEL})\n  \
          phencord download-phoenix [--out <dir>] [--platform <osx|win|linux>] \
          [--arch <arm64|x64>] --url <https://...> --sha256 <64-hex> --size <bytes>"
    );
@@ -202,7 +205,8 @@ fn parse_download_args(args: &[String]) -> Result<Option<DownloadPhoenixArgs>> {
    if channel.is_some() && has_pin_flag {
       bail!("--channel cannot be combined with pinned flags (--url, --sha256, --size)");
    }
-   let channel = validate_discord_channel(channel.as_deref().unwrap_or("development"))?.to_owned();
+   let channel =
+      validate_discord_channel(channel.as_deref().unwrap_or(DISCORD_CHANNEL))?.to_owned();
 
    let pinned = match (url, sha256, size) {
       (Some(url), Some(sha256), Some(size)) => {
@@ -313,7 +317,7 @@ mod tests {
       assert_eq!(parsed.out, None);
       assert_eq!(parsed.platform, current_discord_platform());
       assert_eq!(parsed.arch, current_discord_arch());
-      assert_eq!(parsed.channel, "development");
+      assert_eq!(parsed.channel, DISCORD_CHANNEL);
       assert_eq!(parsed.pinned, None);
    }
 
