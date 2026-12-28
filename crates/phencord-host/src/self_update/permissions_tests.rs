@@ -76,10 +76,11 @@ impl Home {
       forget_dead(&self.paths, &self.exe, macos)
    }
 
-   /// Another file in the same place, as an update leaves it.
-   fn update(&self, build: &str) {
+   /// Another file in the same place, as an update leaves it. It has another
+   /// size, because Windows writes down the same time for both.
+   fn update(&self) {
       let new = self.exe.with_extension("new");
-      fs::write(&new, build).unwrap();
+      fs::write(&new, "another build").unwrap();
       fs::rename(new, &self.exe).unwrap();
    }
 }
@@ -114,7 +115,7 @@ fn only_what_does_not_work_is_forgotten_and_only_once() {
 fn an_update_with_the_same_signature_changes_nothing() {
    let home = Home::new("same");
    home.start(&Fake::new(KEY, &Permission::ALL));
-   home.update("build 2");
+   home.update();
    // Somebody has switched it off, and that has to stay so.
    let macos = Fake::new(KEY, &[]);
    assert_eq!(home.start(&macos), []);
@@ -126,7 +127,7 @@ fn an_update_with_the_same_signature_changes_nothing() {
 fn another_signature_is_looked_at_again() {
    let home = Home::new("other");
    home.start(&Fake::new(TEMPORARY, &Permission::ALL));
-   home.update("build 2");
+   home.update();
    assert_eq!(home.start(&Fake::new(KEY, &[])), Permission::ALL);
 }
 
