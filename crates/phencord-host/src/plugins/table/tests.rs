@@ -8,21 +8,34 @@ use std::{
    path::PathBuf,
 };
 
-use phencord_sigscan::ScanReport;
+use phencord_sdk::types_v2::GrantV2;
+use phencord_sigscan::{
+   ActionSigs,
+   PluginHookSigs,
+   ScanReport,
+};
 
 use super::{
    AvailabilityTable,
+   ExtraScan,
    PluginStatus,
    PromisedMark,
    TARGETS,
    build_table,
+   evaluate_plugin,
    load_catalog_from,
    load_reports_from_dir,
    render_json,
    render_markdown,
    repo_root,
 };
-use crate::plugins::tests_availability::sample_scan_report_full;
+use crate::plugins::{
+   availability::{
+      ScanAvailability,
+      TargetPlatform,
+   },
+   tests_availability::sample_scan_report_full,
+};
 
 /// Populates all Wave 3/4 fields on `sample_scan_report_full()` so synthetic
 /// full-report tests exercise every built-in plugin.
@@ -66,6 +79,7 @@ fn full_report_with_wave3() -> ScanReport {
       w3.window_dispatch_action_rva = Some(0x820);
       w3.nav_upload_file_typeid_rva = Some(0x821);
       w3.nav_upload_file_handler_rva = Some(0x822);
+      w3.chat_pane_view_typeid_rva = Some(0x827);
       w3.chat_pane_ops_typeid_rva = Some(0x823);
       w3.chat_pane_ops_get_rva = Some(0x824);
       w3.chat_pane_reply_rva = Some(0x825);
@@ -175,6 +189,113 @@ fn full_reports_satisfy_win_x64_and_osx_arm64_promises_and_catch_regressions() {
    assert!(md.contains("Promised plugins broken"));
    assert!(md.contains("ShikiCodeblocks"));
    assert!(md.contains("ImageZoom"));
+}
+
+/// Takes away the places in Discord that a grant of a plugin stands for.
+fn take_away(scan: &mut ScanAvailability, grant: GrantV2) -> bool {
+   let place = match grant {
+      GrantV2::UiTapLayout => &mut scan.ui_tap_div,
+      GrantV2::UiTapText => &mut scan.ui_tap_text,
+      GrantV2::UiTapMouse => &mut scan.ui_tap_listeners,
+      GrantV2::ContextMenus => &mut scan.menus_pipeline1,
+      GrantV2::ComposerRead => &mut scan.actions_composer_text,
+      GrantV2::ComposerWrite => {
+         scan.actions_composer_mention = false;
+         &mut scan.actions_composer_insert
+      },
+      GrantV2::DiscordRestRead | GrantV2::DiscordRestWrite | GrantV2::MessageActions => {
+         &mut scan.actions_rest
+      },
+      GrantV2::DiscordRestIntercept => &mut scan.rest_intercept,
+      GrantV2::DiscordStoreRead => &mut scan.actions_store,
+      GrantV2::Navigation => &mut scan.actions_keep_current_channel,
+      GrantV2::ReadStateActions => &mut scan.actions_mark_guilds,
+      _ => return false,
+   };
+   *place = false;
+   true
+}
+
+#[test]
+fn no_plugin_works_without_a_place_it_asks_for() {
+   let catalog = load_catalog_from(&repo_root()).expect("catalog must load");
+   let report = full_report_with_wave3();
+   let full = ScanAvailability::from_report(&report);
+   let extra = ExtraScan::from_report(&report);
+   let mut unnoticed = Vec::new();
+   for platform in [TargetPlatform::WINDOWS_X64, TargetPlatform::MACOS_ARM64] {
+      for plugin in &catalog {
+         for &grant in &plugin.needs_v2 {
+            let mut scan = full;
+            if take_away(&mut scan, grant)
+               && evaluate_plugin(plugin, platform, &scan, &extra) == PluginStatus::Works
+            {
+               unnoticed.push(format!("{} {grant:?}", plugin.id));
+            }
+         }
+      }
+   }
+   assert_eq!(unnoticed, Vec::<String>::new());
+}
+
+fn hooks(report: &mut ScanReport) -> &mut PluginHookSigs {
+   report.plugin_hooks.as_mut().unwrap()
+}
+
+fn actions(report: &mut ScanReport) -> &mut ActionSigs {
+   report.actions.as_mut().unwrap()
+}
+
+#[test]
+fn a_lost_place_breaks_only_what_the_running_plugin_does_with_it() {
+   type Lose = fn(&mut ScanReport);
+   let (win, mac) = (TargetPlatform::WINDOWS_X64, TargetPlatform::MACOS_ARM64);
+   let layout: Lose = |r| r.gpui.as_mut().unwrap().div_interactivity_rva = None;
+   let display: Lose = |r| r.gpui.as_mut().unwrap().style.as_mut().unwrap().display = None;
+   let links: Lose = |r| hooks(r).shell_execute_slot_rvas.clear();
+   let forum_tag: Lose = |r| hooks(r).wave3.forum_default_tag_setting_rva = None;
+   let emoji_drop: Lose = |r| hooks(r).wave3.emoji_drop_slice_rva = None;
+   let pane_type: Lose = |r| hooks(r).wave3.chat_pane_view_typeid_rva = None;
+   let store: Lose = |r| actions(r).store.read_lock_rva = None;
+   let panes: Lose = |r| actions(r).workspace_panes_off = None;
+   let workspace: Lose = |r| actions(r).window_workspace_rva = None;
+   let windows: Lose = |r| actions(r).platform_state_rva = None;
+
+   let catalog = load_catalog_from(&repo_root()).expect("catalog must load");
+   for (lose, platform, id, expected) in [
+      (layout, win, "characterCounter", "broken"),
+      (layout, win, "keepCurrentChannel", "broken"),
+      (layout, win, "viewRaw", "partly"),
+      (display, win, "noPendingCount", "broken"),
+      (display, win, "silentMessageToggle", "works"),
+      (links, win, "directFileDownload.desktop", "partly"),
+      (forum_tag, win, "overrideForumDefaults", "works"),
+      (emoji_drop, win, "favEmojiFirst", "works"),
+      (emoji_drop, win, "noServerEmojis", "broken"),
+      (pane_type, mac, "messageClickActions", "partly"),
+      (store, win, "readAllNotificationsButton", "broken"),
+      (store, win, "copyFileContents", "works"),
+      (panes, mac, "messageClickActions", "partly"),
+      (panes, mac, "accountPanelServerProfile", "partly"),
+      (workspace, mac, "accountPanelServerProfile", "broken"),
+      (workspace, mac, "betterUploadButton", "works"),
+      (windows, mac, "betterUploadButton", "broken"),
+      (windows, win, "betterUploadButton", "works"),
+   ] {
+      let plugin = catalog.iter().find(|p| p.id == id).expect(id);
+      let status = |report: &ScanReport| {
+         let scan = ScanAvailability::from_report(report);
+         match evaluate_plugin(plugin, platform, &scan, &ExtraScan::from_report(report)) {
+            PluginStatus::Works => "works",
+            PluginStatus::Partly { .. } => "partly",
+            PluginStatus::Broken { .. } => "broken",
+         }
+      };
+      let mut report = full_report_with_wave3();
+      assert_eq!(status(&report), "works", "{id} in a whole Discord");
+      lose(&mut report);
+      assert_eq!(status(&report), expected, "{id}");
+   }
 }
 
 #[test]

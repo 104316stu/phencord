@@ -22,7 +22,6 @@ use super::workspace::decode_weak_workspace;
 ))]
 use super::{
    abi::OutBuf,
-   app::ResolvedActions,
    jobs,
    workspace::{
       release_weak_entity_ref,
@@ -112,7 +111,7 @@ pub(crate) fn has_open_profile_sigs() -> bool {
    {
       OPEN_USER_PROFILE.load(Ordering::Acquire) != 0
          && OPEN_USER_PROFILE_DROP.load(Ordering::Acquire) != 0
-         && app::addrs_if_ready().is_some_and(|a| has_profile_core_addrs(&a))
+         && app::addrs_if_ready().is_some_and(|a| a.has_profile_actions())
    }
    #[cfg(not(any(
       all(target_os = "macos", target_arch = "aarch64"),
@@ -121,18 +120,6 @@ pub(crate) fn has_open_profile_sigs() -> bool {
    {
       false
    }
-}
-
-#[cfg(any(
-   all(target_os = "macos", target_arch = "aarch64"),
-   all(target_os = "windows", target_arch = "x86_64"),
-))]
-fn has_profile_core_addrs(a: &ResolvedActions) -> bool {
-   a.has_update_wrapper()
-      && a.platform_state.is_some()
-      && a.window_workspace.is_some()
-      && a.windows_slot_layout().is_some()
-      && a.platform_state_layout().is_some()
 }
 
 /// Invokes the triple-OS `open_user_profile` thunk with the exact platform
@@ -250,7 +237,7 @@ pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
       let Some(addrs) = app::addrs_if_ready() else {
          return false;
       };
-      if !has_profile_core_addrs(&addrs) {
+      if !addrs.has_profile_actions() {
          app::warn_once(
             super::addrs::WARN_OPEN_PROFILE,
             "actions::open_profile skipped (missing workspace/window addresses)",
@@ -403,7 +390,7 @@ mod tests {
       // addresses are uninitialized.
       // SAFETY: sentinel addresses are never dereferenced because
       // `open_profile` gates on `app::addrs_if_ready()` and
-      // `has_profile_core_addrs`.
+      // `has_profile_actions`.
       unsafe { init(0, Some(0x8D1_03AC), Some(0x0CE_65EC)) };
       assert!(!has_open_profile_sigs());
       assert!(!open_profile(123_456_789_012_345_678, None));

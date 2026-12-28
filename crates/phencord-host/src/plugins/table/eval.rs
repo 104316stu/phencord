@@ -20,6 +20,11 @@ use super::{
    eval_rules::eval_wave_and_hook_rules,
 };
 use crate::{
+   actions::{
+      has_account_windows_sigs,
+      has_composer_insert_sigs,
+      has_profile_sigs,
+   },
    plugins::{
       api::HookCaps,
       availability::{
@@ -94,7 +99,7 @@ impl ExtraScan {
          out.better_folders =
             w3.folder_toggle_rva.is_some() && w3.folder_collapse_all_rva.is_some();
          out.emoji_sort = w3.emoji_sort_truncate_rva.is_some() && w3.emoji_drop_slice_rva.is_some();
-         out.emoji_frecency = out.emoji_sort
+         out.emoji_frecency = w3.emoji_sort_truncate_rva.is_some()
             && w3.emoji_frecency_lookup_rva.is_some()
             && w3.state_frecency_off.is_some()
             && w3.state_favorite_emojis_off.is_some();
@@ -104,9 +109,8 @@ impl ExtraScan {
          out.muted_servers_badge =
             w3.guild_activity_badge_rva.is_some() && w3.guild_muted_badge_rva.is_some();
          out.profile_theme = w3.profile_theme_render_rva.is_some();
-         out.forum_defaults = w3.forum_default_sort_rva.is_some()
-            && w3.forum_default_layout_rva.is_some()
-            && w3.forum_default_tag_setting_rva.is_some();
+         out.forum_defaults =
+            w3.forum_default_sort_rva.is_some() && w3.forum_default_layout_rva.is_some();
          out.spoiler_reveal = w3.spoiler_inline_revealed_rva.is_some()
             && w3.spoiler_app_revealed_rva.is_some()
             && w3.spoiler_state_revealed_rva.is_some();
@@ -116,15 +120,20 @@ impl ExtraScan {
          out.avatar_zoom = w3.avatar_zoom_slider_rva.is_some() && w3.avatar_zoom_set_rva.is_some();
          out.voice_messages =
             w3.voice_msg_recording_gate_rva.is_some() && w3.voice_msg_recording_exp_rva.is_some();
-         out.open_user_profile =
-            w3.open_user_profile_rva.is_some() && w3.open_user_profile_drop_rva.is_some();
+         let actions = report.actions.as_ref().ok();
+         out.open_user_profile = w3.open_user_profile_rva.is_some()
+            && w3.open_user_profile_drop_rva.is_some()
+            && actions.is_some_and(has_profile_sigs);
          out.upload_file_nav = w3.window_dispatch_action_rva.is_some()
             && w3.nav_upload_file_typeid_rva.is_some()
-            && w3.nav_upload_file_handler_rva.is_some();
-         out.chat_pane_edit_ops = w3.chat_pane_ops_typeid_rva.is_some()
+            && w3.nav_upload_file_handler_rva.is_some()
+            && actions.is_some_and(has_account_windows_sigs);
+         out.chat_pane_edit_ops = w3.chat_pane_view_typeid_rva.is_some()
+            && w3.chat_pane_ops_typeid_rva.is_some()
             && w3.chat_pane_ops_get_rva.is_some()
             && w3.chat_pane_reply_rva.is_some()
-            && w3.chat_pane_edit_rva.is_some();
+            && w3.chat_pane_edit_rva.is_some()
+            && actions.is_some_and(has_composer_insert_sigs);
       }
       out
    }
@@ -225,8 +234,15 @@ pub(crate) fn evaluate_plugin(
       let handled =
          eval_wave_and_hook_rules(plugin, platform, scan, extra, &mut missing, &mut notes)
             || eval_ui_and_fallback_rules(plugin, platform, scan, &mut missing, &mut notes);
+      let mut not_found = Vec::new();
+      eval_generic_v2_grants(plugin, platform, scan, &mut not_found);
       if !handled {
-         eval_generic_v2_grants(plugin, platform, scan, &mut missing);
+         missing.append(&mut not_found);
+      } else if missing.is_empty() && notes.is_empty() && !not_found.is_empty() {
+         notes.push(format!(
+            "It also uses {}, not found here.",
+            not_found.join(", ")
+         ));
       }
    }
 

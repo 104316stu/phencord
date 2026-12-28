@@ -46,7 +46,7 @@ pub(super) fn eval_ui_and_fallback_rules(
          }
          true
       },
-      "hideAttachments" => {
+      "hideAttachments" | "noPendingCount" => {
          if !scan.ui_tap_div {
             push_unique(missing, "the UI layout tap hook");
          }
@@ -151,6 +151,11 @@ pub(super) fn eval_ui_and_fallback_rules(
             push_unique(
                notes,
                "Context-menu and toast hooks are unavailable here; downloads run only via attachment links.",
+            );
+         } else if !url_path {
+            push_unique(
+               notes,
+               "External URL or incoming message hooks are unavailable here; downloads run only via the context menu.",
             );
          }
          true
@@ -286,7 +291,37 @@ pub(super) fn eval_ui_and_fallback_rules(
          }
          true
       },
-      "silentMessageToggle" | "noPendingCount" => {
+      "viewRaw" => {
+         if !scan.ui_tap_div {
+            if menus_ok {
+               push_unique(
+                  notes,
+                  "The UI layout tap hook was not found, so View Raw is only in the context menus.",
+               );
+            } else {
+               push_unique(missing, "the UI layout tap hook");
+               push_unique(missing, "the Discord context-menu Pipeline 1 hooks");
+            }
+         }
+         true
+      },
+      "readAllNotificationsButton" => {
+         if !scan.ui_tap_div {
+            push_unique(missing, "the UI layout tap hook");
+         }
+         if !store_ok {
+            push_unique(missing, "the Discord store action hooks");
+         }
+         true
+      },
+      // What else these need is in `availability::plugin_rules`.
+      "silentMessageToggle"
+      | "unsuppressEmbeds"
+      | "whoReacted"
+      | "copyFileContents"
+      | "quickMention"
+      | "characterCounter"
+      | "keepCurrentChannel" => {
          if !scan.ui_tap_div {
             push_unique(missing, "the UI layout tap hook");
          }
@@ -295,25 +330,9 @@ pub(super) fn eval_ui_and_fallback_rules(
       // Rules already handled cleanly in `availability::rules` + `menus` +
       // `plugin_rules` (avoid double-rejecting optional grants in
       // `eval_generic_v2_grants`).
-      "betterSearch"
-      | "serverInfo"
-      | "viewRaw"
-      | "unsuppressEmbeds"
-      | "whoReacted"
-      | "copyFileContents"
-      | "quickMention"
-      | "characterCounter"
-      | "keepCurrentChannel"
-      | "readAllNotificationsButton"
-      | "betterRoleContext"
-      | "fullSearchContext"
-      | "betterSettings"
-      | "newGuildSettings"
-      | "betterSessions"
-      | "gifPaste"
-      | "stickerPaste"
-      | "anonymiseFileNames"
-      | "customIdle" => true,
+      "betterSearch" | "serverInfo" | "betterRoleContext" | "fullSearchContext"
+      | "betterSettings" | "newGuildSettings" | "betterSessions" | "gifPaste" | "stickerPaste"
+      | "anonymiseFileNames" | "customIdle" => true,
       _ => false,
    }
 }
@@ -350,7 +369,8 @@ pub(super) fn eval_generic_v2_grants(
                push_unique(missing, "the Discord composer text action hooks");
             }
          },
-         GrantV2::ComposerWrite => {
+         // `quickMention` writes with `composer_mention`, that is in its rule.
+         GrantV2::ComposerWrite if plugin.id != "quickMention" => {
             if !act_ok {
                push_unique(missing, "Discord actions layout");
             } else if !scan.actions_composer_insert {
@@ -396,7 +416,10 @@ pub(super) fn eval_generic_v2_grants(
                push_unique(missing, "the Discord mark-guilds-read action hooks");
             }
          },
-         GrantV2::MediaControl if !platform.has_desktop_os_hooks() => {
+         // `spotifyShareCommands` takes what is typed and reads no song.
+         GrantV2::MediaControl
+            if !platform.has_desktop_os_hooks() && plugin.id != "spotifyShareCommands" =>
+         {
             push_unique(missing, "an OS Spotify media bridge");
          },
          GrantV2::LocalNotifier if platform.os != TargetOs::Windows => {
