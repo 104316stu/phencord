@@ -471,7 +471,9 @@ fn dev_to_stable_swap_syncs_windows_start_menu_and_uninstall_entry_in_temp_scope
       ShortcutSearchDir,
       WINDOWS_SHORTCUT_FILENAME,
       WindowsShellTargets,
+      register_windows_installation_in,
       sync_after_phoenix_move_in,
+      unregister_windows_installation_in,
    };
 
    let root = temp_dir("win-swap-sync");
@@ -494,13 +496,14 @@ fn dev_to_stable_swap_syncs_windows_start_menu_and_uninstall_entry_in_temp_scope
    fs::create_dir_all(&programs).unwrap();
    let reg_subkey = format!(r"Software\PhencordTest-ApplyPhoenix-{}", std::process::id());
    let targets = WindowsShellTargets {
-      programs_dir:     programs.clone(),
+      programs_dir:     Some(programs.clone()),
       search_dirs:      vec![ShortcutSearchDir {
          path:      start_menu,
          recursive: true,
       }],
-      uninstall_subkey: reg_subkey.clone(),
+      uninstall_subkey: reg_subkey,
    };
+   register_windows_installation_in(&old_exe, &paths, "0.3.12", None, &targets).unwrap();
 
    let parsed = ApplyPhoenixArgs {
       pid:           0,
@@ -531,13 +534,7 @@ fn dev_to_stable_swap_syncs_windows_start_menu_and_uninstall_entry_in_temp_scope
    assert_eq!(relaunched.as_deref(), Some(expected_new.as_path()));
    assert!(programs.join(WINDOWS_SHORTCUT_FILENAME).is_file());
 
-   // Clean up the temporary HKCU test key via
-   // `unregister_windows_installation_in`.
-   phencord_common::windows_shell::unregister_windows_installation_in(
-      Some(&programs),
-      &reg_subkey,
-      None,
-   );
+   unregister_windows_installation_in(&targets);
    assert!(!programs.join(WINDOWS_SHORTCUT_FILENAME).exists());
    let _ = fs::remove_dir_all(&root);
 }
