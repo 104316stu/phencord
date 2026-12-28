@@ -60,8 +60,11 @@ def build_synthetic_macho(
     *,
     fat: bool = False,
     text_base: int = 0x100000000,
+    code_end: int | None = None,
 ) -> bytes:
-    """Build a valid minimal ARM64 Mach-O (thin or universal) containing `funcs`."""
+    """Build a valid minimal ARM64 Mach-O (thin or universal) containing `funcs`.
+
+    With `code_end` the segment names its section `__text`, which ends there."""
     code_offset = 0x1000
     max_end = max(rva + len(words) * 4 for rva, words in funcs)
     fs_offset = (max(code_offset, max_end) + 0xFF) & ~0xFF
@@ -82,11 +85,24 @@ def build_synthetic_macho(
             struct.pack_into("<I", buf, rva + idx * 4, word)
     buf[fs_offset : fs_offset + len(fs_bytes)] = fs_bytes
 
-    # Two load commands: LC_SEGMENT_64 (72 bytes) + LC_FUNCTION_STARTS (16 bytes).
+    sections = b""
+    if code_end is not None:
+        for name, start, end in ((b"__text", code_offset, code_end), (b"__stubs", code_end, fs_offset)):
+            sections += struct.pack(
+                "<16s16s2Q8I",
+                name.ljust(16, b"\0"),
+                b"__TEXT".ljust(16, b"\0"),
+                text_base + start,
+                end - start,
+                start,
+                *(0,) * 7,
+            )
+
+    # Two load commands: LC_SEGMENT_64 (72 bytes and its sections) + LC_FUNCTION_STARTS (16 bytes).
     seg_cmd = struct.pack(
         "<II16s4Q4I",
         discord_abi.LC_SEGMENT_64,
-        72,
+        72 + len(sections),
         b"__TEXT".ljust(16, b"\0"),
         text_base,
         total_size,
@@ -94,9 +110,9 @@ def build_synthetic_macho(
         total_size,
         5,
         5,
+        len(sections) // 80,
         0,
-        0,
-    )
+    ) + sections
     fs_cmd = struct.pack("<IIII", discord_abi.LC_FUNCTION_STARTS, 16, fs_offset, len(fs_bytes))
     load_cmds = seg_cmd + fs_cmd
 
@@ -274,6 +290,47 @@ class TestDiscordAbiPurePython(unittest.TestCase):
         binary = discord_abi.MachOArm64.from_bytes(raw, disassembler=lambda _code, rva: program[rva])
         # Note: bl 0x1000 clobbers x3 before blr x3? Yes! Let's verify x1 and x2 are live, x3/x4 clobbered by bl.
         self.assertEqual(discord_abi.format_arg_regs(binary.live_arg_regs(0x1000)), "x1 x2")
+
+    def test_a_call_into_another_library_reads_nothing(self) -> None:
+        # The jump at 0x1010 lies behind `__text`, what comes after it is not code of Discord.
+        program = {0x1000: [FakeInsn("add", reads=("x0",), writes=("x9",)), FakeInsn("bl", imm=0x1010), FakeInsn("ret")]}
+        raw = build_synthetic_macho([(0x1000, [0, 0, 0])], code_end=0x1010)
+        binary = discord_abi.MachOArm64.from_bytes(raw, disassembler=lambda _code, rva: program[rva])
+        self.assertEqual(discord_abi.format_arg_regs(binary.live_arg_regs(0x1000)), "x0")
+        self.assertEqual(binary.func_bounds(0x1000), (0x1000, 0x1010))
+
+    def test_a_result_does_not_depend_on_what_was_asked_before(self) -> None:
+        # A chain longer than the calls that are followed, its last function reads x7.
+        # 0x2000 and 0x2040 call each other, one reads x1 and the other x2.
+        last = 0x1000 + 0x40 * (discord_abi.MAX_CALL_DEPTH + 1)
+        program = {rva: [FakeInsn("b", imm=rva + 0x40)] for rva in range(0x1000, last, 0x40)}
+        program[last] = [FakeInsn("add", reads=("x7",), writes=("x0",)), FakeInsn("ret")]
+        program[0x2000] = [FakeInsn("add", reads=("x1",), writes=("x9",)), FakeInsn("b", imm=0x2040)]
+        program[0x2040] = [FakeInsn("add", reads=("x2",), writes=("x9",)), FakeInsn("b", imm=0x2000)]
+        raw = build_synthetic_macho([(rva, [0] * len(insns)) for rva, insns in program.items()])
+
+        def fresh() -> discord_abi.MachOArm64:
+            return discord_abi.MachOArm64.from_bytes(raw, disassembler=lambda _code, rva: program[rva])
+
+        alone = {rva: discord_abi.format_arg_regs(fresh().live_arg_regs(rva)) for rva in program}
+        self.assertEqual((alone[0x1000], alone[0x1040]), ("nothing", "x7"))
+        self.assertEqual((alone[0x2000], alone[0x2040]), ("x1 x2", "x1 x2"))
+        for order in (sorted(program), sorted(program, reverse=True)):
+            binary = fresh()
+            self.assertEqual({rva: discord_abi.format_arg_regs(binary.live_arg_regs(rva)) for rva in order}, alone)
+
+    def test_the_first_case_of_a_switch_belongs_to_the_function(self) -> None:
+        program = {
+            0x1000: [
+                FakeInsn("add", reads=("x0",), writes=("x9",)),
+                FakeInsn("br", reads=("x9",)),
+                FakeInsn("str", reads=("x8",)),
+                FakeInsn("ret"),
+            ]
+        }
+        raw = build_synthetic_macho([(0x1000, [0] * 4)])
+        binary = discord_abi.MachOArm64.from_bytes(raw, disassembler=lambda _code, rva: program[rva])
+        self.assertEqual(discord_abi.format_arg_regs(binary.live_arg_regs(0x1000)), "x0 x8")
 
     def test_compare_reports_detects_added_parameter(self) -> None:
         old_prog = {0x1000: [FakeInsn("add", reads=("x0", "x1"), writes=("x0",)), FakeInsn("ret")]}

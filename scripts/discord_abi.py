@@ -193,6 +193,15 @@ def _find_arm64_slice_offset(buf: memoryview | bytes | mmap.mmap) -> int:
     raise ValueError("universal Mach-O contains no arm64 slice")
 
 
+def _code_range(buf: memoryview | bytes | mmap.mmap, segment: int, cmdsize: int) -> tuple[int, int] | None:
+    """Return the addresses `(start, end)` of the section `__text` of a segment."""
+    for pos in range(segment + 72, segment + cmdsize - 79, 80):
+        if bytes(buf[pos : pos + 16]).rstrip(b"\0") == b"__text":
+            addr, size = struct.unpack("<2Q", buf[pos + 32 : pos + 48])
+            return addr, addr + size
+    return None
+
+
 def _default_disassembler() -> Callable[[bytes, int], Iterable[Any]]:
     if not HAS_CAPSTONE or _capstone is None:
         raise RuntimeError(
@@ -231,7 +240,9 @@ class MachOArm64:
 
         self.segments: list[Segment64] = []
         self.text_base: int | None = None
-        self.text_end: int | None = None
+        # Where the functions lie. Behind them the segment has jumps into other libraries and data.
+        self.code_start = 0
+        self.code_end = 0
         func_starts_cmd: tuple[int, int] | None = None
 
         cursor = off + 32
@@ -247,19 +258,20 @@ class MachOArm64:
                 self.segments.append(Segment64(va, vs, fo, fz))
                 if segname == b"__TEXT":
                     self.text_base = va
-                    self.text_end = va + vs
+                    self.code_start, self.code_end = _code_range(buf, cursor, cmdsize) or (va, va + vs)
             elif cmd == LC_FUNCTION_STARTS and cmdsize >= 16:
                 func_starts_cmd = struct.unpack("<II", buf[cursor + 8 : cursor + 16])
             cursor += cmdsize
 
-        if self.text_base is None or self.text_end is None:
+        if self.text_base is None:
             raise ValueError("Mach-O binary missing __TEXT segment")
         if func_starts_cmd is None:
             raise ValueError("Mach-O binary missing LC_FUNCTION_STARTS")
 
         self.starts: list[int] = decode_function_starts(buf, off + func_starts_cmd[0], func_starts_cmd[1])
         self.starts_set: frozenset[int] = frozenset(self.starts)
-        self._live_memo: dict[int, int] = {}
+        self._own_memo: dict[int, tuple[int, tuple[tuple[int, int], ...]]] = {}
+        self._live_memo: dict[tuple[int, int], int] = {}
 
     @classmethod
     def from_path(
@@ -312,21 +324,32 @@ class MachOArm64:
 
     def func_bounds(self, rva: int) -> tuple[int, int]:
         """Return `(start_rva, end_rva)` of the function containing `rva`."""
-        assert self.text_base is not None and self.text_end is not None
+        assert self.text_base is not None
         idx = bisect.bisect_right(self.starts, rva) - 1
         if idx < 0:
-            return rva, self.text_end - self.text_base
-        end_rva = self.starts[idx + 1] if idx + 1 < len(self.starts) else self.text_end - self.text_base
+            return rva, self.code_end - self.text_base
+        end_rva = self.starts[idx + 1] if idx + 1 < len(self.starts) else self.code_end - self.text_base
         return self.starts[idx], end_rva
 
     def live_arg_regs(self, rva: int, depth: int = 0) -> int:
-        """Return the bitmask of argument registers read before write starting at `rva`."""
-        if rva in self._live_memo:
-            return self._live_memo[rva]
-        if depth > MAX_CALL_DEPTH:
-            return 0
+        """Return the bitmask of argument registers read before write starting at `rva`.
 
-        self._live_memo[rva] = 0
+        A result belongs to its depth, further down fewer calls are followed."""
+        assert self.text_base is not None
+        if depth > MAX_CALL_DEPTH or not self.code_start <= self.text_base + rva < self.code_end:
+            return 0
+        key = (rva, depth)
+        if key not in self._live_memo:
+            live, calls = self._own_arg_regs(rva)
+            for target, have in calls:
+                live |= self.live_arg_regs(target, depth + 1) & have
+            self._live_memo[key] = live
+        return self._live_memo[key]
+
+    def _own_arg_regs(self, rva: int) -> tuple[int, tuple[tuple[int, int], ...]]:
+        """What the function reads itself, and its calls as `(target, registers still untouched there)`."""
+        if rva in self._own_memo:
+            return self._own_memo[rva]
         _, end_rva = self.func_bounds(rva)
         if end_rva - rva > MAX_FUNC_DISASM_BYTES:
             end_rva = rva + MAX_FUNC_DISASM_BYTES
@@ -380,6 +403,7 @@ class MachOArm64:
                 succs[idx] = ()
                 read_mask = 0
             else:
+                # A `br` too, it is a `switch` and its first case comes next.
                 succs[idx] = fall
 
             use[idx] = read_mask
@@ -399,16 +423,12 @@ class MachOArm64:
                     have[nxt_idx] |= out_mask
                     work.append(nxt_idx)
 
-        for idx, target in calls.items():
-            if have[idx] & ARG_MASK:
-                use[idx] |= self.live_arg_regs(target, depth + 1) & have[idx]
-
         live = 0
         for idx in range(count):
             live |= use[idx] & have[idx]
-        result = live & ARG_MASK
-        self._live_memo[rva] = result
-        return result
+        passed = tuple((target, have[idx] & ARG_MASK) for idx, target in calls.items() if have[idx] & ARG_MASK)
+        self._own_memo[rva] = (live & ARG_MASK, passed)
+        return self._own_memo[rva]
 
     def arg_offsets(self, rva: int, max_bytes: int = MAX_OFFSET_SCAN_BYTES) -> dict[int, list[int]]:
         """Collect memory displacements read through `x0`-`x8` (tracking moves and stack spills)."""
