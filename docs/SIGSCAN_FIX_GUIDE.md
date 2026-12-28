@@ -4,6 +4,21 @@
 
 ---
 
+## 0. Откуда узнать, что вышла новая сборка
+
+Workflow [`discord-watch.yml`](../.github/workflows/discord-watch.yml) каждые три часа спрашивает у Discord свежую сборку Stable. Если она новее закреплённых в [`.github/phoenix-pins.json`](../.github/phoenix-pins.json), он сканирует её под все системы и ведёт в репозитории одну задачу с меткой `discord-update`. В ней сломанные плагины, пропавшие места сканера и функции macOS arm64, у которых изменились параметры. Последнее сканер сам не видит, адрес найден верно, а Discord падает уже во время работы.
+
+То же самое на закреплённых сборках проверяет задача `phoenix-sigscan-check` в каждом PR. Она падает, если плагин из [`docs/PLUGINS.md`](PLUGINS.md) перестал работать там, где он обещан.
+
+После починки закрепите новую сборку, поднимите `phoenix_version` в `Cargo.toml` и выпустите версию. Пока этого нет, Phencord никому новую сборку не предлагает, а старая перестаёт запускаться через 14 дней после того, как Discord её собрал.
+
+```bash
+cargo build --release -p phencord-launcher
+python3 -B scripts/phoenix_pins.py update --phencord target/release/phencord
+```
+
+---
+
 ## 1. Первичная диагностика
 
 ### Шаг 1. Запустите чекер
