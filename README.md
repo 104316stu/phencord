@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  This is a fork of <a href="https://github.com/aerosstube/phencord">aerosstube/phencord</a> with more plugins, made for Windows. It updates from here.<br>
+  This is a fork of <a href="https://github.com/aerosstube/phencord">aerosstube/phencord</a> for Windows. It goes into <b>the Discord you already have</b>, brings <a href="#what-this-fork-adds">nine more plugins</a> and updates from here.<br>
   The downloads for macOS and Linux are the ones of the main project.
 </p>
 
@@ -26,13 +26,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/aerosstube/phencord/actions/workflows/ci.yml"><img src="https://github.com/aerosstube/phencord/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/aerosstube/phencord/releases/latest"><img src="https://img.shields.io/github/v/release/aerosstube/phencord?label=release" alt="Latest release"></a>
+  <a href="https://github.com/104316stu/phencord/actions/workflows/ci.yml"><img src="https://github.com/104316stu/phencord/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/104316stu/phencord/releases/latest"><img src="https://img.shields.io/github/v/release/104316stu/phencord?label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <a href="https://phencord.com/">Website</a> ·
+  <a href="#what-this-fork-adds">What this fork adds</a> ·
   <a href="docs/PLUGINS.md">All plugins</a> ·
   <a href="#themes">Themes</a> ·
   <a href="#custom-wallpapers">Wallpapers</a> ·
@@ -49,6 +49,21 @@
 Vencord, Equicord and BetterDiscord change a web page, so they do not start in Discord Phoenix, a native program written in Rust with the GPUI toolkit. Phencord is made for it. Its pages sit in Discord's own settings and work the way you know from Vencord.
 
 Windows and Macs with Apple Silicon get everything below. Linux and Intel Macs get less. [See what works where](#what-works-where)
+
+## What this fork adds
+
+It is built on version 0.3.11 of the main project and adds this on Windows:
+
+- **Phencord in your usual Discord.** The main project makes a second Discord for it. Here it goes into yours, with your login and your icon. [Install](#install)
+- **StreamClips** keeps the last minutes of every screen share you watch. **Alt+C** saves them as a clip, only the stream and without sound.
+- **KeepDeleted** keeps deleted messages on the screen and marks them, also over restarts.
+- **ProfileHistory** lists what your friends changed about their profile, and who added or removed you.
+- **LastOnline** shows under a name how long ago somebody was online. It counts from the moment you turn it on.
+- **PinDMs** pins direct messages to the top of the list.
+- **AutoRing** rings somebody again until they join the call.
+- **VoiceDownload** adds a download to voice messages.
+- **HideSoundboardMute** hides the soundboard mute icon on people in calls.
+- **NoAds** hides quests, Shop marketing and Nitro promotions.
 
 ## Plugins, themes and wallpapers
 
@@ -98,7 +113,7 @@ Pick one of the seven built-in wallpaper themes on **User Settings > Phencord Se
 | Themes | ✓ | ✓ | - | ✓ |
 | Wallpaper | ✓ | ✓ | - | - |
 
-Checked with Discord Phoenix 2.0.102043. We counted the plugins by reading the code of each one. On Windows we also tried all of them in Discord, except some that only make sounds, need a real call or work in other programs, and on a Mac with Apple Silicon we tried most of them too. Nobody has tried Phencord on an Intel Mac yet. Windows and Linux here mean standard 64-bit PCs. There are [installers for Windows and Linux on ARM](https://github.com/aerosstube/phencord/releases/latest) too, but Phencord has no settings pages there yet, and Discord's own build for Linux on ARM has expired.
+Checked with Discord Phoenix 2.0.102043, this fork on Windows with 2.0.102170. We counted the plugins by reading the code of each one. On Windows we also tried all of them in Discord, except some that only make sounds, need a real call or work in other programs, and on a Mac with Apple Silicon we tried most of them too. Nobody has tried Phencord on an Intel Mac yet. Windows and Linux here mean standard 64-bit PCs. There are [installers for Windows and Linux on ARM](https://github.com/aerosstube/phencord/releases/latest) too, but Phencord has no settings pages there yet, and Discord's own build for Linux on ARM has expired.
 
 With all plugins on, Discord opens 0.3 seconds later on Windows and 0.1 seconds later on Linux. On a Mac we could not measure a difference. [How we measured](https://github.com/aerosstube/phencord/pull/62)
 
@@ -110,7 +125,7 @@ With all plugins on, Discord opens 0.3 seconds later on Windows and 0.1 seconds 
 2. Get [PhencordInstaller](https://github.com/104316stu/phencord/releases/latest/download/PhencordInstaller-windows-x86_64.exe) and open it.
 3. It closes Discord, opens it again and says whether Phencord is in it. If not, it leaves `phencord-report.txt` on your desktop with the reason. From then on, open Discord with its usual icon.
 
-Discord's files stay as they are. Your Discord shortcuts start it together with Phencord, and if that goes wrong, Discord opens without it. A set of plugins is on from the start.
+Discord's files stay as they are. Your Discord shortcuts start it together with Phencord, and if that goes wrong, Discord opens without it. The pages are in **User Settings**, under **Phencord Settings**. [Some plugins](#which-plugins-are-on-by-default) are on from the start.
 
 This line in PowerShell does the same as the program:
 
@@ -118,13 +133,15 @@ This line in PowerShell does the same as the program:
 irm https://raw.githubusercontent.com/104316stu/phencord/main/scripts/install-main.ps1 | iex
 ```
 
-To put the shortcuts back:
+To take Phencord out again, put the shortcuts back with this line and restart Discord. After that you can delete the folder `%LOCALAPPDATA%\PhencordMain`. Your settings are in there too.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PhencordMain\phencord\install-main.ps1" -Undo
 ```
 
 ### In a Discord of its own
+
+This makes a second Discord next to the one you have. On macOS and Linux it is the only way.
 
 1. Get the installer for [Windows](https://github.com/104316stu/phencord/releases/latest/download/Phencord-in-a-separate-Discord.exe), [macOS](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-macos-universal.dmg) or [Linux](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-linux-x86_64) and open it.
 2. Click **Download and install**. Discord Phoenix comes straight from Discord, 240 to 370 MB.
@@ -162,15 +179,16 @@ The files are not signed, because a certificate costs money every year. This is 
 - **macOS** says that it cannot check the app for malware. Allow it in **System Settings > Privacy & Security > Open Anyway**, or use the terminal command above. Later macOS asks for your Mac password, because Phencord signs the changed Discord with a key of its own, named privateKey. Discord would not start otherwise. Click **Always Allow**. macOS gets the password, not Phencord.
 - **Linux** needs you to run `chmod +x` on the downloaded file first. It also needs a graphics driver that supports Vulkan. If the window cannot open, the terminal command prints three more commands that finish the installation without it.
 
-Do not turn off your antivirus for Phencord. If it complains, please [tell us](https://github.com/aerosstube/phencord/issues/new/choose).
+Do not turn off your antivirus for Phencord. If it complains, do not run the file.
 
 ## Before you install
 
 - **Your account.** Client mods are against Discord's Terms of Service, and nobody can promise that your account is safe. If losing it would hurt, do not use a client mod.
-- **What the installer changes.** The separate copy of Discord Phoenix, and nothing in your regular Discord. On Windows it adds `phencord.dll`, makes Discord load it, and puts Discord Development into the Start menu and the list of installed apps. On macOS it adds a library to the app and signs it again. On both it also changes one media library so that noise suppression keeps working. On Linux it adds a library and puts a small startup script in place of Discord's program.
-- **How to remove it.** In the installer, choose **More**, then **Uninstall**. On Windows and Linux, this restores Discord's original files. On macOS, Discord's own signature is gone, so [get a fresh copy](docs/ADVANCED.md#remove-everything) if you want to keep Phoenix. Your settings and themes stay until you delete their folder.
-- **What plugins are allowed to do.** All plugins except FakeNitro run in a WebAssembly sandbox. They cannot read your files or log your keystrokes. A plugin needs a permission to see the text in Discord's message box or the messages you send. In Discord, the details of each plugin list its permissions. FakeNitro is native code inside Discord, like Phencord itself, and it is on from the start.
-- **What it sends.** Phencord itself sends nothing about you. When Discord starts and every hour while it stays open, Phencord checks GitHub and Discord for new versions, which you can change or turn off on the **Updater** page. The installer checks GitHub each time you open it. Plugins go online only while they are on. Seven of them, such as ReviewDB, can reach servers outside Discord, but only 16 fixed ones. In addition, MusicRichPresence contacts Last.fm or the ListenBrainz server you choose. Some plugins load files from Discord or send requests to it in your name.
+- **What changes in your usual Discord.** Its files do not. Phencord lies in a folder of its own, `%LOCALAPPDATA%\PhencordMain`. Your Discord shortcuts, and the entry that opens Discord when you log in, start Discord together with it. [How to take it out](#install)
+- **What the installer of a separate Discord changes.** That copy of Discord Phoenix, and nothing in your regular Discord. On Windows it adds `phencord.dll`, makes Discord load it, and puts Discord Development into the Start menu and the list of installed apps. On macOS it adds a library to the app and signs it again. On both it also changes one media library so that noise suppression keeps working. On Linux it adds a library and puts a small startup script in place of Discord's program.
+- **How to remove a separate Discord.** In its installer, choose **More**, then **Uninstall**. On Windows and Linux, this restores Discord's original files. On macOS, Discord's own signature is gone, so [get a fresh copy](docs/ADVANCED.md#remove-everything) if you want to keep Phoenix. Your settings and themes stay until you delete their folder.
+- **What plugins are allowed to do.** All plugins except FakeNitro run in a WebAssembly sandbox. They cannot read your files or log your keystrokes. A plugin needs a permission to see the text in Discord's message box or the messages you send. In Discord, the details of each plugin list its permissions. FakeNitro is native code inside Discord, like Phencord itself.
+- **What it sends.** Phencord itself sends nothing about you. When Discord starts and every hour while it stays open, Phencord checks GitHub and Discord for new versions, which you can change or turn off on the **Updater** page. The installers go to GitHub each time you open them. Plugins go online only while they are on. Seven of them, such as ReviewDB, can reach servers outside Discord, but only 16 fixed ones. In addition, MusicRichPresence contacts Last.fm or the ListenBrainz server you choose. Some plugins load files from Discord or send requests to it in your name.
 
 ## Questions
 
@@ -180,7 +198,7 @@ No, and [its author has no plans for it](https://github.com/Vendicated/Vencord/i
 
 ### Will I have two Discords?
 
-Only with the installer. The new one is called Discord Development, and your regular one works as before. With the PowerShell line above, Phencord goes into the Discord you have.
+No, PhencordInstaller puts Phencord into the Discord you have. Only `Phencord-in-a-separate-Discord.exe` makes a second one. That one is called Discord Development, and your regular one works as before.
 
 ### Can I bring my Vencord settings?
 
@@ -188,20 +206,24 @@ Not your list of plugins. You have to turn them on again. You can keep your them
 
 ### Which plugins are on by default?
 
-FakeNitro and NoTrack. Everything else stays off until you turn it on.
+In your usual Discord, a set of 37 is on, among them MessageLogger, KeepDeleted, SilentTyping, ShowHiddenChannels, Translate, PinDMs and NoTrack. [The whole set](scripts/main-discord/config.json) is only used the first time, so your own choice stays when you install again. StreamClips and FakeNitro are off.
+
+In a separate Discord, FakeNitro and NoTrack are on. Everything else stays off until you turn it on.
 
 ### What happens when Discord updates?
 
-Phencord tells you whether it is ready for the new Phoenix. When it is, one click updates both. If Discord has updated itself and Phencord is gone, open the installer and click **Install Phencord**. Your settings are still there.
+Your usual Discord updates itself, and Phencord starts with the new version too. A plugin that no longer fits stays off until there is a new Phencord. If Discord crashes with Phencord, it opens again without it.
+
+In a separate Discord, Phencord tells you whether it is ready for the new Phoenix. When it is, one click updates both. If Discord has updated itself and Phencord is gone, open the installer and click **Install Phencord**. Your settings are still there.
 
 ### Something is broken
 
-[Open an issue](https://github.com/aerosstube/phencord/issues/new/choose), or check [the manual](docs/ADVANCED.md#when-something-goes-wrong).
+Check [the manual](docs/ADVANCED.md#when-something-goes-wrong) first. In your usual Discord, opening PhencordInstaller again repairs Phencord. What this fork adds is not the work of the main project, so please [open an issue there](https://github.com/aerosstube/phencord/issues/new/choose) only if it goes wrong with their Phencord as well.
 
 ## More
 
 - [Files, Safe Mode, command line, nightly builds, building from source, your own plugin](docs/ADVANCED.md)
-- [Questions and ideas](https://github.com/aerosstube/phencord/discussions)
+- [Website](https://phencord.com/) and [discussions](https://github.com/aerosstube/phencord/discussions) of the main project
 - [How to contribute](CONTRIBUTING.md)
 
 If Phencord is useful to you, a star helps other people find it.
