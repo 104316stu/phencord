@@ -7,7 +7,7 @@ use serde::{
 };
 
 pub const PER_CHUNK: usize = 100;
-/// New events kept on top of the built-in ones (storage allows 512 KB).
+/// Chunks of events that are kept (storage allows 512 KB).
 pub const MAX_CHUNKS: usize = 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -18,6 +18,17 @@ pub struct Profile {
    /// `None` until a profile was opened.
    #[serde(default, skip_serializing_if = "Option::is_none")]
    pub b: Option<String>,
+}
+
+impl Profile {
+   fn of(user: &User) -> Self {
+      Self {
+         u: user.username.clone().flatten(),
+         g: user.global_name.clone().flatten(),
+         a: user.avatar.clone().flatten(),
+         b: None,
+      }
+   }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,13 +64,6 @@ pub fn is_deleted_name(name: &str) -> bool {
    name.starts_with("deleted_user_") || name.starts_with("deleted user ")
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct Seed {
-   pub me:     String,
-   pub users:  BTreeMap<String, Profile>,
-   pub events: Vec<Event>,
-}
-
 /// Fields of a Discord user; a field that is absent did not change.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct User {
@@ -80,9 +84,7 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<Strin
 pub struct Book {
    pub users:  BTreeMap<String, Profile>,
    pub events: Vec<Event>,
-   /// Events before this index are built in and never saved again.
-   pub seeded: usize,
-   /// How many events after the built-in ones are in storage.
+   /// How many events are in storage.
    pub saved:  usize,
    /// Slot of the oldest saved chunk.
    pub head:   usize,
@@ -153,16 +155,19 @@ impl Book {
       }
    }
 
+   /// Remembers the first friend list. Nobody on it is a new friend.
+   pub fn meet(&mut self, friends: &[User]) -> bool {
+      self
+         .users
+         .extend(friends.iter().map(|f| (f.id.clone(), Profile::of(f))));
+      !friends.is_empty()
+   }
+
    pub fn add_friend(&mut self, user: &User, at: u64) {
       if self.users.contains_key(&user.id) {
          return;
       }
-      self.users.insert(user.id.clone(), Profile {
-         u: user.username.clone().flatten(),
-         g: user.global_name.clone().flatten(),
-         a: user.avatar.clone().flatten(),
-         b: None,
-      });
+      self.users.insert(user.id.clone(), Profile::of(user));
       let name = user.username.clone().flatten();
       self.push(at, &user.id, "friendAdded", None, name);
    }
@@ -184,7 +189,8 @@ impl Book {
    /// Blocking someone also ends the friendship, sometimes in a message before.
    pub fn block(&mut self, id: &str, at: u64) -> bool {
       if !self.remove_friend(id, at)
-         && !self.events[self.seeded..]
+         && !self
+            .events
             .iter()
             .any(|e| e.u == id && e.k == "unfriended" && at.saturating_sub(e.at) < 5_000)
       {
@@ -202,10 +208,10 @@ impl Book {
 
    /// Changes the newest saved event that `find` accepts.
    fn change(&mut self, find: impl Fn(&Event) -> bool, edit: impl FnOnce(&mut Event)) -> bool {
-      let Some(i) = self.events[self.seeded..].iter().rposition(find) else {
+      let Some(i) = self.events.iter().rposition(find) else {
          return false;
       };
-      edit(&mut self.events[self.seeded + i]);
+      edit(&mut self.events[i]);
       self.saved = self.saved.min(i);
       true
    }
@@ -219,7 +225,8 @@ impl Book {
 
    /// The newest goodbye without a reason, except those in `skip`.
    pub fn unexplained(&self, skip: &[(String, u64)]) -> Option<(String, u64)> {
-      self.events[self.seeded..]
+      self
+         .events
          .iter()
          .rev()
          .filter(|e| e.k == "unfriended" && e.r.is_none())
@@ -297,22 +304,23 @@ impl Book {
       let head = self.head;
       chunks.sort_by_key(|(slot, _)| (slot + MAX_CHUNKS - head) % MAX_CHUNKS);
       self.events.extend(chunks.into_iter().flat_map(|(_, c)| c));
-      self.saved = self.events.len() - self.seeded;
+      self.saved = self.events.len();
    }
 
    /// Every chunk with events that are not saved yet: `(slot, json)`. Call
    /// [`Self::mark_saved`] once they are stored.
    pub fn unsaved_chunks(&mut self) -> Vec<(usize, String)> {
-      while self.events.len() - self.seeded > MAX_CHUNKS * PER_CHUNK {
-         self.events.drain(self.seeded..self.seeded + PER_CHUNK);
+      while self.events.len() > MAX_CHUNKS * PER_CHUNK {
+         self.events.drain(..PER_CHUNK);
          self.saved = self.saved.saturating_sub(PER_CHUNK);
          self.head = (self.head + 1) % MAX_CHUNKS;
       }
-      let new = &self.events[self.seeded..];
-      if self.saved >= new.len() {
+      if self.saved >= self.events.len() {
          return Vec::new();
       }
-      new.chunks(PER_CHUNK)
+      self
+         .events
+         .chunks(PER_CHUNK)
          .enumerate()
          .skip(self.saved / PER_CHUNK)
          .filter_map(|(i, c)| Some(((self.head + i) % MAX_CHUNKS, serde_json::to_string(c).ok()?)))
@@ -320,6 +328,6 @@ impl Book {
    }
 
    pub fn mark_saved(&mut self) {
-      self.saved = self.events.len() - self.seeded;
+      self.saved = self.events.len();
    }
 }

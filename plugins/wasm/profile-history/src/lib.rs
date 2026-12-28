@@ -10,18 +10,12 @@ use book::{
    Book,
    Event,
    MAX_CHUNKS,
-   Seed,
    User,
    is_deleted_name,
 };
 use phencord_sdk::*;
 use serde::Deserialize;
 
-/// A history to start with; it is empty but for the tests.
-#[cfg(not(test))]
-const SEED: &str = "{}";
-#[cfg(test)]
-const SEED: &str = r#"{"me":"1","users":{"2":{"u":"friend"}},"events":[{"at":1,"u":"2","n":"friend","k":"friendAdded"}]}"#;
 /// The Quests row of the sidebar, below which History has its own.
 const ANCHOR: &str = "dm-quests";
 const SHARDS: usize = 4;
@@ -60,6 +54,7 @@ pub struct HistorySettings {
 #[derive(Debug, Default)]
 pub struct ProfileHistory {
    enabled: bool,
+   /// Whose friends these are; empty until the first `READY`.
    me:      String,
    book:    Book,
    /// Goodbyes that were looked into since the start.
@@ -115,6 +110,9 @@ struct Bio {
    bio: Option<String>,
 }
 
+/// Key of the account the history belongs to. With two accounts it is the one
+/// that connected first.
+const ACCOUNT: &str = "account";
 /// Key of the connection heard last, and since when.
 const CONNECTION: &str = "connection";
 
@@ -131,14 +129,8 @@ fn shard(id: &str) -> usize {
 
 impl ProfileHistory {
    fn load(&mut self, cx: &mut Ctx<'_>) {
-      let seed: Seed = serde_json::from_str(SEED).unwrap_or_default();
-      self.me = seed.me;
-      self.book = Book {
-         seeded: seed.events.len(),
-         events: seed.events,
-         users: seed.users,
-         ..Book::default()
-      };
+      self.me = cx.store().get(ACCOUNT).ok().flatten().unwrap_or_default();
+      self.book = Book::default();
       let mut saved = std::collections::BTreeMap::new();
       for i in 0..SHARDS {
          let raw = cx.store().get(&format!("users{i}")).ok().flatten();
@@ -305,11 +297,13 @@ impl PluginV2 for ProfileHistory {
    }
 
    fn on_gateway_event_v2(&mut self, cx: &mut Ctx<'_>, event: &GatewayEvent) {
+      let is_first = self.me.is_empty() && event.name == "READY";
       if !self.enabled
-         || event
-            .current_user_id
-            .as_ref()
-            .is_some_and(|id| *id != self.me)
+         || !is_first
+            && event
+               .current_user_id
+               .as_ref()
+               .is_some_and(|id| *id != self.me)
       {
          return;
       }
@@ -318,7 +312,13 @@ impl PluginV2 for ProfileHistory {
       let changed = match event.name.as_str() {
          "READY" => {
             serde_json::from_str::<Ready>(json).is_ok_and(|r| {
-               if r.user.id != self.me {
+               if is_first {
+                  self.me.clone_from(&r.user.id);
+                  if let Err(e) = cx.store().set(ACCOUNT, &self.me) {
+                     cx.log()
+                        .warn(&format!("profileHistory: could not save: {e:?}"));
+                  }
+               } else if r.user.id != self.me {
                   return false;
                }
                let users: HashMap<&str, &User> =
@@ -340,7 +340,11 @@ impl PluginV2 for ProfileHistory {
                   })
                   .collect();
                let since = Self::known_since(cx, &r.session_id, at);
-               self.book.sync(&friends, at, since)
+               if self.book.users.is_empty() {
+                  self.book.meet(&friends)
+               } else {
+                  self.book.sync(&friends, at, since)
+               }
             })
          },
          "RELATIONSHIP_ADD" => {
@@ -486,6 +490,89 @@ mod tests {
 
    use super::*;
 
+   const ME: &str = "1";
+   const FRIEND: &str = "2";
+
+   /// An installation without any history.
+   fn new_install() -> TestHarnessV2<ProfileHistory> {
+      let mut h = TestHarnessV2::<ProfileHistory>::new();
+      h.enable().unwrap();
+      h
+   }
+
+   /// One that knows the account and a friend.
+   fn with_friend() -> TestHarnessV2<ProfileHistory> {
+      let mut h = new_install();
+      h.dispatch_gateway(&ready(ME, "session-0", &[user(FRIEND, "friend")]));
+      h
+   }
+
+   fn ready(me: &str, session: &str, friends: &[User]) -> GatewayEvent {
+      let friends: Vec<_> = friends
+         .iter()
+         .map(|f| {
+            serde_json::json!({ "id": f.id, "type": 1, "user": {
+               "id": f.id, "username": f.username, "global_name": f.global_name, "avatar": f.avatar,
+            } })
+         })
+         .collect();
+      GatewayEvent {
+         name:            "READY".to_owned(),
+         payload_json:    serde_json::json!({
+            "user": { "id": me }, "session_id": session, "relationships": friends,
+         })
+         .to_string(),
+         current_user_id: Some(me.to_owned()),
+      }
+   }
+
+   fn renamed(me: &str, id: &str, name: &str) -> GatewayEvent {
+      GatewayEvent {
+         name:            "PRESENCE_UPDATE".to_owned(),
+         payload_json:    serde_json::json!({ "user": { "id": id, "username": name } }).to_string(),
+         current_user_id: Some(me.to_owned()),
+      }
+   }
+
+   fn kinds(h: &TestHarnessV2<ProfileHistory>) -> Vec<(&str, &str)> {
+      let events = h.plugin().book.events.iter();
+      events.map(|e| (e.k.as_str(), e.n.as_str())).collect()
+   }
+
+   #[test]
+   fn a_new_installation_records_changes() {
+      let mut h = new_install();
+      h.dispatch_gateway(&renamed(ME, FRIEND, "too early"));
+      h.dispatch_gateway(&ready(ME, "s1", &[user(FRIEND, "a"), user("3", "b")]));
+      assert!(kinds(&h).is_empty(), "nobody on the first list is new");
+      h.dispatch_gateway(&renamed(ME, FRIEND, "c"));
+      assert_eq!(kinds(&h), [("username", "c")]);
+      h.disable();
+      h.enable().unwrap();
+      h.dispatch_gateway(&renamed(ME, FRIEND, "d"));
+      h.dispatch_gateway(&ready(ME, "s2", &[user(FRIEND, "d"), user("4", "e")]));
+      assert_eq!(kinds(&h), [
+         ("username", "c"),
+         ("username", "d"),
+         ("unfriended", "b"),
+         ("friendAdded", "e")
+      ]);
+   }
+
+   #[test]
+   fn a_second_account_changes_nothing() {
+      let mut h = with_friend();
+      h.dispatch_gateway(&ready("5", "s5", &[user("6", "x")]));
+      h.dispatch_gateway(&renamed("5", FRIEND, "y"));
+      assert!(kinds(&h).is_empty());
+      assert_eq!(h.plugin().me, ME);
+      h.disable();
+      h.enable().unwrap();
+      h.dispatch_gateway(&ready("5", "s6", &[user("6", "x")]));
+      assert_eq!(h.plugin().me, ME, "nor after a restart");
+      assert!(kinds(&h).is_empty());
+   }
+
    fn user(id: &str, name: &str) -> User {
       serde_json::from_str(&format!(
          r#"{{"id":"{id}","username":"{name}","global_name":null,"avatar":null}}"#
@@ -528,23 +615,24 @@ mod tests {
 
    #[test]
    fn a_restart_during_a_connection_brings_no_old_pictures_back() {
-      let seed: Seed = serde_json::from_str(SEED).unwrap();
-      let id = seed.users.keys().next().unwrap().clone();
-      let mut h = TestHarnessV2::<ProfileHistory>::new();
-      h.enable().unwrap();
+      let mut h = with_friend();
+      let id = FRIEND;
       let friend = |id: &str, avatar: &str| serde_json::json!({ "id": id, "type": 1, "user": { "id": id, "avatar": avatar } });
       let ready = |session: &str, avatar: &str| {
          GatewayEvent {
-         name: "READY".to_owned(),
-         payload_json: serde_json::json!({
-            "user": { "id": seed.me }, "session_id": session,
-            "relationships": seed.users.keys().map(|k| friend(k, if *k == id { avatar } else { "x" })).collect::<Vec<_>>(),
-         }).to_string(),
-         current_user_id: Some(seed.me.clone()),
-      }
+            name:            "READY".to_owned(),
+            payload_json:    serde_json::json!({
+               "user": { "id": ME }, "session_id": session,
+               "relationships": [friend(id, avatar)],
+            })
+            .to_string(),
+            current_user_id: Some(ME.to_owned()),
+         }
       };
       let pictures = |h: &TestHarnessV2<ProfileHistory>| {
-         h.plugin().book.events[seed.events.len()..]
+         h.plugin()
+            .book
+            .events
             .iter()
             .filter(|e| e.u == id)
             .filter_map(|e| e.a.clone())
@@ -554,7 +642,7 @@ mod tests {
       h.dispatch_gateway(&GatewayEvent {
          name:            "PRESENCE_UPDATE".to_owned(),
          payload_json:    format!(r#"{{"user":{{"id":"{id}","avatar":"b"}}}}"#),
-         current_user_id: Some(seed.me.clone()),
+         current_user_id: Some(ME.to_owned()),
       });
       assert_eq!(pictures(&h), ["a", "b"]);
       h.disable();
@@ -616,21 +704,19 @@ mod tests {
 
    #[test]
    fn asks_discord_whether_the_account_exists() {
-      let seed: Seed = serde_json::from_str(SEED).unwrap();
-      let id = seed.users.keys().next().unwrap().clone();
-      let mut h = TestHarnessV2::<ProfileHistory>::new();
-      h.enable().unwrap();
+      let mut h = with_friend();
+      let id = FRIEND;
       h.dispatch_gateway(&GatewayEvent {
          name:            "RELATIONSHIP_REMOVE".to_owned(),
          payload_json:    format!(r#"{{"id":"{id}","type":1}}"#),
-         current_user_id: Some(seed.me),
+         current_user_id: Some(ME.to_owned()),
       });
       let Some(Waiting::Timer(timer)) = h.plugin().waiting else {
          panic!("no timer")
       };
       h.dispatch_timer(timer, 0);
       let (req, route) = h.host().rest_requests.last().cloned().unwrap();
-      assert_eq!(route, RestRoute::GetUser(id));
+      assert_eq!(route, RestRoute::GetUser(id.to_owned()));
       h.dispatch_rest_response(
          req,
          Ok(&RestResponse {
@@ -715,15 +801,14 @@ mod tests {
 
    #[test]
    fn survives_a_restart_and_keeps_the_old_history() {
-      let seed: Seed = serde_json::from_str(SEED).unwrap();
-      let id = seed.users.keys().next().unwrap().clone();
-      let mut h = TestHarnessV2::<ProfileHistory>::new();
-      h.enable().unwrap();
-      assert_eq!(h.plugin().book.events.len(), seed.events.len());
+      let mut h = with_friend();
+      let id = FRIEND;
+      h.dispatch_gateway(&renamed(ME, id, "old"));
+      assert_eq!(h.plugin().book.events.len(), 1);
       let ev = GatewayEvent {
          name:            "USER_UPDATE".to_owned(),
          payload_json:    format!(r#"{{"id":"{id}","global_name":"Zed-test"}}"#),
-         current_user_id: Some(seed.me.clone()),
+         current_user_id: Some(ME.to_owned()),
       };
       h.dispatch_gateway(&ev);
       h.dispatch_gateway(&GatewayEvent {
@@ -733,7 +818,7 @@ mod tests {
       });
       h.disable();
       h.enable().unwrap();
-      assert_eq!(h.plugin().book.events.len(), seed.events.len() + 1);
-      assert_eq!(h.plugin().book.users[&id].g.as_deref(), Some("Zed-test"));
+      assert_eq!(h.plugin().book.events.len(), 2);
+      assert_eq!(h.plugin().book.users[id].g.as_deref(), Some("Zed-test"));
    }
 }
