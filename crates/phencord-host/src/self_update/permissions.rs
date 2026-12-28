@@ -156,10 +156,12 @@ struct System;
 impl Macos for System {
    fn requirement(&self, app: &Path) -> Option<String> {
       let out = Command::new("/usr/bin/codesign")
-         .args(["-d", "-r-"])
+         .args(["-d", "-r-", "--"])
          .arg(app)
+         .stdin(Stdio::null())
          .output()
-         .ok()?;
+         .ok()
+         .filter(|out| out.status.success())?;
       designated(&String::from_utf8_lossy(&out.stdout)).map(str::to_owned)
    }
 
