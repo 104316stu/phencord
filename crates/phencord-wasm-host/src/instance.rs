@@ -39,6 +39,8 @@ use crate::{
       CallBudget,
       HOSTCALL_FUEL_BYTES,
       MAX_COMPONENT_HANDLES,
+      MAX_STORE_TOTAL_BYTES,
+      MAX_STORE_VALUE_BYTES,
    },
    manifest::{
       DiscoveredManifest,
@@ -144,6 +146,21 @@ pub(crate) fn arm_call(
    Ok(())
 }
 
+/// Same as [`arm_call`] for a call in which the plugin works through what it
+/// saved: all of it when it starts or ends, else as much as one value may have.
+pub(crate) fn arm_call_with_store(
+   store: &mut Store<PluginStoreState>,
+   budget: CallBudget,
+) -> wasmtime::Result<()> {
+   let most = if budget == BUDGET_LIFECYCLE {
+      MAX_STORE_TOTAL_BYTES
+   } else {
+      MAX_STORE_VALUE_BYTES
+   };
+   let bytes = store.data_mut().saved_bytes().min(most);
+   arm_call(store, budget.reading(bytes))
+}
+
 /// Instantiates either a v0.1 or v0.2 component, verifies its manifest, and
 /// calls `enable()`.
 pub(crate) fn instantiate_and_verify_discovered(
@@ -238,7 +255,7 @@ fn instantiate_and_verify_v1(
    }
 
    promote_verified_grants(&mut store, grants);
-   if let Err(e) = arm_call(&mut store, BUDGET_LIFECYCLE) {
+   if let Err(e) = arm_call_with_store(&mut store, BUDGET_LIFECYCLE) {
       store.data_mut().cleanup_resources();
       return Err((HostInitError::Instantiate(fmt_wt_err(e)), false));
    }
@@ -264,7 +281,7 @@ fn instantiate_and_verify_v1(
 
 impl ActiveInstanceV1 {
    fn shutdown(mut self, watchdog: &EpochWatchdog) {
-      if arm_call(&mut self.store, BUDGET_LIFECYCLE).is_ok() {
+      if arm_call_with_store(&mut self.store, BUDGET_LIFECYCLE).is_ok() {
          let _in_flight = watchdog.enter();
          if let Err(err) = self.bindings.call_disable(&mut self.store) {
             log::warn!(

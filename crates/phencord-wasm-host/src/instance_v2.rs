@@ -65,6 +65,7 @@ use crate::{
    },
    instance::{
       arm_call,
+      arm_call_with_store,
       fmt_wt_err,
       new_verification_store,
       promote_verified_grants,
@@ -291,7 +292,7 @@ pub(crate) fn instantiate_and_verify_v2(
    }
 
    promote_verified_grants(&mut store, grants);
-   if let Err(e) = arm_call(&mut store, BUDGET_LIFECYCLE) {
+   if let Err(e) = arm_call_with_store(&mut store, BUDGET_LIFECYCLE) {
       store.data_mut().cleanup_resources();
       return Err((HostInitError::Instantiate(fmt_wt_err(e)), false));
    }
@@ -323,7 +324,7 @@ pub(crate) fn instantiate_and_verify_v2(
 
 impl ActiveInstanceV2 {
    pub fn shutdown(mut self, watchdog: &EpochWatchdog) {
-      if arm_call(&mut self.store, BUDGET_LIFECYCLE).is_ok() {
+      if arm_call_with_store(&mut self.store, BUDGET_LIFECYCLE).is_ok() {
          let _in_flight = watchdog.enter();
          if let Err(err) = dispatch_base!(&self.base, call_disable(&mut self.store)) {
             log::warn!(
@@ -345,7 +346,7 @@ impl ActiveInstanceV2 {
       key: &str,
       value: &SettingValue,
    ) -> Result<(), String> {
-      arm_call(&mut self.store, BUDGET_LIFECYCLE).map_err(fmt_wt_err)?;
+      arm_call_with_store(&mut self.store, BUDGET_LIFECYCLE).map_err(fmt_wt_err)?;
       let wit_val = setting_value_to_wit(value);
       let _g = wd.enter();
       dispatch_base!(
@@ -392,7 +393,7 @@ impl ActiveInstanceV2 {
       wd: &EpochWatchdog,
       s: &str,
    ) -> Result<Verdict, String> {
-      arm_call(&mut self.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
+      arm_call_with_store(&mut self.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
       let _g = wd.enter();
       dispatch_base!(&self.base, call_on_incoming_message(&mut self.store, s))
          .map(verdict_from_wit)
@@ -417,14 +418,14 @@ impl ActiveInstanceV2 {
       wd: &EpochWatchdog,
       action: &UiActionEvent,
    ) -> Result<(), String> {
-      arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+      arm_call_with_store(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
       let wit_a = ui_action_to_wit(action);
       let _g = wd.enter();
       dispatch_base!(&self.base, call_on_ui_action(&mut self.store, &wit_a)).map_err(fmt_wt_err)
    }
 
    pub fn call_on_tick(&mut self, wd: &EpochWatchdog, now_ms: u64) -> Result<(), String> {
-      arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+      arm_call_with_store(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
       let _g = wd.enter();
       dispatch_base!(&self.base, call_on_tick(&mut self.store, now_ms)).map_err(fmt_wt_err)
    }

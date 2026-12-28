@@ -94,6 +94,7 @@ use crate::{
    engine::EpochWatchdog,
    instance::{
       arm_call,
+      arm_call_with_store,
       fmt_wt_err,
    },
    security_v2::{
@@ -310,7 +311,7 @@ pub(crate) fn call_on_menu_click(
    let Some(wit_target) = menu_target_v3_to_v2(&menu_target_to_wit(target)) else {
       return Ok(());
    };
-   arm_call(store, BUDGET_V2_EVENT).map_err(fmt_wt_err)?;
+   arm_call_with_store(store, BUDGET_V2_EVENT).map_err(fmt_wt_err)?;
    let _g = wd.enter();
    guest
       .call_on_menu_click(store, item_id, &wit_target)
@@ -482,7 +483,7 @@ pub(crate) fn call_on_timer(
    let Some(ref guest) = exports.timers else {
       return Ok(());
    };
-   arm_call(store, BUDGET_V2_ASYNC).map_err(fmt_wt_err)?;
+   arm_call_with_store(store, BUDGET_V2_ASYNC).map_err(fmt_wt_err)?;
    let _g = wd.enter();
    guest
       .call_on_timer(store, timer_id, now_ms)

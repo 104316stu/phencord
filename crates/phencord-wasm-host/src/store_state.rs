@@ -215,6 +215,14 @@ impl PluginStoreState {
       }
    }
 
+   /// How much the plugin has saved, 0 if it may not or it cannot be read.
+   pub fn saved_bytes(&mut self) -> usize {
+      if self.grants.contains(Grant::LocalStore) {
+         let _ = self.ensure_store_loaded();
+      }
+      self.store_total_bytes
+   }
+
    pub fn store_get(&mut self, key: &str) -> Result<Option<String>, HostError> {
       if key.is_empty() {
          return Err(HostError::InvalidArgument);

@@ -69,6 +69,7 @@ use crate::{
    engine::EpochWatchdog,
    instance::{
       arm_call,
+      arm_call_with_store,
       fmt_wt_err,
    },
    instance_v2::{
@@ -222,7 +223,7 @@ impl ActiveInstanceV2 {
       let Some(ref guest) = exports.menus else {
          return Ok(());
       };
-      arm_call(&mut self.store, BUDGET_V2_EVENT).map_err(fmt_wt_err)?;
+      arm_call_with_store(&mut self.store, BUDGET_V2_EVENT).map_err(fmt_wt_err)?;
       let wit_target = menu_target_to_wit(target);
       let _g = wd.enter();
       guest
@@ -491,7 +492,7 @@ impl ActiveInstanceV2 {
       let Some(ref guest) = exports.timers else {
          return Ok(());
       };
-      arm_call(&mut self.store, BUDGET_V2_ASYNC).map_err(fmt_wt_err)?;
+      arm_call_with_store(&mut self.store, BUDGET_V2_ASYNC).map_err(fmt_wt_err)?;
       let _g = wd.enter();
       guest
          .call_on_timer(&mut self.store, timer_id, now_ms)

@@ -39,6 +39,7 @@ use phencord_sdk::{
 use super::{
    ActiveInstance,
    arm_call,
+   arm_call_with_store,
    fmt_wt_err,
 };
 use crate::{
@@ -82,7 +83,7 @@ impl ActiveInstance {
    ) -> Result<(), String> {
       match self {
          Self::V1(i) => {
-            arm_call(&mut i.store, BUDGET_LIFECYCLE).map_err(fmt_wt_err)?;
+            arm_call_with_store(&mut i.store, BUDGET_LIFECYCLE).map_err(fmt_wt_err)?;
             let wit_val = setting_value_to_wit(value);
             let _g = wd.enter();
             i.bindings
@@ -150,7 +151,7 @@ impl ActiveInstance {
    ) -> Result<Verdict, String> {
       match self {
          Self::V1(i) => {
-            arm_call(&mut i.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
+            arm_call_with_store(&mut i.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
             let _g = wd.enter();
             i.bindings
                .call_on_incoming_message(&mut i.store, s)
@@ -187,7 +188,7 @@ impl ActiveInstance {
    ) -> Result<(), String> {
       match self {
          Self::V1(i) => {
-            arm_call(&mut i.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+            arm_call_with_store(&mut i.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
             let wit_a = ui_action_to_wit(action);
             let _g = wd.enter();
             i.bindings
@@ -201,7 +202,7 @@ impl ActiveInstance {
    pub fn call_on_tick(&mut self, wd: &EpochWatchdog, now_ms: u64) -> Result<(), String> {
       match self {
          Self::V1(i) => {
-            arm_call(&mut i.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+            arm_call_with_store(&mut i.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
             let _g = wd.enter();
             i.bindings
                .call_on_tick(&mut i.store, now_ms)
