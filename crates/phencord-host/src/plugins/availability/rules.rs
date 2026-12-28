@@ -221,7 +221,17 @@ pub(in crate::plugins) fn evaluate_id_caps(
 
    let mut partial_notes: Vec<String> = Vec::new();
    let mut platform_partial_label: Option<&'static str> = None;
-   if plugin_id == "notificationVolume" && !platform.has_one_shot_sound_layout() {
+   // The notifications of macOS have a sound of their own, which needs no hook.
+   let only_mac_notifications = plugin_id == "notificationVolume"
+      && platform.os == TargetOs::MacOs
+      && scan.is_some_and(|s| !s.sound_cmd_send);
+   if only_mac_notifications {
+      platform_partial_label = Some(platform.arch_label());
+      partial_notes.push(format!(
+         "The sounds of Discord are not scaled on {}; only the notifications of macOS are.",
+         platform.arch_label()
+      ));
+   } else if plugin_id == "notificationVolume" && !platform.has_one_shot_sound_layout() {
       platform_partial_label = Some(platform.arch_label());
       partial_notes.push(format!(
          "Message sounds are not scaled on {}; only call ringtones are scaled.",
@@ -460,6 +470,9 @@ pub(in crate::plugins) fn evaluate_id_caps(
          continue;
       }
       if no_reply_mention && cap == HookCaps::INCOMING_MESSAGE {
+         continue;
+      }
+      if only_mac_notifications && cap == HookCaps::SOUND {
          continue;
       }
       if matches!(

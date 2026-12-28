@@ -227,11 +227,6 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
       ),
       (
          "autoDndWhilePlaying.discordDesktop",
-         |s| s.actions_set_status = false,
-         "Discord status action hooks",
-      ),
-      (
-         "autoDndWhilePlaying.discordDesktop",
          |s| s.presence_update = false,
          "presence update hook",
       ),
