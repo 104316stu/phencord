@@ -658,96 +658,71 @@ fn refuse_usual_discord_blocks_electron_starter_and_embedded_phoenix_copies() {
    let _ = fs::remove_dir_all(&root);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
-fn macos_plist_rewrites_stable_identity_only_and_preserves_nested_dicts() {
-   let stable_plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-<plist version=\"1.0\">\n\
-<dict>\n\
-\t<key>CFBundleDisplayName</key>\n\
-\t<string>Discord</string>\n\
-\t<key>CFBundleExecutable</key>\n\
-\t<string>Discord</string>\n\
-\t<key>CFBundleIdentifier</key>\n\
-\t<string>com.hnc.Discord</string>\n\
-\t<key>CFBundleName</key>\n\
-\t<string>Discord</string>\n\
-\t<key>NSServices</key>\n\
-\t<array>\n\
-\t\t<dict>\n\
-\t\t\t<key>CFBundleName</key>\n\
-\t\t\t<string>NestedKeep</string>\n\
-\t\t\t<key>NSRequiredContext</key>\n\
-\t\t\t<dict/>\n\
-\t\t</dict>\n\
-\t</array>\n\
-</dict>\n\
-</plist>\n";
-
-   let rewritten = macos_plist::rewrite_plist_identity_xml(stable_plist)
-      .unwrap()
-      .expect("Stable plist must be rewritten");
-   assert!(
-      rewritten
-         .contains("<key>CFBundleIdentifier</key>\n\t<string>com.hnc.DiscordDevelopment</string>")
-   );
-   assert!(rewritten.contains("<key>CFBundleName</key>\n\t<string>Discord Phoenix</string>"));
-   assert!(
-      rewritten.contains("<key>CFBundleDisplayName</key>\n\t<string>Discord Phoenix</string>")
-   );
-   // Executable name and nested dict keys stay untouched.
-   assert!(rewritten.contains("<key>CFBundleExecutable</key>\n\t<string>Discord</string>"));
-   assert!(rewritten.contains("<key>CFBundleName</key>\n\t\t\t<string>NestedKeep</string>"));
-
-   // Second run is a strict no-op (already com.hnc.DiscordDevelopment).
-   assert_eq!(
-      macos_plist::rewrite_plist_identity_xml(&rewritten).unwrap(),
-      None
-   );
-
-   // Canary / Development bundles are never rewritten.
-   let canary = stable_plist.replace("com.hnc.Discord", "com.hnc.DiscordCanary");
-   assert_eq!(
-      macos_plist::rewrite_plist_identity_xml(&canary).unwrap(),
-      None
-   );
-
-   // Missing CFBundleName / CFBundleDisplayName keys are inserted at root
-   // level.
-   let minimal = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>\
-      <key>CFBundleIdentifier</key><string>com.hnc.Discord</string></dict></plist>";
-   let expanded = macos_plist::rewrite_plist_identity_xml(minimal)
-      .unwrap()
-      .expect("minimal plist must be rewritten");
-   assert!(expanded.contains("com.hnc.DiscordDevelopment"));
-   assert!(expanded.contains("<key>CFBundleName</key>\n\t<string>Discord Phoenix</string>"));
-   assert!(expanded.contains("<key>CFBundleDisplayName</key>\n\t<string>Discord Phoenix</string>"));
-
-   // Disk helper rewrites atomically, is idempotent, and rejects symlinks.
-   let root = std::env::temp_dir().join(format!("phencord-plist-disk-{}", std::process::id()));
+fn only_a_stable_build_gets_a_name_and_an_identifier_of_its_own() {
+   const STABLE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+      <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+      \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+      <plist version=\"1.0\"><dict>\n\
+      <key>CFBundleDisplayName</key><string>Discord</string>\n\
+      <key>CFBundleExecutable</key><string>Discord</string>\n\
+      <key>CFBundleIdentifier</key><string>com.hnc.Discord</string>\n\
+      <key>CFBundleURLTypes</key><array><dict>\n\
+      <key>CFBundleName</key><string>Nested</string>\n\
+      </dict></array>\n\
+      </dict></plist>\n";
+   let root = std::env::temp_dir().join(format!("phencord-plist-{}", std::process::id()));
    let _ = fs::remove_dir_all(&root);
    let app = root.join("Discord Phoenix.app");
    let plist = app.join("Contents/Info.plist");
    fs::create_dir_all(plist.parent().unwrap()).unwrap();
-   fs::write(&plist, stable_plist).unwrap();
-   assert!(macos_plist::ensure_macos_bundle_identity(&app).unwrap());
-   assert!(!macos_plist::ensure_macos_bundle_identity(&app).unwrap());
-   let on_disk = fs::read_to_string(&plist).unwrap();
-   assert!(on_disk.contains("com.hnc.DiscordDevelopment"));
-   assert!(on_disk.contains("Discord Phoenix"));
-   #[cfg(unix)]
-   {
-      let outside = root.join("outside.plist");
-      fs::write(&outside, stable_plist).unwrap();
-      fs::remove_file(&plist).unwrap();
-      std::os::unix::fs::symlink(&outside, &plist).unwrap();
-      assert!(macos_plist::ensure_macos_bundle_identity(&app).is_err());
-      assert!(
-         fs::read_to_string(&outside)
-            .unwrap()
-            .contains("<string>com.hnc.Discord</string>")
-      );
+   let value_of = |key: &str| {
+      let out = std::process::Command::new("/usr/bin/plutil")
+         .args(["-extract", key, "raw", "-o", "-", "--"])
+         .arg(&plist)
+         .output()
+         .unwrap();
+      String::from_utf8(out.stdout).unwrap().trim().to_owned()
+   };
+
+   // `CFBundleName` is missing here, it comes in with the rest.
+   for as_binary in [false, true] {
+      fs::write(&plist, STABLE).unwrap();
+      if as_binary {
+         let status = std::process::Command::new("/usr/bin/plutil")
+            .args(["-convert", "binary1", "--"])
+            .arg(&plist)
+            .status()
+            .unwrap();
+         assert!(status.success());
+      }
+      assert!(macos_plist::ensure_macos_bundle_identity(&app).unwrap());
+      assert_eq!(value_of("CFBundleIdentifier"), "com.hnc.DiscordDevelopment");
+      assert_eq!(value_of("CFBundleName"), "Discord Phoenix");
+      assert_eq!(value_of("CFBundleDisplayName"), "Discord Phoenix");
+      assert_eq!(value_of("CFBundleExecutable"), "Discord");
+      assert_eq!(value_of("CFBundleURLTypes.0.CFBundleName"), "Nested");
+      assert!(!macos_plist::ensure_macos_bundle_identity(&app).unwrap());
    }
+
+   for other in ["com.hnc.DiscordCanary", "com.hnc.DiscordDevelopment"] {
+      let before = STABLE.replace("com.hnc.Discord", other);
+      fs::write(&plist, &before).unwrap();
+      assert!(!macos_plist::ensure_macos_bundle_identity(&app).unwrap());
+      assert_eq!(fs::read_to_string(&plist).unwrap(), before);
+   }
+
+   // A link would lead out of the bundle.
+   let outside = root.join("outside.plist");
+   fs::write(&outside, STABLE).unwrap();
+   fs::remove_file(&plist).unwrap();
+   std::os::unix::fs::symlink(&outside, &plist).unwrap();
+   assert!(macos_plist::ensure_macos_bundle_identity(&app).is_err());
+   assert_eq!(fs::read_to_string(&outside).unwrap(), STABLE);
+
+   fs::remove_file(&plist).unwrap();
+   assert!(!macos_plist::ensure_macos_bundle_identity(&app).unwrap());
    let _ = fs::remove_dir_all(&root);
 }
 

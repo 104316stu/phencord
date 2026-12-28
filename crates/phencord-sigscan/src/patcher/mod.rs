@@ -17,7 +17,7 @@ mod krisp;
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 mod linux;
 mod macho;
-#[cfg(any(test, target_os = "macos"))] mod macos_plist;
+#[cfg(target_os = "macos")] mod macos_plist;
 #[cfg(target_os = "macos")] mod macos_sign;
 mod pe;
 mod pe_header;
