@@ -63,8 +63,9 @@ def _collect_section_leaves(value: Any, prefix: str, out: dict[str, Any]) -> Non
             child_prefix = f"{prefix}.{key}" if prefix else key
             _collect_section_leaves(child, child_prefix, out)
     elif isinstance(value, list):
-        for idx, child in enumerate(value):
-            _collect_section_leaves(child, f"{prefix}[{idx}]", out)
+        # One place, however long it is. Discord with an icon less has lost nothing.
+        if value:
+            out[prefix] = len(value)
     else:
         out[prefix] = value
 

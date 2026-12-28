@@ -121,6 +121,13 @@ class TestDiscordWatch(unittest.TestCase):
         self.assertNotIn("🚀", diff["failed_sections"]["gpui"]["error"])
         self.assertEqual(diff["individual_lost"], ["settings.overlay_rva"])
 
+    def test_a_shorter_list_is_not_lost_and_an_empty_one_is(self) -> None:
+        old = {"settings": {"Ok": {"names": ["Gear", "Eye", "Bell"], "guards": [{"cmp_rva": 1}], "bytes": [0x0F, 0x84]}}}
+        new = {"settings": {"Ok": {"names": ["Gear", "Eye"], "guards": [], "bytes": [0x74]}}}
+        diff = discord_watch_issue.diff_scan_reports(old, new)
+        self.assertEqual(diff["individual_lost"], ["settings.guards"])
+        self.assertEqual((diff["lost_count"], diff["gained_count"]), (1, 0))
+
     def test_render_clean_update_states_nothing_is_lost_in_first_line(self) -> None:
         check = {
             "targets": [
