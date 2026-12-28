@@ -381,9 +381,28 @@ mod win {
 
       fs::remove_file(e.programs().join(WINDOWS_SHORTCUT_FILENAME)).unwrap();
       let leg = e.programs().join(LEGACY_WINDOWS_SHORTCUT_FILENAME);
-      fs::write(&leg, b"legacy").unwrap();
+      touch(&old);
+      mk_lnk(&leg, &old, &e.phoenix, "", None);
+      fs::remove_file(&old).unwrap();
       run(&old, &new);
       assert!(!leg.exists() && e.programs().join(WINDOWS_SHORTCUT_FILENAME).is_file());
+
+      // The entries of a second copy stay, and this one keeps its old entry.
+      let second = e.dir.path().join(r"second\Discord.exe");
+      touch(&second);
+      let sm = e.programs().join(WINDOWS_SHORTCUT_FILENAME);
+      for lnk in [&sm, &leg] {
+         mk_lnk(lnk, &second, second.parent().unwrap(), "", None);
+      }
+      let kept = [&sm, &leg].map(|lnk| (lnk, freeze(lnk)));
+      touch(&old);
+      mk_lnk(&old_sm, &old, &e.phoenix, "", None);
+      fs::remove_file(&old).unwrap();
+      assert_eq!(run(&old, &new), 1);
+      for (lnk, before) in &kept {
+         untouched(lnk, before);
+      }
+      assert!(same_path(&rd_lnk(&old_sm).0, &new));
    }
 
    #[test]

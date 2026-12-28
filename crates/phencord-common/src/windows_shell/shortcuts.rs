@@ -160,14 +160,17 @@ fn read_uninstall_entry(subkey: &str) -> Option<(PathBuf, String)> {
    Some((strip_verbatim_prefix(Path::new(loc)), cmd))
 }
 
-fn remove_owned_old_dev(s: &ComSession, programs: &Path, dir: &Path) -> bool {
-   let old = programs.join(OLD_DEV_SHORTCUT_FILENAME);
-   regular(&old, false)
-      && ShellLink::load(s, &old)
+fn leads_into(s: &ComSession, lnk: &Path, dir: &Path) -> bool {
+   regular(lnk, false)
+      && ShellLink::load(s, lnk)
          .ok()
          .and_then(|l| l.path().ok().flatten())
          .is_some_and(|t| is_inside(&t, dir))
-      && fs::remove_file(&old).is_ok()
+}
+
+fn remove_owned_old_dev(s: &ComSession, programs: &Path, dir: &Path) -> bool {
+   let old = programs.join(OLD_DEV_SHORTCUT_FILENAME);
+   leads_into(s, &old, dir) && fs::remove_file(&old).is_ok()
 }
 
 fn write_start_menu(programs: &Path, exe: &Path, only_if_present: bool) -> Result<()> {
@@ -178,7 +181,13 @@ fn write_start_menu(programs: &Path, exe: &Path, only_if_present: bool) -> Resul
    let lnk = programs.join(WINDOWS_SHORTCUT_FILENAME);
    let leg = programs.join(LEGACY_WINDOWS_SHORTCUT_FILENAME);
    let s = ComSession::init_sta()?;
-   let (had_cur, had_leg) = (regular(&lnk, false), leg != lnk && regular(&leg, false));
+   let is_ours = |l: &Path| leads_into(&s, l, &work);
+   let had_cur = regular(&lnk, false);
+   if only_if_present && had_cur && !is_ours(&lnk) {
+      // Of a second copy, which has not changed.
+      return Ok(());
+   }
+   let had_leg = regular(&leg, false) && (!only_if_present || is_ours(&leg));
    if had_leg {
       let _ = fs::remove_file(&leg);
    }
