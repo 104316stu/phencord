@@ -46,12 +46,20 @@ pub struct ChannelRecord {
    pub overwrites: Vec<OverwriteRecord>,
 }
 
+/// A user and one of their servers. There are thousands, and comparing numbers
+/// takes a plugin far less time than comparing texts.
+type MemberKey = (u64, u64);
+
+fn member_key(guild_id: &str, user_id: &str) -> Option<MemberKey> {
+   Some((user_id.parse().ok()?, guild_id.parse().ok()?))
+}
+
 #[derive(Debug, Default)]
 pub struct PermissionsStore {
    guilds:        BTreeMap<String, GuildPermsData>,
    guild_order:   VecDeque<String>,
-   members:       BTreeMap<(String, String), Vec<String>>,
-   member_order:  VecDeque<(String, String)>,
+   members:       BTreeMap<MemberKey, Vec<String>>,
+   member_order:  VecDeque<MemberKey>,
    channels:      BTreeMap<String, ChannelRecord>,
    channel_order: VecDeque<String>,
 }
@@ -94,8 +102,10 @@ impl PermissionsStore {
    pub fn remove_guild(&mut self, guild_id: &str) {
       self.guilds.remove(guild_id);
       self.guild_order.retain(|id| id != guild_id);
-      self.members.retain(|(g, _), _| g != guild_id);
-      self.member_order.retain(|(g, _)| g != guild_id);
+      if let Ok(guild) = guild_id.parse::<u64>() {
+         self.members.retain(|&(_, g), _| g != guild);
+         self.member_order.retain(|&(_, g)| g != guild);
+      }
       self.channels.retain(|_, ch| ch.guild_id != guild_id);
       self
          .channel_order
@@ -136,16 +146,37 @@ impl PermissionsStore {
    }
 
    pub fn upsert_member(&mut self, guild_id: &str, member: MemberPayload) {
+      self.upsert_members(guild_id, [member]);
+   }
+
+   /// Looks for the server only once.
+   pub fn upsert_members(
+      &mut self,
+      guild_id: &str,
+      members: impl IntoIterator<Item = MemberPayload>,
+   ) {
+      let Ok(guild) = guild_id.parse::<u64>() else {
+         return;
+      };
+      let mut members = members.into_iter().peekable();
+      if members.peek().is_some() {
+         self.ensure_guild(guild_id);
+      }
+      for member in members {
+         self.put_member(guild, member);
+      }
+   }
+
+   fn put_member(&mut self, guild: u64, member: MemberPayload) {
       let uid = member
          .user
          .and_then(|u| u.id)
          .or(member.user_id)
          .filter(|s| !s.is_empty());
-      let Some(uid) = uid else {
+      let Some(user) = uid.and_then(|uid| uid.parse().ok()) else {
          return;
       };
-      self.ensure_guild(guild_id);
-      let key = (guild_id.to_owned(), uid);
+      let key: MemberKey = (user, guild);
       if !self.members.contains_key(&key) {
          while self.members.len() >= MAX_MEMBERS {
             let Some(oldest) = self.member_order.pop_front() else {
@@ -153,7 +184,7 @@ impl PermissionsStore {
             };
             self.members.remove(&oldest);
          }
-         self.member_order.push_back(key.clone());
+         self.member_order.push_back(key);
       }
       let role_ids: Vec<String> = member.roles.into_iter().filter_map(|item| item.0).collect();
       self.members.insert(key, role_ids);
@@ -239,9 +270,7 @@ impl PermissionsStore {
       for role in guild.roles {
          self.upsert_role(&gid, role);
       }
-      for member in guild.members {
-         self.upsert_member(&gid, member);
-      }
+      self.upsert_members(&gid, guild.members);
       for ch in guild.channels {
          self.upsert_channel(Some(&gid), ch);
       }
@@ -266,20 +295,20 @@ impl PermissionsStore {
    }
 
    pub fn find_unique_guild_for_user(&self, user_id: &str) -> Option<&str> {
-      let mut matched: Option<&str> = None;
-      for (gid, guild) in &self.guilds {
-         let is_owner = guild.owner_id.as_deref() == Some(user_id);
-         let is_member = self
-            .members
-            .contains_key(&(gid.clone(), user_id.to_owned()));
-         if is_owner || is_member {
-            if matched.is_some() {
-               return None;
-            }
-            matched = Some(gid.as_str());
-         }
+      let user = user_id.parse::<u64>().ok()?;
+      let mut joined = self.members.range((user, 0)..=(user, u64::MAX));
+      let joined_id = joined.next().map(|(&(_, guild), _)| guild.to_string());
+      if joined.next().is_some() {
+         return None;
       }
-      matched
+      let joined = joined_id.and_then(|id| self.guilds.get_key_value(&id));
+      let owned = self
+         .guilds
+         .iter()
+         .filter(|(_, guild)| guild.owner_id.as_deref() == Some(user_id));
+      let mut matched = joined.into_iter().chain(owned).map(|(id, _)| id.as_str());
+      let first = matched.next()?;
+      matched.all(|id| id == first).then_some(first)
    }
 
    /// Computes effective permissions and granting-role attribution for a user
@@ -293,7 +322,7 @@ impl PermissionsStore {
    ) -> Option<(u64, Vec<(&'static str, String)>)> {
       let guild = self.guilds.get(guild_id)?;
       let is_owner = guild.owner_id.as_deref() == Some(user_id);
-      let cached_member = self.members.get(&(guild_id.to_owned(), user_id.to_owned()));
+      let cached_member = member_key(guild_id, user_id).and_then(|key| self.members.get(&key));
       if cached_member.is_none() && !is_owner {
          return None;
       }

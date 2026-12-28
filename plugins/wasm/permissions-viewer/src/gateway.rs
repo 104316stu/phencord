@@ -33,9 +33,7 @@ pub(crate) fn apply_gateway_event(store: &mut PermissionsStore, event: &GatewayE
                let gid = guild.id.clone().filter(|s| !s.is_empty());
                store.ingest_guild(guild);
                if let Some(gid) = gid {
-                  for member in merged {
-                     store.upsert_member(&gid, member);
-                  }
+                  store.upsert_members(&gid, merged);
                }
             }
          }
@@ -78,16 +76,11 @@ pub(crate) fn apply_gateway_event(store: &mut PermissionsStore, event: &GatewayE
       "GUILD_MEMBER_LIST_UPDATE" => {
          if let Ok(ev) = serde_json::from_str::<MemberListUpdatePayload>(&event.payload_json) {
             if let Some(gid) = ev.guild_id.as_deref().filter(|s| !s.is_empty()) {
-               for op in ev.ops {
-                  if let Some(member) = op.item.and_then(|i| i.member) {
-                     store.upsert_member(gid, member);
-                  }
-                  for item in op.items {
-                     if let Some(member) = item.member {
-                        store.upsert_member(gid, member);
-                     }
-                  }
-               }
+               let items = ev
+                  .ops
+                  .into_iter()
+                  .flat_map(|op| op.item.into_iter().chain(op.items));
+               store.upsert_members(gid, items.filter_map(|item| item.member));
             }
          }
       },
