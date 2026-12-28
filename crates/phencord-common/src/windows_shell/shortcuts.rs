@@ -40,10 +40,9 @@ use crate::PhencordPaths;
 
 const UNINSTALL_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Phencord";
 const MAX_WALK_DEPTH: usize = 6;
-pub(super) const SLOT_SET_DESC: usize = 7;
-pub(super) const SLOT_GET_WORKDIR: usize = 8;
-pub(super) const SLOT_SET_WORKDIR: usize = 9;
-pub(super) const SLOT_SET_PATH: usize = 20;
+const SLOT_SET_DESC: usize = 7;
+const SLOT_SET_WORKDIR: usize = 9;
+const SLOT_SET_PATH: usize = 20;
 
 #[derive(Clone, Debug)]
 pub struct ShortcutSearchDir {
@@ -239,12 +238,6 @@ fn repoint_one(s: &ComSession, lnk: &Path, old: &Path, new: &Path) -> Result<boo
    }
    let clean = strip_verbatim_prefix(new);
    link.set_str(SLOT_SET_PATH, clean.as_os_str())?;
-   let wd = PathBuf::from(link.get_str(SLOT_GET_WORKDIR).unwrap_or_default());
-   if !wd.as_os_str().is_empty() && same_path(&wd, old) {
-      if let Some(d) = clean.parent() {
-         link.set_str(SLOT_SET_WORKDIR, d.as_os_str())?;
-      }
-   }
    if let Ok((ic, idx)) = link.icon_location() {
       if !ic.as_os_str().is_empty() && same_path(&ic, old) {
          link.set_icon(&clean, idx)?;

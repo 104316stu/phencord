@@ -305,7 +305,7 @@ mod win {
       let sm = e.programs().join(r"Chat\Discord.lnk");
       mk_lnk(&tb, &old, &e.phoenix, "--start-minimized", Some((&old, 0)));
       mk_lnk(&dt, &old, &wd, "--flag", Some((&ico, 2)));
-      mk_lnk(&sm, &old, &old, "", None);
+      mk_lnk(&sm, &old, &e.phoenix, "", None);
 
       let o_l = e.taskbar().join("Other.lnk");
       let s_l = e.desktop().join("Discord.lnk");

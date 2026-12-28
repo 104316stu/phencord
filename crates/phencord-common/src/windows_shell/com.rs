@@ -222,6 +222,7 @@ impl<'a> ShellLink<'a> {
          .map(PathBuf::from))
    }
 
+   #[cfg(test)]
    pub(super) fn get_str(&self, slot: usize) -> Result<OsString> {
       let mut buf = vec![0u16; BUF];
       // SAFETY: `slot` is an `IShellLinkW` `(this, *mut u16, cch)` getter
