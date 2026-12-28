@@ -684,3 +684,46 @@ fn updated_all_good_primary_dismiss_persists_phoenix_sha() {
    );
    let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn host_shell_sync_hook_runs_only_when_discord_binary_sha_changes() {
+   let dir = std::env::temp_dir().join(format!("phencord-sha-change-sync-{}", std::process::id()));
+   let _ = fs::remove_dir_all(&dir);
+   let paths = PhencordPaths::from_root(dir.clone());
+   paths.ensure_dirs().unwrap();
+   PhencordConfig::default().save(&paths.config_file).unwrap();
+
+   let mut calls = 0usize;
+   assert!(check::persist_last_phoenix_sha_and_sync(
+      &paths,
+      "sha-dev-1",
+      || calls += 1,
+   ));
+   assert_eq!(calls, 1);
+
+   // Normal start with the same Discord binary must NOT invoke shell sync.
+   assert!(!check::persist_last_phoenix_sha_and_sync(
+      &paths,
+      "sha-dev-1",
+      || calls += 1,
+   ));
+   assert_eq!(calls, 1);
+
+   // First start after fallback update to Stable changes SHA -> syncs once.
+   assert!(check::persist_last_phoenix_sha_and_sync(
+      &paths,
+      "sha-stable-2",
+      || calls += 1,
+   ));
+   assert_eq!(calls, 2);
+
+   // Next normal start on Stable does nothing.
+   assert!(!check::persist_last_phoenix_sha_and_sync(
+      &paths,
+      "sha-stable-2",
+      || calls += 1,
+   ));
+   assert_eq!(calls, 2);
+
+   let _ = fs::remove_dir_all(&dir);
+}
