@@ -4,7 +4,12 @@
 use std::path::Path;
 
 use phencord_backdrop::toast::DismissKind;
-use phencord_updater::compute_banner;
+use phencord_updater::{
+   PhoenixCompatStatus,
+   UpdateBannerState,
+   UpdateKind,
+   compute_banner,
+};
 
 use super::*;
 
@@ -262,6 +267,30 @@ fn beta_channel_never_prompts_at_startup_for_nightly_release_only_for_beta() {
       None,
    );
    assert!(should_prompt_at_startup(&beta_banner, true));
+}
+
+#[test]
+fn checking_again_offers_everything_that_can_be_installed() {
+   let ready = |status, kind| {
+      let mut banner = UpdateBannerState {
+         kind,
+         ..UpdateBannerState::default()
+      };
+      banner.phoenix.status = status;
+      prompt::can_be_updated(&banner)
+   };
+   for (status, is_ready) in [
+      (PhoenixCompatStatus::UpToDate, false),
+      (PhoenixCompatStatus::UpdatedAllGood, false),
+      (PhoenixCompatStatus::UpstreamWaitForPatch, false),
+      (PhoenixCompatStatus::DegradedWaitingForPatch, false),
+      (PhoenixCompatStatus::UpstreamSupported, true),
+      (PhoenixCompatStatus::UpstreamPatchReady, true),
+      (PhoenixCompatStatus::DegradedPatchReady, true),
+   ] {
+      assert_eq!(ready(status, UpdateKind::PhoenixUpdated), is_ready);
+      assert!(ready(status, UpdateKind::NewRelease));
+   }
 }
 
 #[test]

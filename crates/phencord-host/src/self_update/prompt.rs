@@ -69,6 +69,13 @@ pub(super) struct PromptDraft {
    pub(super) action:             PromptAction,
 }
 
+/// Whether the notice has something else to offer now than to check again.
+pub(super) fn can_be_updated(banner: &UpdateBannerState) -> bool {
+   banner.phoenix.status.has_installable_patch()
+      || banner.phoenix.status.can_update_discord()
+      || banner.kind == UpdateKind::NewRelease
+}
+
 fn spawn_prompt_recheck(paths: PhencordPaths) {
    let _ = std::thread::Builder::new()
       .name("phencord-prompt-recheck".to_owned())
@@ -81,10 +88,9 @@ fn spawn_prompt_recheck(paths: PhencordPaths) {
          set_banner(banner);
          native_input::schedule_ui_refresh();
 
-         let has_patch = banner_clone.phoenix.status.has_installable_patch()
-            || banner_clone.kind == UpdateKind::NewRelease;
-         super::on_manual_check_finished(channel, &banner_clone, has_patch);
-         if has_patch {
+         let is_ready = can_be_updated(&banner_clone);
+         super::on_manual_check_finished(channel, &banner_clone, is_ready);
+         if is_ready {
             present_banner_prompt(paths, &banner_clone, channel, true);
          } else if let Some(err) = banner_clone.last_error.as_deref() {
             update_prompt_status(
