@@ -281,6 +281,29 @@ class TestDiscordWatch(unittest.TestCase):
         self.assertTrue(res.startswith("dry-run:"))
         self.assertEqual(calls, [])
 
+    def test_a_state_that_the_issue_tells_about_is_not_scanned_again(self) -> None:
+        def newer(_p: str, _a: str, _c: str) -> dict[str, Any]:
+            url = "https://dl.discordapp.net/distro/app/stable/osx/arm64/2.0.102250/full.distro"
+            return {"version": "2.0.102250", "url": url, "sha256": HEX_C, "size": 301000000}
+
+        check = discord_watch.check_stable_updates(sample_pins(), fetcher=newer)
+        key = discord_watch.report_key(check, "commit-1")
+        self.assertNotEqual(key, discord_watch.report_key(check, "commit-2"), "a repair has to be looked at")
+        other = json.loads(json.dumps(check))
+        other["targets"][0]["latest"]["sha256"] = HEX_A
+        self.assertNotEqual(key, discord_watch.report_key(other, "commit-1"), "a new build has to be looked at")
+
+        table = make_table({"fakeNitro": {"osx-arm64": {"status": "works"}}})
+        lost = {"osx-arm64": {"lost_count": 0, "failed_sections": {}, "individual_lost": []}}
+        _, body = discord_watch_issue.render_issue({**check, "report_key": key}, lost, table, table)
+
+        def runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+            self.assertEqual(args[:2], ["issue", "list"])
+            return subprocess.CompletedProcess(args, 0, json.dumps([{"number": 7, "title": "", "body": body}]), "")
+
+        self.assertTrue(discord_watch_issue.is_reported("aerosstube/phencord", key, runner=runner))
+        self.assertFalse(discord_watch_issue.is_reported("aerosstube/phencord", "0" * 16, runner=runner))
+
     def test_workflows_satisfy_security_and_fork_guard_invariants(self) -> None:
         watch_text = WATCH_WORKFLOW.read_text(encoding="utf-8")
         ci_text = CI_WORKFLOW.read_text(encoding="utf-8")

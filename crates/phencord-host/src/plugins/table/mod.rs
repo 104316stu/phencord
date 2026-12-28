@@ -123,18 +123,14 @@ pub(crate) struct AvailabilityTable {
    pub(crate) plugins:           Vec<PluginRow>,
 }
 
-/// Loads all available target scan reports from `dir`, accepting either
-/// `report-<target>.json` or `<target>.json` filenames.
+/// Loads the scan reports in `dir`, `<target>.json`.
 pub(crate) fn load_reports_from_dir(dir: &Path) -> Result<Vec<(TargetSpec, ScanReport)>, String> {
    let mut out = Vec::new();
    for &spec in TARGETS {
-      let candidates = [
-         dir.join(format!("report-{}.json", spec.id)),
-         dir.join(format!("{}.json", spec.id)),
-      ];
-      let Some(path) = candidates.into_iter().find(|p| p.is_file()) else {
+      let path = dir.join(format!("{}.json", spec.id));
+      if !path.is_file() {
          continue;
-      };
+      }
       let raw = fs::read_to_string(&path)
          .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
       let report: ScanReport = serde_json::from_str(&raw)
@@ -143,7 +139,7 @@ pub(crate) fn load_reports_from_dir(dir: &Path) -> Result<Vec<(TargetSpec, ScanR
    }
    if out.is_empty() {
       return Err(format!(
-         "no scan report JSON files found in {} (expected report-<target>.json or <target>.json)",
+         "no scan report JSON files found in {} (expected <target>.json)",
          dir.display()
       ));
    }

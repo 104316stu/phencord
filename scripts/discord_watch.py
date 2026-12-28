@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -79,95 +79,35 @@ def check_stable_updates(
     }
 
 
-def _download_binary(
-    phencord_bin: Path,
-    *,
-    platform: str,
-    arch: str,
-    url: str,
-    sha256: str,
-    size: int,
-    relpath_str: str,
-    dest_path: Path,
-    expected_bin_sha256: str | None = None,
-) -> None:
-    if not phoenix_pins.is_distro_url(url):
-        raise ValueError(f"refusing non-Discord distro url: {url!r}")
-    if not phoenix_pins.HEX64.match(sha256):
-        raise ValueError(f"malformed archive sha256: {sha256!r}")
-    rel = phoenix_pins.validate_relpath(relpath_str, f"{platform}-{arch}")
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    if dest_path.is_symlink():
-        raise RuntimeError(f"refusing symlink destination: {dest_path}")
-
-    with tempfile.TemporaryDirectory(prefix=f"phencord-watch-{platform}-{arch}-") as tmp:
-        out_dir = Path(tmp) / "extract"
-        subprocess.run(
-            [
-                str(phencord_bin),
-                "download-phoenix",
-                "--platform",
-                platform,
-                "--arch",
-                arch,
-                "--url",
-                url,
-                "--sha256",
-                sha256,
-                "--size",
-                str(size),
-                "--out",
-                str(out_dir),
-            ],
-            check=True,
-            shell=False,
-        )
-        extracted = phoenix_pins.verify_no_symlinks(out_dir, rel)
-        shutil.move(str(extracted.resolve()), str(dest_path))
-
-    if expected_bin_sha256 is not None:
-        actual = phoenix_pins.sha256_file(dest_path)
-        if actual != expected_bin_sha256:
-            raise RuntimeError(
-                f"{platform}-{arch}: binary SHA-256 mismatch: expected {expected_bin_sha256}, got {actual}"
-            )
-
-
-def _scan_binary(phencord_bin: Path, binary_path: Path, report_path: Path) -> None:
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    with report_path.open("w", encoding="utf-8") as fh:
-        subprocess.run(
-            [str(phencord_bin), "check", "--app", str(binary_path), "--json"],
-            stdout=fh,
-            check=True,
-            shell=False,
-        )
-
-
-def _load_target_report(directory: Path, tid: str) -> dict[str, Any]:
-    for name in (f"{tid}.json", f"report-{tid}.json"):
-        candidate = directory / name
-        if candidate.is_file():
-            return json.loads(candidate.read_text(encoding="utf-8"))
-    raise FileNotFoundError(f"scan report for {tid} not found in {directory}")
+def report_key(check: dict[str, Any], commit: str) -> str:
+    """Names one state of the world: these builds of Discord, this commit of Phencord."""
+    builds = [[t["id"], t["latest"]["version"], t["latest"]["sha256"]] for t in check["targets"]]
+    raw = json.dumps([commit, builds], separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
     pins_data = json.loads(args.pins.read_text(encoding="utf-8"))
     check = check_stable_updates(pins_data)
+    check["report_key"] = report_key(check, os.environ.get("GITHUB_SHA", ""))
+    # Nothing new since the last time means nothing to download and scan again.
+    check["needs_report"] = check["has_updates"] and not (
+        args.repo and discord_watch_issue.is_reported(args.repo, check["report_key"])
+    )
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(check, indent=2) + "\n", encoding="utf-8")
     if args.github_output is not None:
         with args.github_output.open("a", encoding="utf-8") as out:
-            out.write(f"has_updates={'true' if check['has_updates'] else 'false'}\n")
+            out.write(f"needs_report={'true' if check['needs_report'] else 'false'}\n")
             out.write(f"all_caught_up={'true' if check['all_caught_up'] else 'false'}\n")
-            out.write(f"changed_targets={','.join(check['changed_targets'])}\n")
             out.write(f"osx_arm64_changed={'true' if check['osx_arm64_changed'] else 'false'}\n")
             out.write(f"pins_cache_key={check['pins_cache_key']}\n")
     summary_lines = ["### Discord Stable Watch"]
     if check["has_updates"]:
         summary_lines.append(f"- New Stable builds found: {', '.join(check['changed_targets'])}")
+        if not check["needs_report"]:
+            summary_lines.append("- The open issue tells about them already.")
     else:
         summary_lines.append("- All pinned Discord Stable builds are up to date.")
     summary_text = "\n".join(summary_lines) + "\n"
@@ -180,54 +120,20 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 def _cmd_scan(args: argparse.Namespace) -> int:
     check = json.loads(args.check.read_text(encoding="utf-8"))
-    args.baseline_reports.mkdir(parents=True, exist_ok=True)
-    args.new_reports.mkdir(parents=True, exist_ok=True)
-
     for entry in check["targets"]:
         tid = entry["id"]
-        rel = phoenix_pins.validate_relpath(entry["binary_relpath"], tid)
-        base_bin = args.baseline_bin_dir / tid / rel.name
-        if base_bin.is_symlink():
-            raise RuntimeError(f"{tid}: cached baseline binary must not be a symlink")
-        if not base_bin.is_file():
-            pinned = entry["pinned"]
-            _download_binary(
-                args.phencord,
-                platform=entry["platform"],
-                arch=entry["arch"],
-                url=pinned["url"],
-                sha256=pinned["sha256"],
-                size=pinned["size"],
-                relpath_str=entry["binary_relpath"],
-                dest_path=base_bin,
-                expected_bin_sha256=pinned["binary_sha256"],
-            )
-        else:
-            actual = phoenix_pins.sha256_file(base_bin)
-            if actual != entry["pinned"]["binary_sha256"]:
-                raise RuntimeError(f"{tid}: cached baseline binary SHA-256 mismatch")
-
         base_report = args.baseline_reports / f"{tid}.json"
-        _scan_binary(args.phencord, base_bin, base_report)
-
         new_report = args.new_reports / f"{tid}.json"
+        pinned = phoenix_pins.pinned_binary(args.phencord, {**entry, **entry["pinned"]}, args.baseline_bin_dir)
+        phoenix_pins.scan_binary(args.phencord, pinned, base_report)
         if entry["changed"]:
-            latest = entry["latest"]
+            rel = phoenix_pins.validate_relpath(entry["binary_relpath"], tid)
             new_bin = args.new_bin_dir / tid / rel.name
-            _download_binary(
-                args.phencord,
-                platform=entry["platform"],
-                arch=entry["arch"],
-                url=latest["url"],
-                sha256=latest["sha256"],
-                size=latest["size"],
-                relpath_str=entry["binary_relpath"],
-                dest_path=new_bin,
-            )
-            _scan_binary(args.phencord, new_bin, new_report)
+            phoenix_pins.fetch_build(args.phencord, entry["platform"], entry["arch"], entry["latest"], rel, new_bin)
+            phoenix_pins.scan_binary(args.phencord, new_bin, new_report)
         else:
+            new_report.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(base_report, new_report)
-
     return 0
 
 
@@ -242,8 +148,10 @@ def _cmd_render(args: argparse.Namespace) -> int:
         if not entry.get("changed"):
             continue
         tid = str(entry["id"])
-        old_rep = _load_target_report(args.baseline_reports, tid)
-        new_rep = _load_target_report(args.new_reports, tid)
+        old_rep, new_rep = (
+            json.loads((folder / f"{tid}.json").read_text(encoding="utf-8"))
+            for folder in (args.baseline_reports, args.new_reports)
+        )
         report_diffs[tid] = discord_watch_issue.diff_scan_reports(old_rep, new_rep)
 
     title, body = discord_watch_issue.render_issue(
@@ -296,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     p_chk.add_argument("--out", type=Path, default=None)
     p_chk.add_argument("--github-output", type=Path, default=None)
     p_chk.add_argument("--summary", type=Path, default=None)
+    p_chk.add_argument("--repo", default="", help="Look into the open issue of this repository first")
 
     p_scan = sub.add_parser("scan", help="Download and scan pinned and changed Stable builds.")
     p_scan.add_argument("--check", type=Path, required=True)

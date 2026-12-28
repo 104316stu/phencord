@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "scripts") not in sys.path:
@@ -38,9 +41,6 @@ class PhoenixPinsTests(unittest.TestCase):
         self.assertEqual(len(cache_key), 16)
         by_id = {row[0]: row for row in enabled}
         self.assertEqual(sorted(by_id), ["linux-x64", "osx-arm64", "osx-x64", "win-arm64", "win-x64"])
-        for tid in ("osx-arm64", "osx-x64", "win-x64", "win-arm64"):
-            self.assertEqual(by_id[tid][1], "2.0.102170")
-        self.assertEqual(by_id["linux-x64"][1], "2.0.102204")
         self.assertEqual(len(skipped), 1)
         self.assertIn("linux-arm64", skipped[0])
         self.assertIn("Stable", skipped[0])
@@ -141,6 +141,91 @@ class PhoenixPinsTests(unittest.TestCase):
             mut(bad)
             with self.assertRaises(ValueError):
                 pp.validate_pins(bad)
+
+
+class ManifestRetryTests(unittest.TestCase):
+    def ask(self, answers: list[object]) -> tuple[dict[str, object], list[int]]:
+        """Asks for a manifest while the server gives `answers` one after the other."""
+        pauses: list[int] = []
+
+        def urlopen(_req: object, timeout: int) -> object:
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(json.dumps(answer).encode())
+
+        with mock.patch.object(pp.urllib.request, "urlopen", urlopen), mock.patch.object(pp.time, "sleep", pauses.append):
+            return pp.fetch_manifest("osx", "arm64"), pauses
+
+    @staticmethod
+    def error(code: int) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError("https://updates.discord.com", code, "no", None, io.BytesIO(b"could not build manifest"))  # type: ignore[arg-type]
+
+    GOOD = {
+        "full": {
+            "host_version": [2, 0, 102170],
+            "package_sha256": "a" * 64,
+            "package_size": 42,
+            "url": "https://dl.discordapp.net/distro/phoenix/stable/osx/arm64/2.0.102170/full.distro",
+        }
+    }
+
+    def test_a_server_with_a_bad_moment_is_asked_again(self) -> None:
+        build, pauses = self.ask([self.error(500), OSError("timed out"), self.GOOD])
+        self.assertEqual(build["version"], "2.0.102170")
+        self.assertEqual(pauses, list(pp.RETRY_PAUSES))
+
+    def test_a_build_that_does_not_exist_is_told_apart(self) -> None:
+        for answers in ([self.error(404)], [self.error(500)] * 3):
+            with self.assertRaises(pp.ManifestUnavailableError):
+                self.ask(answers)
+            self.assertEqual(answers, [])
+        with self.assertRaises(RuntimeError) as told:
+            self.ask([OSError("no route")] * 3)
+        self.assertNotIsInstance(told.exception, pp.ManifestUnavailableError)
+
+
+# Stands in for the phencord CLI. A download writes the program, a check writes a report.
+FAKE_CLI = """#!/bin/sh
+echo "$1" >> "$(dirname "$0")/calls.txt"
+if [ "$1" = download-phoenix ]; then
+  while [ "$1" != --out ]; do shift; done
+  mkdir -p "$2/bin" && printf 'the program' > "$2/bin/discord-phoenix"
+else
+  printf '{"schema_version": 1}'
+fi
+"""
+
+
+class ScanPinsTests(unittest.TestCase):
+    def test_a_build_is_downloaded_once_and_checked_every_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "phencord"
+            cli.write_text(FAKE_CLI, encoding="utf-8")
+            cli.chmod(0o755)
+            target = {
+                "id": "linux-x64",
+                "platform": "linux",
+                "arch": "x64",
+                "binary_relpath": "bin/discord-phoenix",
+                "binary_sha256": hashlib.sha256(b"the program").hexdigest(),
+                **_sample_manifest("linux", "x64"),
+            }
+            for _ in range(2):
+                binary = pp.pinned_binary(cli, target, root / "bin")
+                self.assertEqual(binary.read_bytes(), b"the program")
+            pp.scan_binary(cli, binary, root / "reports" / "linux-x64.json")
+            self.assertEqual((root / "calls.txt").read_text().split(), ["download-phoenix", "check"])
+            self.assertEqual(json.loads((root / "reports" / "linux-x64.json").read_text()), {"schema_version": 1})
+
+            binary.write_bytes(b"something else")
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                pp.pinned_binary(cli, target, root / "bin")
+            binary.unlink()
+            binary.symlink_to(cli)
+            with self.assertRaisesRegex(RuntimeError, "symlink"):
+                pp.pinned_binary(cli, target, root / "bin")
 
 
 if __name__ == "__main__":

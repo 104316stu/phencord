@@ -321,9 +321,20 @@ def render_issue(
 
     lines.extend(
         [
+            "",
+            "## What to do",
+            "",
+            "Phencord does not offer this build to anybody yet, and a build of Discord stops 14 days after it was made.",
+            "",
+            "1. Find what is lost again, see `docs/SIGSCAN_FIX_GUIDE.md`.",
+            "2. Refresh the pins with `python3 -B scripts/phoenix_pins.py update --phencord target/release/phencord`.",
+            "3. Set `phoenix_version` in `Cargo.toml` to the new version and publish a release.",
+            "",
             "---",
-            "This issue is updated automatically by the Discord Stable watch workflow "
-            "and closes once `.github/phoenix-pins.json` matches the latest builds.",
+            "The Discord Stable watch workflow keeps this issue up to date. "
+            "It closes when `.github/phoenix-pins.json` has the latest builds.",
+            "",
+            _marker(str(check_data.get("report_key", ""))),
         ]
     )
 
@@ -364,6 +375,21 @@ def _list_open_tracking_issues(
     )
     issues = json.loads(proc.stdout or "[]")
     return sorted(issues, key=lambda item: int(item["number"]))
+
+
+def _marker(key: str) -> str:
+    return f"<!-- phencord-watch: {sanitize_plain_text(key)} -->"
+
+
+def is_reported(
+    repo: str,
+    key: str,
+    *,
+    label: str = LABEL_NAME,
+    runner: Callable[[list[str]], subprocess.CompletedProcess[str]] = _default_gh_runner,
+) -> bool:
+    """Says whether the open issue is about exactly this state, see `discord_watch.report_key`."""
+    return any(_marker(key) in str(issue.get("body", "")) for issue in _list_open_tracking_issues(repo, label, runner))
 
 
 def _ensure_label(

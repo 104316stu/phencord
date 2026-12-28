@@ -178,13 +178,13 @@ fn full_reports_satisfy_win_x64_and_osx_arm64_promises_and_catch_regressions() {
 }
 
 #[test]
-fn load_reports_from_dir_accepts_prefixed_and_bare_filenames() {
+fn load_reports_from_dir_takes_the_systems_that_are_there() {
    let dir = env::temp_dir().join(format!("phencord-table-dir-test-{}", std::process::id()));
    let _ = fs::remove_dir_all(&dir);
    fs::create_dir_all(&dir).unwrap();
    let rep = full_report_with_wave3();
    let raw = serde_json::to_string(&rep).unwrap();
-   fs::write(dir.join("report-win-x64.json"), &raw).unwrap();
+   fs::write(dir.join("win-x64.json"), &raw).unwrap();
    fs::write(dir.join("osx-arm64.json"), &raw).unwrap();
 
    let loaded = load_reports_from_dir(&dir).expect("must load both reports");
@@ -194,6 +194,13 @@ fn load_reports_from_dir_accepts_prefixed_and_bare_filenames() {
    let _ = fs::remove_dir_all(&dir);
 }
 
+/// A path in the environment, relative to the repository. `cargo test` itself
+/// runs in the folder of the crate.
+fn path_from_env(name: &str) -> Option<PathBuf> {
+   let path = env::var(name).ok()?;
+   (!path.trim().is_empty()).then(|| repo_root().join(path))
+}
+
 /// Offline CI entrypoint: reads `PHENCORD_SCAN_REPORTS_DIR`, writes Markdown
 /// (`PHENCORD_PLUGIN_TABLE_MD`) and JSON (`PHENCORD_PLUGIN_TABLE_JSON`), and
 /// fails when any plugin promised in `docs/PLUGINS.md` is `Broken` unless
@@ -201,32 +208,20 @@ fn load_reports_from_dir_accepts_prefixed_and_bare_filenames() {
 #[test]
 #[ignore = "run explicitly with PHENCORD_SCAN_REPORTS_DIR=<dir> -- --ignored --exact"]
 fn generate_plugin_table_from_env() {
-   let dir =
-      PathBuf::from(env::var("PHENCORD_SCAN_REPORTS_DIR").expect(
-         "PHENCORD_SCAN_REPORTS_DIR must point to a folder of phencord check --json reports",
-      ));
+   let dir = path_from_env("PHENCORD_SCAN_REPORTS_DIR")
+      .expect("PHENCORD_SCAN_REPORTS_DIR must point to a folder of phencord check --json reports");
    let catalog = load_catalog_from(&repo_root()).expect("failed to load built-in plugin catalog");
    let reports = load_reports_from_dir(&dir).expect("failed to load scan reports");
    let table = build_table(&catalog, &reports);
    let md = render_markdown(&table);
    let json = render_json(&table).expect("failed to serialize JSON");
 
-   if let Ok(md_path) = env::var("PHENCORD_PLUGIN_TABLE_MD") {
-      if !md_path.trim().is_empty() {
-         let path = PathBuf::from(md_path);
-         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create markdown parent dir");
-         }
-         fs::write(&path, &md).expect("write plugin table markdown");
-      }
-   }
-   if let Ok(json_path) = env::var("PHENCORD_PLUGIN_TABLE_JSON") {
-      if !json_path.trim().is_empty() {
-         let path = PathBuf::from(json_path);
-         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create json parent dir");
-         }
-         fs::write(&path, &json).expect("write plugin table json");
+   for (name, text) in [
+      ("PHENCORD_PLUGIN_TABLE_MD", &md),
+      ("PHENCORD_PLUGIN_TABLE_JSON", &json),
+   ] {
+      if let Some(path) = path_from_env(name) {
+         fs::write(&path, text).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
       }
    }
    println!("{md}");

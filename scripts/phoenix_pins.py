@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,6 +27,8 @@ VALID_CHANNELS = ("development", "canary", "ptb", "stable")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# Discord answers 500 for a build it does not have, and now and then for others.
+RETRY_PAUSES = (2, 5)
 
 
 class ManifestUnavailableError(RuntimeError):
@@ -164,14 +167,21 @@ def fetch_manifest(
     query = urllib.parse.urlencode({"platform": platform, "arch": arch, "channel": channel})
     req = urllib.request.Request(f"{MANIFEST_URL}?{query}", headers={"User-Agent": user_agent})
     tid = f"{platform}-{arch}"
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read(2 * 1024 * 1024).decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        body = exc.read(512).decode("utf-8", errors="replace").strip()
-        if exc.code in (404, 500):
-            raise ManifestUnavailableError(exc.code, body or exc.reason) from exc
-        raise RuntimeError(f"{tid}: manifest HTTP {exc.code}: {body or exc.reason}") from exc
+    for pause in (*RETRY_PAUSES, None):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read(2 * 1024 * 1024).decode("utf-8")
+            break
+        except urllib.error.HTTPError as exc:
+            body = exc.read(512).decode("utf-8", errors="replace").strip()
+            if pause is None or exc.code < 500:
+                if exc.code in (404, 500):
+                    raise ManifestUnavailableError(exc.code, body or exc.reason) from exc
+                raise RuntimeError(f"{tid}: manifest HTTP {exc.code}: {body or exc.reason}") from exc
+        except OSError as exc:
+            if pause is None:
+                raise RuntimeError(f"{tid}: manifest not reachable: {exc}") from exc
+        time.sleep(pause)
     return parse_manifest_payload(json.loads(raw), tid)
 
 
@@ -245,15 +255,19 @@ def validate_pins(data: dict[str, Any]) -> tuple[list[tuple[Any, ...]], list[str
     return enabled, skipped, cache_key
 
 
-def download_and_hash_binary(
+def fetch_build(
     phencord_bin: Path,
     platform: str,
     arch: str,
-    manifest: dict[str, Any],
-    relpath: PurePosixPath,
-) -> str:
-    """Download a verified Discord Phoenix archive via `phencord download-phoenix` and hash its main binary."""
-    with tempfile.TemporaryDirectory(prefix=f"phencord-pin-{platform}-{arch}-") as tmp:
+    build: dict[str, Any],
+    rel: PurePosixPath,
+    dest: Path,
+) -> None:
+    """Download one Discord build and keep nothing but its program, as `dest`.
+
+    The CLI checks the archive against `size` and `sha256` before it unpacks it."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"phencord-{platform}-{arch}-") as tmp:
         out_dir = Path(tmp) / "extract"
         subprocess.run(
             [
@@ -264,18 +278,52 @@ def download_and_hash_binary(
                 "--arch",
                 arch,
                 "--url",
-                manifest["url"],
+                str(build["url"]),
                 "--sha256",
-                manifest["sha256"],
+                str(build["sha256"]),
                 "--size",
-                str(manifest["size"]),
+                str(build["size"]),
                 "--out",
                 str(out_dir),
             ],
             check=True,
         )
-        extracted = verify_no_symlinks(out_dir, relpath)
-        return sha256_file(extracted)
+        shutil.move(str(verify_no_symlinks(out_dir, rel)), str(dest))
+
+
+def pinned_binary(phencord_bin: Path, target: dict[str, Any], bin_dir: Path) -> Path:
+    """The pinned program of `target`, out of `bin_dir` or from Discord."""
+    tid = str(target["id"])
+    rel = validate_relpath(target["binary_relpath"], tid)
+    binary = bin_dir / tid / rel.name
+    if binary.is_symlink():
+        raise RuntimeError(f"{tid}: cached binary must not be a symlink")
+    if not binary.is_file():
+        fetch_build(phencord_bin, target["platform"], target["arch"], target, rel, binary)
+    expected = str(target["binary_sha256"]).lower()
+    actual = sha256_file(binary)
+    if actual != expected:
+        raise RuntimeError(f"{tid}: binary SHA-256 mismatch: expected {expected}, got {actual}")
+    return binary
+
+
+def scan_binary(phencord_bin: Path, binary: Path, report: Path) -> None:
+    report.parent.mkdir(parents=True, exist_ok=True)
+    with report.open("w", encoding="utf-8") as out:
+        subprocess.run([str(phencord_bin), "check", "--app", str(binary), "--json"], stdout=out, check=True)
+
+
+def download_and_hash_binary(
+    phencord_bin: Path,
+    platform: str,
+    arch: str,
+    manifest: dict[str, Any],
+    relpath: PurePosixPath,
+) -> str:
+    with tempfile.TemporaryDirectory(prefix=f"phencord-pin-{platform}-{arch}-") as tmp:
+        binary = Path(tmp) / relpath.name
+        fetch_build(phencord_bin, platform, arch, manifest, relpath, binary)
+        return sha256_file(binary)
 
 
 def update_pins_data(
@@ -430,8 +478,39 @@ def cmd_update(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_scan(args: argparse.Namespace) -> int:
+    """Scan every pinned build and hold the reports against what the pins expect."""
+    data = json.loads(args.pins.read_text(encoding="utf-8"))
+    validate_pins(data)
+    checker = Path(__file__).resolve().parent / "check-phoenix-report.py"
+    failed = False
+    for target in data["targets"]:
+        if not target.get("enabled", False):
+            continue
+        tid = target["id"]
+        report = args.reports / f"{tid}.json"
+        try:
+            scan_binary(args.phencord, pinned_binary(args.phencord, target, args.bin_dir), report)
+            res = subprocess.run(
+                [sys.executable, "-B", str(checker), "--pins", str(args.pins), "--target", tid, "--report", str(report)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            line = (res.stdout + res.stderr).strip()
+            failed |= res.returncode != 0
+        except (subprocess.CalledProcessError, RuntimeError, OSError, ValueError) as exc:
+            line = f"FAIL {tid}: {exc}"
+            failed = True
+        print(line, flush=True)
+        if args.summary is not None:
+            with args.summary.open("a", encoding="utf-8") as out:
+                out.write(f"- {line}\n")
+    return 1 if failed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Update and validate .github/phoenix-pins.json.")
+    parser = argparse.ArgumentParser(description="Update, validate and scan .github/phoenix-pins.json.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_val = sub.add_parser("validate", help="Validate phoenix-pins.json and emit GitHub outputs.")
@@ -446,10 +525,19 @@ def main(argv: list[str] | None = None) -> int:
     p_upd.add_argument("--phencord", type=Path, default=None, help="Path to phencord CLI for downloading missing binaries")
     p_upd.add_argument("--dry-run", action="store_true", help="Print updated JSON to stdout without writing")
 
+    p_scan = sub.add_parser("scan", help="Scan every pinned build and check the reports.")
+    p_scan.add_argument("--pins", type=Path, default=Path(".github/phoenix-pins.json"))
+    p_scan.add_argument("--phencord", type=Path, required=True, help="Path to the phencord CLI")
+    p_scan.add_argument("--bin-dir", type=Path, required=True, help="Folder that keeps the programs of Discord")
+    p_scan.add_argument("--reports", type=Path, required=True, help="Folder for the reports, <target>.json")
+    p_scan.add_argument("--summary", type=Path, default=None)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "validate":
             return cmd_validate(args)
+        if args.command == "scan":
+            return cmd_scan(args)
         return cmd_update(args)
     except (OSError, ValueError, RuntimeError, json.JSONDecodeError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

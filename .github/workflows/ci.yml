@@ -326,84 +326,13 @@ jobs:
         if: steps.pins.outputs.has_enabled == 'true'
         run: cargo build --release -p phencord-launcher
       - name: Download, verify, scan, and check enabled Phoenix pins
-        id: scan
         if: steps.pins.outputs.has_enabled == 'true'
         run: |
-          python3 -B - <<'PY'
-          import json
-          import os
-          import shutil
-          import subprocess
-          import sys
-          from pathlib import Path
-
-          sys.path.insert(0, str(Path("scripts").resolve()))
-          import phoenix_pins
-
-          data = json.loads(Path(".github/phoenix-pins.json").read_text(encoding="utf-8"))
-          phoenix_pins.validate_pins(data)
-          reports_dir = Path("phoenix-reports")
-          reports_dir.mkdir(parents=True, exist_ok=True)
-          runner_temp = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
-          phencord_bin = Path("target/release/phencord")
-          summary = Path(os.environ["GITHUB_STEP_SUMMARY"]) if os.environ.get("GITHUB_STEP_SUMMARY") else None
-          failed = False
-
-          for t in data["targets"]:
-              if not t.get("enabled", False):
-                  continue
-              tid = t["id"]
-              raw_size = int(t["size"])
-              sha = str(t["sha256"]).strip().lower()
-              url = str(t["url"]).strip()
-              expected_bin_sha = str(t["binary_sha256"]).strip().lower()
-              try:
-                  rel = phoenix_pins.validate_relpath(t["binary_relpath"], tid)
-                  bin_dir = Path("phoenix-bin") / tid
-                  bin_dir.mkdir(parents=True, exist_ok=True)
-                  cached_bin = bin_dir / rel.name
-                  if cached_bin.is_symlink():
-                      raise RuntimeError(f"{tid}: cached binary must not be a symlink")
-                  if not cached_bin.is_file():
-                      dl_dir = runner_temp / f"phoenix-dl-{tid}"
-                      if dl_dir.exists():
-                          shutil.rmtree(dl_dir)
-                      subprocess.run(
-                          [
-                              str(phencord_bin), "download-phoenix",
-                              "--platform", t["platform"], "--arch", t["arch"],
-                              "--url", url, "--sha256", sha, "--size", str(raw_size),
-                              "--out", str(dl_dir),
-                          ],
-                          check=True,
-                      )
-                      src_bin = phoenix_pins.verify_no_symlinks(dl_dir, rel)
-                      shutil.move(str(src_bin.resolve()), str(cached_bin))
-                      shutil.rmtree(dl_dir)
-                  actual_bin_sha = phoenix_pins.sha256_file(cached_bin)
-                  if actual_bin_sha != expected_bin_sha:
-                      raise RuntimeError(f"{tid}: binary SHA-256 mismatch: expected {expected_bin_sha}, got {actual_bin_sha}")
-                  report_path = reports_dir / f"report-{tid}.json"
-                  with report_path.open("w", encoding="utf-8") as fh:
-                      subprocess.run([str(phencord_bin), "check", "--app", str(cached_bin), "--json"], stdout=fh, check=True)
-                  res = subprocess.run(
-                      ["python3", "-B", "scripts/check-phoenix-report.py", "--pins", ".github/phoenix-pins.json", "--target", tid, "--report", str(report_path)],
-                      capture_output=True, text=True, check=False,
-                  )
-                  output = (res.stdout + res.stderr).strip()
-                  if res.returncode != 0:
-                      failed = True
-              except (subprocess.CalledProcessError, RuntimeError, OSError, ValueError) as exc:
-                  output = f"FAIL {tid}: {exc}"
-                  failed = True
-              print(output)
-              if summary is not None:
-                  with summary.open("a", encoding="utf-8") as fh:
-                      fh.write(f"- {output}\n")
-
-          if failed:
-              raise SystemExit(1)
-          PY
+          python3 -B scripts/phoenix_pins.py scan \
+            --phencord target/release/phencord \
+            --bin-dir phoenix-bin \
+            --reports phoenix-reports \
+            --summary "$GITHUB_STEP_SUMMARY"
       - name: Evaluate 141-plugin availability table against docs/PLUGINS.md
         if: steps.pins.outputs.has_enabled == 'true'
         env:
