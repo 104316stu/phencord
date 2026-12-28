@@ -37,6 +37,8 @@ fn create_fake_phoenix_dir(dir: &Path, marker: &str) {
 fn parses_and_validates_apply_phoenix_args() {
    let v = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
    assert!(parse_args(&v(&["--help"])).unwrap().is_none());
+   // `knows_stable_folder` in the host reads the help for this name.
+   assert!(USAGE.contains("Discord.exe"));
 
    let ok = parse_args(&v(&[
       "--pid",

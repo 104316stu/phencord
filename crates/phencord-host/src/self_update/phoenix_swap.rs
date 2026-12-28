@@ -42,6 +42,13 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static FALLBACK_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Whether a launcher with this help swaps the folder of Discord Stable. One
+/// from before 0.3.13 does not know `Discord.exe`, it would refuse the folder
+/// after Discord has closed. The other systems have no new name for it.
+pub(super) fn knows_stable_folder(help: &str, on_windows: bool) -> bool {
+   !on_windows || help.contains("Discord.exe")
+}
+
 fn launcher_supports_apply_phoenix(launcher: &Path, work_dir: &Path) -> bool {
    if !fs::symlink_metadata(launcher).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
       return false;
@@ -50,7 +57,7 @@ fn launcher_supports_apply_phoenix(launcher: &Path, work_dir: &Path) -> bool {
    cmd.args(["apply-phoenix-update", "--help"])
       .current_dir(work_dir)
       .stdin(Stdio::null())
-      .stdout(Stdio::null())
+      .stdout(Stdio::piped())
       .stderr(Stdio::null());
    #[cfg(all(unix, not(target_os = "macos")))]
    cmd.env_remove("LD_PRELOAD");
@@ -59,7 +66,13 @@ fn launcher_supports_apply_phoenix(launcher: &Path, work_dir: &Path) -> bool {
       use std::os::windows::process::CommandExt;
       cmd.creation_flags(CREATE_NO_WINDOW);
    }
-   cmd.status().is_ok_and(|s| s.success())
+   cmd.output().is_ok_and(|out| {
+      out.status.success()
+         && knows_stable_folder(
+            &String::from_utf8_lossy(&out.stdout),
+            cfg!(target_os = "windows"),
+         )
+   })
 }
 
 /// Runs a newly downloaded `phencord` CLI's `check --app <staged_target>` so a

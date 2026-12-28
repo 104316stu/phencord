@@ -487,3 +487,15 @@ fn windows_fallback_script_launches_new_exe_on_swap_and_old_exe_on_rollback() {
    assert!(!backup2.exists());
    let _ = fs::remove_dir_all(&root2);
 }
+
+#[test]
+fn an_old_launcher_is_not_asked_to_swap_discord_stable_on_windows() {
+   // As 0.3.12 prints it.
+   let old = "Usage:\n  phencord apply-phoenix-update --pid <pid> --staged <staged_app_dir> --target \
+              <live_app_dir> --relaunch <target>";
+   let new =
+      format!("{old}\n\nThe staged folder holds Discord.app, Discord.exe or bin/discord-phoenix.");
+   assert!(!phoenix_swap::knows_stable_folder(old, true));
+   assert!(phoenix_swap::knows_stable_folder(&new, true));
+   assert!(phoenix_swap::knows_stable_folder(old, false));
+}

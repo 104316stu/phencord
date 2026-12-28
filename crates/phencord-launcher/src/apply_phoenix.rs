@@ -68,19 +68,17 @@ struct ApplyPhoenixArgs {
    wasm_sha256:   Option<String>,
 }
 
-fn print_usage() {
-   println!(
-      "Usage:\n  \
-         phencord apply-phoenix-update --pid <pid> --staged <staged_app_dir> \
-         --target <live_app_dir> --relaunch <target> \
-         [--wasm-bundle <staged_tar_gz> [--wasm-manifest <staged_manifest>] \
-         [--wasm-sha256 <64-hex>]]"
-   );
-}
+/// Phencord inside Discord looks for `Discord.exe` in here before it hands the
+/// folder of a new Discord over.
+const USAGE: &str = "Usage:\n  phencord apply-phoenix-update --pid <pid> --staged \
+                     <staged_app_dir> --target <live_app_dir> --relaunch <target> [--wasm-bundle \
+                     <staged_tar_gz> [--wasm-manifest <staged_manifest>] [--wasm-sha256 \
+                     <64-hex>]]\n\nThe staged folder holds Discord.app, Discord.exe or \
+                     bin/discord-phoenix.";
 
 fn parse_args(args: &[String]) -> Result<Option<ApplyPhoenixArgs>> {
    if args.iter().any(|a| a == "-h" || a == "--help") {
-      print_usage();
+      println!("{USAGE}");
       return Ok(None);
    }
    let mut pid: Option<u32> = None;
