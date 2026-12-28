@@ -217,12 +217,7 @@ pub(super) unsafe fn init(base_live: usize, sigs: &Wave3HookSigs) {
 #[allow(dead_code)]
 pub(crate) fn is_available() -> bool {
    cfg!(all(target_os = "macos", target_arch = "aarch64"))
-      && app::addrs_if_ready().is_some_and(|core| {
-         core.has_update_wrapper()
-            && core.platform_state.is_some()
-            && core.platform_state_layout().is_some()
-            && core.windows_slot_layout().is_some()
-      })
+      && app::addrs_if_ready().is_some_and(|core| core.has_account_windows())
       && upload_addrs().is_some()
 }
 
@@ -245,11 +240,7 @@ fn dispatch_upload_file() -> bool {
    let Some(core) = app::addrs_if_ready() else {
       return false;
    };
-   if !core.has_update_wrapper()
-      || core.platform_state.is_none()
-      || core.platform_state_layout().is_none()
-      || core.windows_slot_layout().is_none()
-   {
+   if !core.has_account_windows() {
       warn_missing_once("actions::upload_file skipped (missing core window/app addresses)");
       return false;
    }

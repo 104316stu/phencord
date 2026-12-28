@@ -96,6 +96,41 @@ fn compatibility_gate_fails_closed_on_up_to_date_or_unsupported_builds() {
    assert!(
       validate_discord_update_target(Some("2.0.101686"), "2.0.102043", Some(""), true).is_err()
    );
+
+   // Both Discord-only and combined updates fetch from DISCORD_CHANNEL
+   // ("stable"), and a Canary newer than Stable is never downgraded.
+   let mut requested_channel = String::new();
+   let manifest = fetch_target_phoenix_manifest_with(|plat, arch, ch| {
+      requested_channel = ch.to_owned();
+      Ok(PhoenixManifest {
+         version:  "2.0.102170".to_owned(),
+         platform: plat.to_owned(),
+         arch:     arch.to_owned(),
+         url:      "https://dl.discordapp.net/distro/full.distro".to_owned(),
+         sha256:   "ab".repeat(32),
+         size:     1024,
+      })
+   })
+   .unwrap();
+   assert_eq!(requested_channel, DISCORD_CHANNEL);
+   assert!(
+      validate_discord_update_target(
+         Some("2.0.102043"),
+         &manifest.version,
+         Some("2.0.102204"),
+         true,
+      )
+      .is_ok()
+   );
+   assert!(
+      validate_discord_update_target(
+         Some("2.0.102500"),
+         &manifest.version,
+         Some("2.0.102204"),
+         true,
+      )
+      .is_err()
+   );
 }
 
 #[test]
@@ -280,4 +315,187 @@ fn unix_fallback_swap_script_swaps_dir_cleans_backup_and_runs_relaunch() {
    assert!(!stage_root.exists());
 
    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn resolve_post_swap_relaunch_follows_new_executable_and_preserves_app_bundle() {
+   let root = temp_dir("post-swap-relaunch");
+
+   // Windows Dev -> Stable rename.
+   let staged_win = root.join("staged-win");
+   let target_win = root.join("phoenix");
+   fs::create_dir_all(&staged_win).unwrap();
+   fs::write(staged_win.join("Discord.exe"), b"MZ-stable").unwrap();
+   assert_eq!(
+      phoenix_swap::resolve_post_swap_relaunch(
+         &staged_win,
+         &target_win,
+         &target_win.join("DiscordDevelopment.exe"),
+      ),
+      target_win.join("Discord.exe")
+   );
+
+   // Linux bin/discord-phoenix layout.
+   let staged_lin = root.join("staged-lin");
+   let target_lin = root.join("discord-phoenix");
+   fs::create_dir_all(staged_lin.join("bin")).unwrap();
+   fs::write(staged_lin.join("bin/discord-phoenix"), b"ELF").unwrap();
+   assert_eq!(
+      phoenix_swap::resolve_post_swap_relaunch(
+         &staged_lin,
+         &target_lin,
+         &target_lin.join("DiscordDevelopment"),
+      ),
+      target_lin.join("bin/discord-phoenix")
+   );
+
+   // macOS `.app` bundle target stays the `.app` bundle.
+   let app_bundle = root.join("Discord Development.app");
+   assert_eq!(
+      phoenix_swap::resolve_post_swap_relaunch(&staged_win, &app_bundle, &app_bundle),
+      app_bundle
+   );
+
+   // Unix fallback scripts switch to `$7` only after the swap succeeds.
+   for (macos_app, macos_paths) in [(true, true), (false, true), (false, false)] {
+      let script = phoenix_swap::unix_fallback_swap_script(macos_app, macos_paths);
+      assert!(script.contains("launch=\"$5\""), "script={script}");
+      assert!(
+         script.contains("if [ -e \"$7\" ]; then launch=\"$7\"; fi;"),
+         "script={script}"
+      );
+      assert!(script.contains("\"$launch\""), "script={script}");
+   }
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_fallback_script_launches_new_exe_on_swap_and_old_exe_on_rollback() {
+   use std::{
+      os::windows::process::CommandExt,
+      process::{
+         Command,
+         Stdio,
+      },
+   };
+
+   const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+   let clean = phencord_common::windows_shell::strip_verbatim_prefix;
+
+   let run_ps = |staged: &Path,
+                 target: &Path,
+                 backup: &Path,
+                 old_relaunch: &Path,
+                 new_relaunch: &Path,
+                 stage_root: &Path,
+                 out_file: &Path| {
+      // Shadow `Start-Process` so the real production fallback script runs
+      // end-to-end without ever spawning a window or child process.
+      let wrapped = format!(
+         "function Start-Process {{ param([string]$FilePath) Set-Content -LiteralPath $env:PHENCORD_TEST_LAUNCHED -Value $FilePath -NoNewline }}; {}",
+         phoenix_swap::WINDOWS_FALLBACK_SWAP_SCRIPT
+      );
+      let status = Command::new("powershell.exe")
+         .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &wrapped,
+         ])
+         .env("PHENCORD_WAIT_PID", "99999999")
+         .env("PHENCORD_STAGED_DIR", clean(staged))
+         .env("PHENCORD_TARGET_DIR", clean(target))
+         .env("PHENCORD_BACKUP_DIR", clean(backup))
+         .env("PHENCORD_RELAUNCH_EXE", clean(old_relaunch))
+         .env("PHENCORD_NEW_RELAUNCH_EXE", clean(new_relaunch))
+         .env("PHENCORD_STAGE_ROOT", clean(stage_root))
+         .env("PHENCORD_TEST_LAUNCHED", clean(out_file))
+         .stdin(Stdio::null())
+         .stdout(Stdio::null())
+         .stderr(Stdio::null())
+         .creation_flags(CREATE_NO_WINDOW)
+         .status()
+         .unwrap();
+      assert!(status.success(), "powershell exited with {status}");
+      fs::read_to_string(out_file).unwrap()
+   };
+
+   // Case 1: successful Dev -> Stable swap launches `Discord.exe`.
+   let root = temp_dir("win-fallback-ok");
+   let target = root.join("phoenix");
+   let staged = root.join(".phencord-phoenix-new-1");
+   let backup = root.join(".phencord-phoenix-old-1");
+   let stage_root = root.join("stage-root");
+   let launched_out = root.join("launched.txt");
+   fs::create_dir_all(&target).unwrap();
+   fs::create_dir_all(&staged).unwrap();
+   fs::create_dir_all(&stage_root).unwrap();
+   let old_exe = target.join("DiscordDevelopment.exe");
+   fs::write(&old_exe, b"MZ-dev").unwrap();
+   fs::write(staged.join("Discord.exe"), b"MZ-stable").unwrap();
+
+   let new_relaunch = phoenix_swap::resolve_post_swap_relaunch(&staged, &target, &old_exe);
+   assert_eq!(new_relaunch, target.join("Discord.exe"));
+   let launched = run_ps(
+      &staged,
+      &target,
+      &backup,
+      &old_exe,
+      &new_relaunch,
+      &stage_root,
+      &launched_out,
+   );
+   assert_eq!(PathBuf::from(launched.trim()), clean(&new_relaunch));
+   assert!(target.join("Discord.exe").is_file());
+   assert!(!old_exe.exists());
+   assert!(!backup.exists());
+   assert!(!stage_root.exists());
+   let _ = fs::remove_dir_all(&root);
+
+   // Case 2: failed swap rolls back the old folder and launches
+   // `DiscordDevelopment.exe`.
+   let root2 = temp_dir("win-fallback-rollback");
+   let target2 = root2.join("phoenix");
+   let missing_staged = root2.join(".phencord-phoenix-new-missing");
+   let backup2 = root2.join(".phencord-phoenix-old-2");
+   let stage_root2 = root2.join("stage-root");
+   let launched_out2 = root2.join("launched.txt");
+   fs::create_dir_all(&target2).unwrap();
+   fs::create_dir_all(&stage_root2).unwrap();
+   let old_exe2 = target2.join("DiscordDevelopment.exe");
+   let expected_new2 = target2.join("Discord.exe");
+   fs::write(&old_exe2, b"MZ-dev").unwrap();
+
+   let launched2 = run_ps(
+      &missing_staged,
+      &target2,
+      &backup2,
+      &old_exe2,
+      &expected_new2,
+      &stage_root2,
+      &launched_out2,
+   );
+   assert_eq!(PathBuf::from(launched2.trim()), clean(&old_exe2));
+   assert!(
+      old_exe2.is_file(),
+      "old folder must be restored after failed swap"
+   );
+   assert!(!backup2.exists());
+   let _ = fs::remove_dir_all(&root2);
+}
+
+#[test]
+fn an_old_launcher_is_not_asked_to_swap_discord_stable_on_windows() {
+   // As 0.3.12 prints it.
+   let old = "Usage:\n  phencord apply-phoenix-update --pid <pid> --staged <staged_app_dir> --target \
+              <live_app_dir> --relaunch <target>";
+   let new =
+      format!("{old}\n\nThe staged folder holds Discord.app, Discord.exe or bin/discord-phoenix.");
+   assert!(!phoenix_swap::knows_stable_folder(old, true));
+   assert!(phoenix_swap::knows_stable_folder(&new, true));
+   assert!(phoenix_swap::knows_stable_folder(old, false));
 }

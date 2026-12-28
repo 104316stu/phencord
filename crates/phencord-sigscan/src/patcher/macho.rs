@@ -8,7 +8,11 @@ use std::io::{
    SeekFrom,
    Write,
 };
-#[cfg(target_os = "macos")] use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::{
+   Path,
+   PathBuf,
+};
 
 use anyhow::{
    Context,
@@ -266,11 +270,34 @@ pub(super) fn loads_phencord(exe: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn enclosing_app_bundle(app_path: &Path, exe: &Path) -> Option<PathBuf> {
+   if app_path.is_dir() && app_path.extension().and_then(|e| e.to_str()) == Some("app") {
+      return Some(app_path.to_path_buf());
+   }
+   exe.ancestors()
+      .find(|d| d.extension().and_then(|e| e.to_str()) == Some("app"))
+      .map(Path::to_path_buf)
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn patch_install(
    app_path: &Path,
    exe: &Path,
    exe_dir: &Path,
    loader_lib: &Path,
+) -> Result<String> {
+   patch_install_with_signer(app_path, exe, exe_dir, loader_lib, |bundle| {
+      super::macos_sign::sign_macos_bundle(bundle)
+   })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn patch_install_with_signer(
+   app_path: &Path,
+   exe: &Path,
+   exe_dir: &Path,
+   loader_lib: &Path,
+   sign: impl FnOnce(&Path) -> Result<super::macos_sign::MacosSignMode>,
 ) -> Result<String> {
    use std::os::unix::fs::PermissionsExt;
 
@@ -317,16 +344,20 @@ pub(super) fn patch_install(
       None => String::new(),
    };
 
+   // Rewrite Stable `com.hnc.Discord` bundle identity BEFORE signing so
+   // `codesign` anchors the Designated Requirement to
+   // `com.hnc.DiscordDevelopment` and keeps TCC permissions, Keychain ACLs, and
+   // the regular Discord separate.
+   let bundle_dir = enclosing_app_bundle(app_path, exe);
+   if let Some(ref app_bundle) = bundle_dir {
+      super::macos_plist::ensure_macos_bundle_identity(app_bundle)?;
+   }
+   let bundle = bundle_dir.unwrap_or_else(|| exe.to_path_buf());
+
    // Re-sign WITHOUT Hardened Runtime so macOS loads
    // `@executable_path/libphencord.dylib`, using our persistent local identity
    // so TCC permissions and Keychain ACLs survive Discord updates.
-   let bundle = if app_path.is_dir() && app_path.extension().and_then(|e| e.to_str()) == Some("app")
-   {
-      app_path.to_path_buf()
-   } else {
-      exe.to_path_buf()
-   };
-   let sign_note = match super::macos_sign::sign_macos_bundle(&bundle)? {
+   let sign_note = match sign(&bundle)? {
       super::macos_sign::MacosSignMode::PersistentIdentity(_) => "persistent local codesign",
       super::macos_sign::MacosSignMode::AdHocFallback => "ad-hoc codesign",
    };
@@ -338,6 +369,18 @@ pub(super) fn patch_install(
 
 #[cfg(target_os = "macos")]
 pub(super) fn unpatch_install(app_path: &Path, exe: &Path, exe_dir: &Path) -> Result<String> {
+   unpatch_install_with_signer(app_path, exe, exe_dir, |bundle| {
+      super::macos_sign::sign_macos_bundle_existing_only(bundle)
+   })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn unpatch_install_with_signer(
+   app_path: &Path,
+   exe: &Path,
+   exe_dir: &Path,
+   sign: impl FnOnce(&Path) -> Result<super::macos_sign::MacosSignMode>,
+) -> Result<String> {
    let mut file = fs::OpenOptions::new()
       .read(true)
       .write(true)
@@ -375,12 +418,7 @@ pub(super) fn unpatch_install(app_path: &Path, exe: &Path, exe_dir: &Path) -> Re
       None => false,
    };
 
-   let bundle = if app_path.is_dir() && app_path.extension().and_then(|e| e.to_str()) == Some("app")
-   {
-      app_path.to_path_buf()
-   } else {
-      exe.to_path_buf()
-   };
+   let bundle = enclosing_app_bundle(app_path, exe).unwrap_or_else(|| exe.to_path_buf());
    if !removed && !krisp_restored {
       return Ok(format!(
          "Phencord was not installed in {} (app signature left untouched).",
@@ -388,8 +426,7 @@ pub(super) fn unpatch_install(app_path: &Path, exe: &Path, exe_dir: &Path) -> Re
       ));
    }
 
-   super::macos_sign::sign_macos_bundle_existing_only(&bundle)
-      .context("failed to re-sign bundle after uninstall")?;
+   sign(&bundle).context("failed to re-sign bundle after uninstall")?;
    Ok(format!(
       "Uninstalled Phencord from {} (removed LC_LOAD_DYLIB and libphencord.dylib).",
       bundle.display()

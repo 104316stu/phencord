@@ -201,6 +201,11 @@ pub(crate) fn failure(title: &str, hint: &str, error: &Error) -> Failure {
           click Always Allow."
             .to_owned(),
       )
+   } else if all.contains("does not have a ") && all.contains("build of Discord Phoenix for ") {
+      (
+         "No Discord Phoenix build for this computer",
+         error.to_string(),
+      )
    } else if hint.is_empty() {
       (title, error.to_string())
    } else {

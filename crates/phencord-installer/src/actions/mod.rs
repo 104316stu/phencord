@@ -11,6 +11,7 @@ pub use ops::{
    every_discord,
    install_phencord,
    launch_phencord,
+   remove_replaced,
    scan_phoenix_binary,
    uninstall_phencord,
 };
@@ -44,6 +45,9 @@ pub struct DetectedInstall {
    pub phencord_version: Option<String>,
    /// Not a Phoenix. Phencord went into it before v0.3.6 and can only come out.
    pub is_usual:         bool,
+   /// What Discord calls a build that Phencord has left behind, "Development".
+   /// It can only be replaced.
+   pub old_build:        Option<String>,
    /// Says what is missing from an installed Phencord, for the person.
    pub trouble:          Option<String>,
 }

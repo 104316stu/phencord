@@ -28,6 +28,43 @@ use super::{
 };
 
 #[test]
+fn the_settings_say_what_two_plugins_can_do_here() {
+   const VOLUME: &str = "notificationVolume";
+   const DND: &str = "autoDndWhilePlaying.discordDesktop";
+   let _env = TestEnvGuard::acquire();
+   let full = ScanAvailability::from_report(&sample_scan_report_full());
+
+   set_platform_for_tests(Some(TargetPlatform::MACOS_X64));
+   set_runtime_scan_for_tests(Some(ScanAvailability {
+      sound_cmd_send: false,
+      actions_set_status: false,
+      ..full
+   }));
+   for (id, words) in [
+      (VOLUME, "only the notifications of macOS are"),
+      (DND, "keeps showing the old one"),
+   ] {
+      assert_eq!(plugin_support(id), PluginSupport::Native);
+      let (_, body) = plugin_modal_notice(id).unwrap();
+      assert!(body.contains(words), "{id}: {body}");
+   }
+
+   set_platform_for_tests(Some(TargetPlatform::MACOS_ARM64));
+   set_runtime_scan_for_tests(Some(full));
+   assert_eq!(plugin_modal_notice(VOLUME), None);
+   assert_eq!(plugin_modal_notice(DND), None);
+
+   set_platform_for_tests(Some(TargetPlatform::LINUX_X64));
+   set_runtime_scan_for_tests(Some(ScanAvailability {
+      sound_cmd_send: false,
+      presence_update: false,
+      ..full
+   }));
+   assert_ne!(plugin_support(VOLUME), PluginSupport::Native);
+   assert_ne!(plugin_support(DND), PluginSupport::Native);
+}
+
+#[test]
 fn bootstrap_run_plugin_boot_publishes_scan_gates_fakenitro_and_records_health() {
    use phencord_common::health::{
       self,

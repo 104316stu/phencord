@@ -4,10 +4,15 @@
 use phencord_common::{
    PhencordConfig,
    PhencordPaths,
+   discord::{
+      DISCORD_CHANNEL,
+      channel_name,
+   },
 };
 use phencord_updater::{
    BUILD_CHANNEL,
    CURRENT_VERSION,
+   PhoenixCompatStatus,
    UpdateBannerState,
    UpdateKind,
    current_banner,
@@ -136,6 +141,13 @@ pub(super) fn state_line(
          ))
       },
       (_, None) if is_out => Some("A new Phencord is out".to_owned()),
+      _ if banner.phoenix.status == PhoenixCompatStatus::UpstreamSupported => {
+         Some(if banner.phoenix.is_channel_switch() {
+            format!("Discord {} is ready", channel_name(DISCORD_CHANNEL))
+         } else {
+            "A new Discord is ready".to_owned()
+         })
+      },
       (UpdateKind::NewRelease | UpdateKind::PhoenixUpdated, _) => {
          Some("Waiting for a patch".to_owned())
       },
@@ -183,8 +195,18 @@ mod tests {
    }
 
    #[test]
+   fn a_discord_that_is_ready_is_named() {
+      for kind in [UpdateKind::UpToDate, UpdateKind::PhoenixUpdated] {
+         let mut ready = banner(kind, Some("0.4.0"), true);
+         ready.phoenix.status = PhoenixCompatStatus::UpstreamSupported;
+         assert!(state_line(0, None, &ready).ends_with("A new Discord is ready"));
+         ready.phoenix.installed_channel = Some("development".to_owned());
+         assert!(state_line(0, None, &ready).ends_with("Discord Stable is ready"));
+      }
+   }
+
+   #[test]
    fn a_patch_that_is_out_is_named() {
-      use phencord_updater::PhoenixCompatStatus;
       let mut broken = banner(UpdateKind::PhoenixUpdated, Some("0.4.1"), true);
       broken.phoenix.status = PhoenixCompatStatus::DegradedWaitingForPatch;
       assert!(state_line(0, None, &broken).ends_with("Waiting for a patch"));

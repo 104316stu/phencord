@@ -18,7 +18,14 @@ use anyhow::{
    Result,
    bail,
 };
-use phencord_common::PhencordPaths;
+use phencord_common::{
+   PhencordPaths,
+   discord::{
+      DISCORD_CHANNEL,
+      DISCORD_COPY_NAME,
+      channel_name,
+   },
+};
 use phencord_sigscan::patcher;
 use phencord_updater::{
    BUILD_STAMP,
@@ -88,7 +95,13 @@ pub fn validate_phoenix_target(app_path: &Path) -> Result<ValidatedPhoenixTarget
 
    let canon_app = fs::canonicalize(app_path)
       .with_context(|| format!("Discord Phoenix path not found: {}", app_path.display()))?;
-   let exe = patcher::resolve_executable(&canon_app)?;
+   let exe = match patcher::resolve_executable(&canon_app) {
+      Ok(exe) => exe,
+      Err(err) => {
+         patcher::refuse_usual_discord(&canon_app)?;
+         return Err(err);
+      },
+   };
    let canon_exe =
       fs::canonicalize(&exe).with_context(|| format!("Executable not found: {}", exe.display()))?;
 
@@ -126,11 +139,8 @@ pub fn validate_phoenix_target(app_path: &Path) -> Result<ValidatedPhoenixTarget
 
    #[cfg(target_os = "macos")]
    {
-      if !matches!(exe_name, "Discord Development" | "Discord") {
-         bail!(
-            "Only Discord Phoenix / Discord Development apps are allowed (got '{}')",
-            exe_name
-         );
+      if !matches!(exe_name, "Discord" | "Discord Development") {
+         bail!("Only Discord Phoenix apps are allowed (got '{}')", exe_name);
       }
       let macos_dir = canon_exe
          .parent()
@@ -174,11 +184,12 @@ pub fn validate_phoenix_target(app_path: &Path) -> Result<ValidatedPhoenixTarget
 
    #[cfg(target_os = "windows")]
    {
-      if !exe_name.eq_ignore_ascii_case("DiscordDevelopment.exe")
+      if !exe_name.eq_ignore_ascii_case("Discord.exe")
+         && !exe_name.eq_ignore_ascii_case("DiscordDevelopment.exe")
          && !exe_name.eq_ignore_ascii_case("DiscordPhoenix.exe")
       {
          bail!(
-            "Only DiscordDevelopment.exe / DiscordPhoenix.exe is allowed (got '{}')",
+            "Only Discord.exe / DiscordDevelopment.exe / DiscordPhoenix.exe is allowed (got '{}')",
             exe_name
          );
       }
@@ -196,10 +207,10 @@ pub fn validate_phoenix_target(app_path: &Path) -> Result<ValidatedPhoenixTarget
    {
       if !matches!(
          exe_name,
-         "DiscordDevelopment" | "DiscordPhoenix" | "discord-phoenix"
+         "discord-phoenix" | "Discord" | "DiscordDevelopment" | "DiscordPhoenix"
       ) {
          bail!(
-            "Only DiscordDevelopment / DiscordPhoenix / discord-phoenix is allowed (got '{}')",
+            "Only discord-phoenix / Discord / DiscordDevelopment / DiscordPhoenix is allowed (got '{}')",
             exe_name
          );
       }
@@ -249,9 +260,17 @@ pub(super) fn push_install_if_unique(
          phencord,
          phencord_version,
          is_usual: patcher::refuse_usual_discord(&validated.canon_exe).is_err(),
+         old_build: old_build(&validated.canon_exe),
          trouble: None,
       });
    }
+}
+
+pub(super) fn old_build(exe: &Path) -> Option<String> {
+   let (_, channel) = phencord_updater::installed_build(exe);
+   channel
+      .filter(|channel| channel != DISCORD_CHANNEL)
+      .map(|channel| channel_name(&channel).to_owned())
 }
 
 fn installed_build(app: &Path, exe: &Path) -> (InstalledBuild, Option<String>) {
@@ -293,6 +312,72 @@ pub(super) fn plugin_trouble(check: Option<BuiltinPluginsCheck>) -> Option<Strin
 
 /// `chosen` is looked at too when none of the usual places holds it.
 pub fn find_all_phoenix_installs(chosen: Option<&Path>) -> Vec<DetectedInstall> {
+   let managed = PhencordPaths::resolve()
+      .ok()
+      .map(|paths| paths.root.join("phoenix"));
+   #[cfg(target_os = "macos")]
+   {
+      let mut apps_dirs = vec![PathBuf::from("/Applications")];
+      if let Some(home) = env::var_os("HOME").filter(|h| !h.is_empty()) {
+         apps_dirs.push(PathBuf::from(home).join("Applications"));
+      }
+      find_macos_phoenix_installs_in(managed.as_deref(), &apps_dirs, chosen)
+   }
+   #[cfg(not(target_os = "macos"))]
+   {
+      find_non_macos_phoenix_installs(managed.as_deref(), chosen)
+   }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn find_macos_phoenix_installs_in(
+   managed: Option<&Path>,
+   apps_dirs: &[PathBuf],
+   chosen: Option<&Path>,
+) -> Vec<DetectedInstall> {
+   let mut found = Vec::new();
+   let mut seen = std::collections::HashSet::new();
+   let mut push_if_valid = |label: &str, path: PathBuf| {
+      push_install_if_unique(&mut found, &mut seen, label, path);
+   };
+   let copy_bundle = format!("{DISCORD_COPY_NAME}.app");
+
+   // New Stable (`Discord Phoenix.app`) copies come first.
+   if let Some(managed) = managed {
+      let inner_phoenix = managed.join(&copy_bundle);
+      if inner_phoenix.exists() {
+         push_if_valid("Downloaded with Phencord", inner_phoenix);
+      }
+   }
+   for dir in apps_dirs {
+      push_if_valid(DISCORD_COPY_NAME, dir.join(&copy_bundle));
+   }
+
+   // Legacy Development copies follow so existing installs are still found,
+   // updated, and removable.
+   if let Some(managed) = managed {
+      let inner_dev = managed.join("Discord Development.app");
+      if inner_dev.exists() {
+         push_if_valid("Downloaded with Phencord", inner_dev);
+      } else {
+         push_if_valid("Downloaded with Phencord", managed.to_path_buf());
+      }
+   }
+   for dir in apps_dirs {
+      push_if_valid("Discord Development", dir.join("Discord Development.app"));
+   }
+
+   if let Some(path) = chosen {
+      push_if_valid("Chosen by you", path.to_path_buf());
+   }
+   found
+}
+
+#[cfg(not(target_os = "macos"))]
+fn find_non_macos_phoenix_installs(
+   managed: Option<&Path>,
+   chosen: Option<&Path>,
+) -> Vec<DetectedInstall> {
    let mut found = Vec::new();
    let mut seen = std::collections::HashSet::new();
 
@@ -300,51 +385,23 @@ pub fn find_all_phoenix_installs(chosen: Option<&Path>) -> Vec<DetectedInstall> 
       push_install_if_unique(&mut found, &mut seen, label, path);
    };
 
-   if let Ok(paths) = PhencordPaths::resolve() {
-      let managed = paths.root.join("phoenix");
-      #[cfg(target_os = "macos")]
-      {
-         let inner = managed.join("Discord Development.app");
-         if inner.exists() {
-            push_if_valid("Downloaded with Phencord", inner);
-         } else {
-            push_if_valid("Downloaded with Phencord", managed);
-         }
-      }
-      #[cfg(not(target_os = "macos"))]
-      {
-         push_if_valid("Downloaded with Phencord", managed);
-      }
-   }
-
-   #[cfg(target_os = "macos")]
-   {
-      push_if_valid(
-         "Discord Development",
-         PathBuf::from("/Applications/Discord Development.app"),
-      );
-      push_if_valid(
-         "Discord Phoenix",
-         PathBuf::from("/Applications/Discord Phoenix.app"),
-      );
-      if let Some(home) = env::var_os("HOME").filter(|h| !h.is_empty()) {
-         let home = PathBuf::from(home);
-         push_if_valid(
-            "Discord Development",
-            home.join("Applications/Discord Development.app"),
-         );
-         push_if_valid(
-            "Discord Phoenix",
-            home.join("Applications/Discord Phoenix.app"),
-         );
-      }
+   if let Some(managed) = managed {
+      push_if_valid("Downloaded with Phencord", managed.to_path_buf());
    }
 
    #[cfg(target_os = "windows")]
    {
       if let Some(local) = env::var_os("LOCALAPPDATA").filter(|l| !l.is_empty()) {
          let local = PathBuf::from(local);
+         // New copies first, legacy Development copies after them. Never probe
+         // `%LOCALAPPDATA%\Discord` (regular Discord).
+         push_if_valid(DISCORD_COPY_NAME, local.join("DiscordPhoenix/Discord.exe"));
+         push_if_valid(
+            DISCORD_COPY_NAME,
+            local.join("DiscordPhoenix/DiscordDevelopment.exe"),
+         );
          let dev_dir = local.join("DiscordDevelopment");
+         push_if_valid("Discord Development", dev_dir.join("Discord.exe"));
          push_if_valid(
             "Discord Development",
             dev_dir.join("DiscordDevelopment.exe"),
@@ -364,13 +421,10 @@ pub fn find_all_phoenix_installs(chosen: Option<&Path>) -> Vec<DetectedInstall> 
             app_dirs.sort();
             app_dirs.reverse();
             for dir in app_dirs {
+               push_if_valid("Discord Development", dir.join("Discord.exe"));
                push_if_valid("Discord Development", dir.join("DiscordDevelopment.exe"));
             }
          }
-         push_if_valid(
-            "Discord Phoenix",
-            local.join("DiscordPhoenix/DiscordDevelopment.exe"),
-         );
       }
    }
 
@@ -378,12 +432,21 @@ pub fn find_all_phoenix_installs(chosen: Option<&Path>) -> Vec<DetectedInstall> 
    {
       if let Some(home) = env::var_os("HOME").filter(|h| !h.is_empty()) {
          let opt = PathBuf::from(home).join(".local/opt/discord-phoenix");
-         push_if_valid("Discord Phoenix", opt.join("bin/discord-phoenix"));
-         push_if_valid("Discord Phoenix", opt.join("bin/DiscordDevelopment"));
+         push_if_valid(DISCORD_COPY_NAME, opt.join("bin/discord-phoenix"));
+         push_if_valid(DISCORD_COPY_NAME, opt.join("Discord"));
+         push_if_valid(DISCORD_COPY_NAME, opt.join("bin/DiscordDevelopment"));
       }
+      push_if_valid(
+         DISCORD_COPY_NAME,
+         PathBuf::from("/opt/discord-phoenix/bin/discord-phoenix"),
+      );
       push_if_valid(
          "Discord Development",
          PathBuf::from("/opt/discord-development/bin/discord-phoenix"),
+      );
+      push_if_valid(
+         "Discord Development",
+         PathBuf::from("/opt/discord-development/Discord"),
       );
       push_if_valid(
          "Discord Development",

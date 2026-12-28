@@ -21,9 +21,13 @@ const ACTION: &str = "voiceDownload.save";
 const MENU: &str = "voiceDownload.menu";
 
 #[phencord_sdk::plugin_v2(
-    id = "voiceDownload", name = "VoiceDownload",
+    id = "voiceDownload",
+    name = "VoiceDownload",
     description = "Adds a download to voice messages.",
-    authors = ["puv"], tags = ["Voice", "Media"], default_enabled = false, requires_restart = false,
+    authors = ["puv"],
+    tags = ["Voice", "Media"],
+    default_enabled = false,
+    requires_restart = false,
     needs = [IncomingMessage, Notifications, UiSurface, Time],
     needs_v2 = [UiTapLayout, DownloadsWrite, ContextMenus],
     hooks = [IncomingMessage, UiLayout, UiAction, MenuContributor, AsyncCallbacks],

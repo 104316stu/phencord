@@ -37,10 +37,15 @@ pub struct LastOnlineSettings {
 }
 
 #[phencord_sdk::plugin_v2(
-    id = "lastOnline", name = "LastOnline",
+    id = "lastOnline",
+    name = "LastOnline",
     description = "Shows how long ago somebody was online, under their name. Counts from the moment you turn it on.",
-    authors = ["104316stu"], tags = ["Friends"], default_enabled = false, requires_restart = false,
-    needs = [Gateway, LocalStore, Time], needs_v2 = [UiTapLayout, Timers],
+    authors = ["104316stu"],
+    tags = ["Friends"],
+    default_enabled = false,
+    requires_restart = false,
+    needs = [Gateway, LocalStore, Time],
+    needs_v2 = [UiTapLayout, Timers],
     gateway_events = ["READY", "READY_SUPPLEMENTAL", "PRESENCE_UPDATE", "CHANNEL_CREATE", "RELATIONSHIP_ADD"],
     hooks = [GatewayEvent, UiLayout, TimerCallback],
 )]

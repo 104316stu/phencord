@@ -52,7 +52,7 @@ Windows and Macs with Apple Silicon get everything below. Linux and Intel Macs g
 
 ## What this fork adds
 
-It is built on version 0.3.12 of the main project and adds this on Windows:
+It is built on version 0.3.13 of the main project and adds this on Windows:
 
 - **Phencord in your usual Discord.** The main project makes a second Discord for it. Here it goes into yours, with your login and your icon. [Install](#install)
 - **StreamClips** keeps the last minutes of every screen share you watch. **Alt+C** saves them as a clip, only the stream and without sound.
@@ -113,7 +113,7 @@ Pick one of the seven built-in wallpaper themes on **User Settings > Phencord Se
 | Themes | ✓ | ✓ | - | ✓ |
 | Wallpaper | ✓ | ✓ | - | - |
 
-Checked with Discord Phoenix 2.0.102043, this fork on Windows with 2.0.102170. We counted the plugins by reading the code of each one. On Windows we also tried all of them in Discord, except some that only make sounds, need a real call or work in other programs, and on a Mac with Apple Silicon we tried most of them too. Nobody has tried Phencord on an Intel Mac yet. Windows and Linux here mean standard 64-bit PCs. There are [installers for Windows and Linux on ARM](https://github.com/aerosstube/phencord/releases/latest) too, but Phencord has no settings pages there yet, and Discord's own build for Linux on ARM has expired.
+Checked with Discord Phoenix 2.0.102170 from Discord's Stable channel, for this fork only on Windows, on Linux with 2.0.102204. We counted the plugins by reading the code of each one. On Windows we also tried all of them in Discord, except some that only make sounds, need a real call or work in other programs, and on a Mac with Apple Silicon we tried nearly all of them too. On an Intel Mac we only tried that Discord starts with Phencord and updates, nobody has tried the plugins there yet. Windows and Linux here mean standard 64-bit PCs. There are [installers for Windows and Linux on ARM](https://github.com/aerosstube/phencord/releases/latest) too, but Phencord has no settings pages there yet, and Discord has no Stable build for Linux on ARM.
 
 With all plugins on, Discord opens 0.3 seconds later on Windows and 0.1 seconds later on Linux. On a Mac we could not measure a difference. [How we measured](https://github.com/aerosstube/phencord/pull/62)
 
@@ -144,7 +144,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PhencordMain\phencor
 This makes a second Discord next to the one you have. On macOS and Linux it is the only way.
 
 1. Get the installer for [Windows](https://github.com/104316stu/phencord/releases/latest/download/Phencord-in-a-separate-Discord.exe), [macOS](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-macos-universal.dmg) or [Linux](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-linux-x86_64) and open it.
-2. Click **Download and install**. Discord Phoenix comes straight from Discord, 240 to 370 MB.
+2. Click **Download and install**. Discord Phoenix comes straight from Discord, 230 to 340 MB.
 3. Click **Start Discord** and sign in. The new pages are in **User Settings**, under **Phencord Settings**.
 
 <picture>
@@ -185,9 +185,9 @@ Do not turn off your antivirus for Phencord. If it complains, do not run the fil
 
 - **Your account.** Client mods are against Discord's Terms of Service, and nobody can promise that your account is safe. If losing it would hurt, do not use a client mod.
 - **What changes in your usual Discord.** Its files do not. Phencord lies in a folder of its own, `%LOCALAPPDATA%\PhencordMain`. Your Discord shortcuts, and the entry that opens Discord when you log in, start Discord together with it. [How to take it out](#install)
-- **What the installer of a separate Discord changes.** That copy of Discord Phoenix, and nothing in your regular Discord. On Windows it adds `phencord.dll`, makes Discord load it, and puts Discord Development into the Start menu and the list of installed apps. On macOS it adds a library to the app and signs it again. On both it also changes one media library so that noise suppression keeps working. On Linux it adds a library and puts a small startup script in place of Discord's program.
+- **What the installer of a separate Discord changes.** That copy of Discord Phoenix, and nothing in your regular Discord. On Windows it adds `phencord.dll`, makes Discord load it, and puts Discord Phoenix into the Start menu and the list of installed apps. On macOS it adds a library to the app and signs it again. On both it also changes one media library so that noise suppression keeps working. On Linux it adds a library and puts a small startup script in place of Discord's program.
 - **How to remove a separate Discord.** In its installer, choose **More**, then **Uninstall**. On Windows and Linux, this restores Discord's original files. On macOS, Discord's own signature is gone, so [get a fresh copy](docs/ADVANCED.md#remove-everything) if you want to keep Phoenix. Your settings and themes stay until you delete their folder.
-- **What plugins are allowed to do.** All plugins except FakeNitro run in a WebAssembly sandbox. They cannot read your files or log your keystrokes. A plugin needs a permission to see the text in Discord's message box or the messages you send. In Discord, the details of each plugin list its permissions. FakeNitro is native code inside Discord, like Phencord itself.
+- **What plugins are allowed to do.** All plugins except FakeNitro run in a WebAssembly sandbox. They cannot read your files or log your keystrokes. A plugin needs a permission to see the text in Discord's message box or the messages you send. In Discord, the details of each plugin list its permissions. FakeNitro is native code inside Discord, like Phencord itself, and it is on from the start.
 - **What it sends.** Phencord itself sends nothing about you. When Discord starts and every hour while it stays open, Phencord checks GitHub and Discord for new versions, which you can change or turn off on the **Updater** page. The installers go to GitHub each time you open them. Plugins go online only while they are on. Seven of them, such as ReviewDB, can reach servers outside Discord, but only 16 fixed ones. In addition, MusicRichPresence contacts Last.fm or the ListenBrainz server you choose. Some plugins load files from Discord or send requests to it in your name.
 
 ## Questions
@@ -198,7 +198,7 @@ No, and [its author has no plans for it](https://github.com/Vendicated/Vencord/i
 
 ### Will I have two Discords?
 
-No, PhencordInstaller puts Phencord into the Discord you have. Only `Phencord-in-a-separate-Discord.exe` makes a second one. That one is called Discord Development, and your regular one works as before.
+No, PhencordInstaller puts Phencord into the Discord you have. Only `Phencord-in-a-separate-Discord.exe` makes a second one. That one is called Discord Phoenix, and your regular one works as before.
 
 ### Can I bring my Vencord settings?
 
@@ -214,7 +214,11 @@ In a separate Discord, FakeNitro and NoTrack are on. Everything else stays off u
 
 Your usual Discord updates itself, and Phencord starts with the new version too. A plugin that no longer fits stays off until there is a new Phencord. If Discord crashes with Phencord, it opens again without it.
 
-In a separate Discord, Phencord tells you whether it is ready for the new Phoenix. When it is, one click updates both. If Discord has updated itself and Phencord is gone, open the installer and click **Install Phencord**. Your settings are still there.
+In a separate Discord, Phencord tells you whether it is ready for the new Phoenix. When it is, one click updates both. Do not put it off for long. Discord turns off every separate copy of Phoenix 14 days after it was built, and a red bar at the top counts down the last week. If Discord has updated itself and Phencord is gone, open the installer and click **Install Phencord**. Your settings are still there.
+
+### What about my separate Discord Development?
+
+Before version 0.3.13 Phencord used the Development channel. Now it uses Stable, the channel of the regular Discord. Open the **Updater** page, update Phencord, then update Discord. That turns your copy into the Stable one, and you stay signed in. On a Mac the app keeps its old name.
 
 ### Something is broken
 

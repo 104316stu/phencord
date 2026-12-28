@@ -32,7 +32,11 @@ pub fn launch_with_loader(
    let src_exe = resolve_executable(app_path)?;
    let src_sha = file_sha256(&src_exe)?;
 
-   let shadow_app = paths.shadow_dir.join("Discord Development.app");
+   let shadow_app = paths.shadow_dir.join(format!(
+      "{}.app",
+      phencord_common::discord::DISCORD_COPY_NAME
+   ));
+   let legacy_shadow = paths.shadow_dir.join("Discord Development.app");
    let stamp_path = paths.shadow_dir.join("source.sha256");
    let current_stamp = fs::read_to_string(&stamp_path).unwrap_or_default();
 
@@ -40,6 +44,9 @@ pub fn launch_with_loader(
       println!("Preparing ad-hoc shadow copy of Phoenix (without Hardened Runtime)...");
       if shadow_app.exists() {
          fs::remove_dir_all(&shadow_app)?;
+      }
+      if legacy_shadow != shadow_app && legacy_shadow.exists() {
+         let _ = fs::remove_dir_all(&legacy_shadow);
       }
       let status = Command::new("/usr/bin/ditto")
          .arg(app_path)
@@ -49,6 +56,7 @@ pub fn launch_with_loader(
       if !status.success() {
          bail!("ditto failed with status {status}");
       }
+      phencord_sigscan::patcher::ensure_macos_bundle_identity(&shadow_app)?;
       let status = Command::new("/usr/bin/codesign")
          .args(["--force", "--deep", "--sign", "-"])
          .arg(&shadow_app)

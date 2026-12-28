@@ -77,7 +77,7 @@ struct Fake {
 impl Fake {
    fn ask(&self, what: &str, path: &str) -> Result<()> {
       self.asked.lock().unwrap().push(format!("{what} {path}"));
-      let changes = ["swap", "install", "repair", "uninstall"].contains(&what);
+      let changes = ["swap", "install", "repair", "uninstall", "remove old for"].contains(&what);
       if let Some(lock) = self.lock.as_ref().filter(|_| changes) {
          let is_held = File::open(lock).unwrap().try_lock().is_err();
          assert!(is_held, "{what} without the lock");
@@ -169,6 +169,10 @@ impl Computer for Fake {
    fn install(&self, path: &Path, repair: bool) -> Result<String> {
       let what = if repair { "repair" } else { "install" };
       self.ask(what, &name(path)).map(|()| String::new())
+   }
+
+   fn remove_replaced(&self, new: &Path) {
+      self.ask("remove old for", &name(new)).unwrap();
    }
 
    fn uninstall(&self, path: &Path) -> Result<String> {
@@ -364,6 +368,7 @@ fn a_new_discord_comes_into_the_place_of_all_open_ones() {
       "snapshot /new",
       "close /new",
       "install /new",
+      "remove old for /new",
       "snapshot /new",
       "start /new",
    ]);
@@ -383,6 +388,29 @@ fn a_new_discord_comes_into_the_place_of_all_open_ones() {
    let (asked, heard) = run(Fake::default(), Command::Setup);
    assert_eq!(asked.last().unwrap(), "snapshot /new");
    assert_eq!(heard.last().unwrap(), "Installed");
+}
+
+#[test]
+fn an_old_discord_stays_until_the_new_one_works() {
+   // The question of macOS about the key was denied, for example.
+   let computer = Fake {
+      broken: vec!["install"],
+      unsigned: true,
+      ..Fake::default()
+   };
+   let (asked, heard) = run(computer, Command::Setup);
+   assert!(asked.contains(&"install /new".to_owned()));
+   assert!(!asked.iter().any(|line| line.starts_with("remove")));
+   assert!(
+      heard
+         .last()
+         .unwrap()
+         .starts_with("Phencord could not be installed")
+   );
+
+   // Phencord goes into the Discord that is there, nothing comes instead of it.
+   let (asked, _) = run(Fake::default(), installs());
+   assert!(!asked.iter().any(|line| line.starts_with("remove")));
 }
 
 #[test]
@@ -607,6 +635,10 @@ fn the_window_waits_for_one_command_at_a_time_and_hears_its_end() {
          unreachable!()
       }
 
+      fn remove_replaced(&self, _: &Path) {
+         unreachable!()
+      }
+
       fn uninstall(&self, _: &Path) -> Result<String> {
          unreachable!()
       }
@@ -740,6 +772,16 @@ fn an_error_says_what_to_do_and_keeps_the_technical_text() {
    assert_eq!(told.title, "No download");
    assert_eq!(told.text, "Check your internet connection.");
    assert_eq!(told.detail, "failed to fetch: Dns Failed");
+
+   let no_build =
+      anyhow!("Discord does not have a Stable build of Discord Phoenix for Linux ARM64 yet.");
+   let told = failure("No download", "Check your internet connection.", &no_build);
+   assert_eq!(told.title, "No Discord Phoenix build for this computer");
+   assert_eq!(
+      told.text,
+      "Discord does not have a Stable build of Discord Phoenix for Linux ARM64 yet."
+   );
+   assert_eq!(told.detail, "");
 
    // One line is enough when there is nothing more to say.
    let told = failure("This Discord cannot be used", "", &anyhow!("not found: /a"));

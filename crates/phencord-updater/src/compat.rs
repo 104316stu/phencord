@@ -8,6 +8,10 @@
 
 use std::cmp::Ordering;
 
+use phencord_common::discord::{
+   DISCORD_CHANNEL,
+   channel_name,
+};
 use serde::{
    Deserialize,
    Serialize,
@@ -118,6 +122,17 @@ impl PhoenixCompatInfo {
       }
    }
 
+   /// Returns `true` when the installed copy is on another Discord channel than
+   /// `DISCORD_CHANNEL` (for example, moving from `development` to `stable`).
+   pub fn is_channel_switch(&self) -> bool {
+      self
+         .installed_channel
+         .as_deref()
+         .map(str::trim)
+         .filter(|ch| !ch.is_empty())
+         .is_some_and(|ch| !ch.eq_ignore_ascii_case(DISCORD_CHANNEL))
+   }
+
    /// Human-readable one-line summary for the Settings > Updater compatibility
    /// card.
    pub fn settings_summary(&self, latest_phencord: Option<&str>) -> String {
@@ -129,6 +144,11 @@ impl PhoenixCompatInfo {
       let rel = latest_phencord
          .map(|v| format!("v{}", v.trim_start_matches(['v', 'V'])))
          .unwrap_or_else(|| "a newer release".to_owned());
+      let target = if self.is_channel_switch() {
+         format!("Discord {} {up}", channel_name(DISCORD_CHANNEL))
+      } else {
+         format!("Discord {up}")
+      };
 
       match self.status {
          PhoenixCompatStatus::UpToDate => {
@@ -142,24 +162,26 @@ impl PhoenixCompatInfo {
             format!("Discord updated to {inst} and all hooks loaded cleanly.")
          },
          PhoenixCompatStatus::UpstreamSupported => {
-            format!(
-               "Discord {up} is out and already supported by this Phencord build. Ready to update Discord."
-            )
-         },
-         PhoenixCompatStatus::UpstreamPatchReady => {
-            if self.patch_targets_build {
+            if self.is_channel_switch() {
                format!(
-                  "Discord {up} and Phencord {rel} are ready. Update both in place and restart."
+                  "{target} is ready and supported by this Phencord build. Ready to update Discord."
                )
             } else {
                format!(
-                  "Discord {up} is out. Update Phencord to {rel} first before updating Discord."
+                  "{target} is out and already supported by this Phencord build. Ready to update Discord."
                )
+            }
+         },
+         PhoenixCompatStatus::UpstreamPatchReady => {
+            if self.patch_targets_build {
+               format!("{target} and Phencord {rel} are ready. Update both in place and restart.")
+            } else {
+               format!("{target} is out. Update Phencord to {rel} first before updating Discord.")
             }
          },
          PhoenixCompatStatus::UpstreamWaitForPatch => {
             format!(
-               "Discord {up} is out, but no Phencord patch supports it yet. Hold off updating Discord."
+               "{target} is out, but no Phencord patch supports it yet. Hold off updating Discord."
             )
          },
          PhoenixCompatStatus::DegradedPatchReady => {
@@ -288,22 +310,23 @@ pub fn evaluate_phoenix_compat(input: &PhoenixCompatInput<'_>) -> PhoenixCompatI
       _ => false,
    };
 
+   let up = input.upstream_phoenix_version.unwrap_or_default();
+   let local_supports_up = upstream_is_newer
+      && !input.built_for_phoenix_version.is_empty()
+      && version_at_least(input.built_for_phoenix_version, up);
+   let is_degraded = !input.degraded_subsystems.is_empty();
+
    let mut patch_targets_build = false;
-   let (status, dismissed) = if !input.degraded_subsystems.is_empty() {
-      if has_newer_release {
-         patch_targets_build = match (rel_phoenix, input.installed_phoenix_version) {
-            (Some(rp), Some(inst)) => version_at_least(rp, inst),
-            _ => false,
-         };
-         (PhoenixCompatStatus::DegradedPatchReady, false)
-      } else {
-         let dis = sha_matches(input.dismissed_phoenix_sha, input.installed_phoenix_sha);
-         (PhoenixCompatStatus::DegradedWaitingForPatch, dis)
-      }
+   let (status, dismissed) = if is_degraded && has_newer_release {
+      patch_targets_build = match (rel_phoenix, input.installed_phoenix_version) {
+         (Some(rp), Some(inst)) => version_at_least(rp, inst),
+         _ => false,
+      };
+      (PhoenixCompatStatus::DegradedPatchReady, false)
+   } else if is_degraded && !local_supports_up {
+      let dis = sha_matches(input.dismissed_phoenix_sha, input.installed_phoenix_sha);
+      (PhoenixCompatStatus::DegradedWaitingForPatch, dis)
    } else if upstream_is_newer {
-      let up = input.upstream_phoenix_version.unwrap_or_default();
-      let local_supports_up = !input.built_for_phoenix_version.is_empty()
-         && version_at_least(input.built_for_phoenix_version, up);
       let rel_supports_up = rel_phoenix.is_some_and(|rp| version_at_least(rp, up));
       let rel_explicitly_older =
          rel_phoenix.is_some_and(|rp| compare_phoenix_versions(rp, up) == Some(Ordering::Less));
@@ -316,16 +339,12 @@ pub fn evaluate_phoenix_compat(input: &PhoenixCompatInput<'_>) -> PhoenixCompatI
       } else {
          PhoenixCompatStatus::UpstreamWaitForPatch
       };
-      let dismiss_key = match st {
-         PhoenixCompatStatus::UpstreamSupported => Some(format!("supported:{}", up.trim())),
-         PhoenixCompatStatus::UpstreamWaitForPatch => Some(up.trim().to_owned()),
-         _ => None,
-      };
-      let dis = dismiss_key.is_some_and(|k| {
-         input
+      // Only bad news can be put away for good. A build of Discord stops two
+      // weeks after it was made, so one that can be updated asks again.
+      let dis = st == PhoenixCompatStatus::UpstreamWaitForPatch
+         && input
             .dismissed_phoenix_version
-            .is_some_and(|d| d.trim().eq_ignore_ascii_case(&k))
-      });
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case(up.trim()));
       (st, dis)
    } else if phoenix_just_updated {
       let dis = sha_matches(input.dismissed_phoenix_sha, input.installed_phoenix_sha);

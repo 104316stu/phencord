@@ -56,11 +56,9 @@ static QUESTION: Mutex<Option<Vec<Later>>> = Mutex::new(None);
 /// Changes the look for the holidays, or takes back what nobody wanted to keep.
 /// Runs before anything of the look is applied.
 pub(crate) fn at_start(paths: &PhencordPaths, config: &mut PhencordConfig) {
-   // Our small window is there on two systems only.
-   if cfg!(not(any(target_os = "macos", target_os = "windows"))) {
-      return;
-   }
-   if change_at_start(paths, config, holidays_now()) == Start::PutOn {
+   // Without a wallpaper there is nothing to see and nothing to ask about.
+   let holidays = holidays_now().filter(|_| phencord_backdrop::supports_wallpaper());
+   if change_at_start(paths, config, holidays) == Start::PutOn {
       *QUESTION.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vec::new());
       let asking = std::thread::Builder::new()
          .name("phencord-new-year".to_owned())

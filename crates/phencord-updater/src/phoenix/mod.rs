@@ -2,6 +2,7 @@
 #[cfg(all(test, feature = "phoenix-download"))]
 mod extract_tests;
 #[cfg(feature = "phoenix-download")] mod fs_copy;
+mod installed;
 #[cfg(all(feature = "phoenix-download", target_os = "macos"))]
 mod macos_install;
 #[cfg(feature = "phoenix-download")] mod paths;
@@ -34,8 +35,13 @@ pub use fs_copy::{
    copy_dir_recursive,
    is_cross_device,
 };
+pub use installed::installed_build;
 #[cfg(all(feature = "phoenix-download", target_os = "macos"))]
 pub use macos_install::find_staged_macos_app_bundle;
+use phencord_common::discord::{
+   DISCORD_CHANNEL,
+   channel_name,
+};
 use serde::{
    Deserialize,
    Serialize,
@@ -280,6 +286,48 @@ fn fetch_with_verified_redirects(
    bail!("too many redirects while downloading from Discord CDN");
 }
 
+fn friendly_system_name(platform: &str, arch: &str) -> String {
+   let os = match platform {
+      "osx" => "macOS",
+      "win" => "Windows",
+      "linux" => "Linux",
+      other => other,
+   };
+   let cpu = match arch {
+      "arm64" => "ARM64",
+      "x64" => "x64",
+      other => other,
+   };
+   format!("{os} {cpu}")
+}
+
+/// Turns a missing-target Discord manifest HTTP error (404 on any target, or
+/// 500 on Linux ARM64 where Discord has no Stable build) into a plain-English
+/// message rather than a raw "Internal Server Error".
+pub(super) fn map_manifest_fetch_error(
+   err: anyhow::Error,
+   platform: &str,
+   arch: &str,
+   channel: &str,
+) -> anyhow::Error {
+   let status = err.downcast_ref::<ureq::Error>().and_then(|e| {
+      match e {
+         ureq::Error::Status(code, _) => Some(*code),
+         ureq::Error::Transport(_) => None,
+      }
+   });
+   let is_missing_build =
+      status == Some(404) || (status == Some(500) && platform == "linux" && arch == "arm64");
+   if is_missing_build {
+      return anyhow::anyhow!(
+         "Discord does not have a {} build of Discord Phoenix for {} yet.",
+         channel_name(channel),
+         friendly_system_name(platform, arch),
+      );
+   }
+   err.context("failed to fetch Discord Phoenix manifest")
+}
+
 /// Queries Discord's official Phoenix manifest endpoint for a specific channel
 /// and validates the URL.
 pub fn fetch_phoenix_manifest_for_channel(
@@ -301,7 +349,7 @@ pub fn fetch_phoenix_manifest_for_channel(
       .build();
 
    let resp = fetch_with_verified_redirects(&agent, &url, true)
-      .context("failed to fetch Discord Phoenix manifest")?;
+      .map_err(|err| map_manifest_fetch_error(err, platform, arch, norm_channel))?;
 
    let limited = resp.into_reader().take(MAX_MANIFEST_JSON_BYTES);
    let resp: ManifestResponse =
@@ -337,10 +385,18 @@ pub fn fetch_phoenix_manifest_for_channel(
    })
 }
 
-/// Queries Discord's official Phoenix development manifest endpoint and
-/// validates the URL.
+pub(super) fn fetch_phoenix_manifest_with<T>(
+   platform: &str,
+   arch: &str,
+   fetch: impl FnOnce(&str, &str, &str) -> Result<T>,
+) -> Result<T> {
+   fetch(platform, arch, DISCORD_CHANNEL)
+}
+
+/// Queries Discord's official Phoenix manifest endpoint for the supported
+/// channel (`DISCORD_CHANNEL`) and validates the URL.
 pub fn fetch_phoenix_manifest(platform: &str, arch: &str) -> Result<PhoenixManifest> {
-   fetch_phoenix_manifest_for_channel(platform, arch, "development")
+   fetch_phoenix_manifest_with(platform, arch, fetch_phoenix_manifest_for_channel)
 }
 
 /// Downloads Discord's official brotli-compressed `full.distro`, verifies exact

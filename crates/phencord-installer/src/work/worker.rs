@@ -159,15 +159,19 @@ impl<C: Computer> Worker<C> {
       }
    }
 
-   fn install(&self, path: &Path, repair: bool, was_open: bool) {
-      self.change(path, was_open, Done::Installed, NOT_INSTALLED, || {
-         let label = if repair {
-            "Installing Phencord again"
-         } else {
-            "Installing Phencord"
-         };
-         self.work(Step::Phencord, label, SIGNING_NOTE);
-         self.computer.install(path, repair)
+   fn put_in(&self, path: &Path, repair: bool) -> Result<String> {
+      let label = if repair {
+         "Installing Phencord again"
+      } else {
+         "Installing Phencord"
+      };
+      self.work(Step::Phencord, label, SIGNING_NOTE);
+      self.computer.install(path, repair)
+   }
+
+   fn install(&self, path: &Path, repair: bool) {
+      self.change(path, false, Done::Installed, NOT_INSTALLED, || {
+         self.put_in(path, repair)
       });
    }
 
@@ -202,7 +206,14 @@ impl<C: Computer> Worker<C> {
       match downloaded {
          Ok(path) => {
             self.snapshot(Some(&path));
-            self.install(&path, false, !closed.is_empty());
+            let was_open = !closed.is_empty();
+            self.change(&path, was_open, Done::Installed, NOT_INSTALLED, || {
+               let said = self.put_in(&path, false)?;
+               // Without a signature the new one does not start, then the old
+               // one is all there is.
+               self.computer.remove_replaced(&path);
+               Ok(said)
+            });
          },
          Err(e) => {
             for discord in &closed {
@@ -251,7 +262,7 @@ impl<C: Computer> Worker<C> {
          Command::Look(path) => self.snapshot(path.as_deref()),
          Command::Setup => self.alone(NOT_DOWNLOADED, || self.setup()),
          Command::Install { path, repair } => {
-            self.alone(NOT_INSTALLED, || self.install(&path, repair, false));
+            self.alone(NOT_INSTALLED, || self.install(&path, repair));
          },
          Command::Uninstall(path) => self.alone(NOT_REMOVED, || self.uninstall(&path)),
          Command::Launch { path, safe } => self.launch(&path, safe),

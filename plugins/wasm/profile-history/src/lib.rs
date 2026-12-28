@@ -45,10 +45,15 @@ pub struct HistorySettings {
 }
 
 #[phencord_sdk::plugin_v2(
-    id = "profileHistory", name = "ProfileHistory",
+    id = "profileHistory",
+    name = "ProfileHistory",
     description = "Lists what your friends changed about their profile, and who added or removed you.",
-    authors = ["104316stu"], tags = ["Friends"], default_enabled = false, requires_restart = false,
-    needs = [Gateway, LocalStore, Time], needs_v2 = [UiTapLayout, SettingsPanelSnapshot, ContextMenus, DiscordRestIntercept, DiscordRestRead, Timers],
+    authors = ["104316stu"],
+    tags = ["Friends"],
+    default_enabled = false,
+    requires_restart = false,
+    needs = [Gateway, LocalStore, Time],
+    needs_v2 = [UiTapLayout, SettingsPanelSnapshot, ContextMenus, DiscordRestIntercept, DiscordRestRead, Timers],
     gateway_events = ["READY", "RELATIONSHIP_ADD", "RELATIONSHIP_REMOVE", "USER_UPDATE", "PRESENCE_UPDATE", "GUILD_MEMBER_UPDATE"],
     hooks = [GatewayEvent, UiLayout, MenuContributor, AsyncCallbacks],
 )]

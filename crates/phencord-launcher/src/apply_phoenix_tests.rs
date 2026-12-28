@@ -37,6 +37,8 @@ fn create_fake_phoenix_dir(dir: &Path, marker: &str) {
 fn parses_and_validates_apply_phoenix_args() {
    let v = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
    assert!(parse_args(&v(&["--help"])).unwrap().is_none());
+   // `knows_stable_folder` in the host reads the help for this name.
+   assert!(USAGE.contains("Discord.exe"));
 
    let ok = parse_args(&v(&[
       "--pid",
@@ -364,5 +366,175 @@ fn rejects_staged_outside_cache_non_phoenix_target_bad_relaunch_and_symlinks() {
       assert!(validate_target_phoenix_dir(&trailing, &canon_staged).is_err());
    }
 
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn move_from_dev_to_stable_relaunches_new_exe_and_runs_after_swap_hook() {
+   let root = temp_dir("dev-to-stable");
+   let home = root.join("home");
+   let paths = PhencordPaths::from_root(home);
+   paths.ensure_dirs().unwrap();
+
+   let staged = paths.cache_dir.join("staged-phoenix/run-1/phoenix");
+   let target = root.join("phoenix");
+   fs::create_dir_all(&staged).unwrap();
+   fs::create_dir_all(&target).unwrap();
+   fs::write(target.join("DiscordDevelopment.exe"), b"MZ-dev").unwrap();
+   fs::write(staged.join("Discord.exe"), b"MZ-stable").unwrap();
+
+   let old_relaunch = target.join("DiscordDevelopment.exe");
+   let parsed = ApplyPhoenixArgs {
+      pid:           0,
+      staged:        staged.clone(),
+      target:        target.clone(),
+      relaunch:      old_relaunch.clone(),
+      wasm_bundle:   None,
+      wasm_manifest: None,
+      wasm_sha256:   None,
+   };
+
+   let mut hook_pair: Option<(PathBuf, PathBuf)> = None;
+   let mut relaunched: Option<PathBuf> = None;
+   execute_apply_phoenix_with_hooks(
+      &parsed,
+      &paths,
+      Duration::from_secs(1),
+      |old_exe, new_exe| {
+         hook_pair = Some((old_exe.to_path_buf(), new_exe.to_path_buf()));
+      },
+      |launch| {
+         relaunched = Some(launch.to_path_buf());
+         Ok(())
+      },
+   )
+   .unwrap();
+
+   let expected_new = target.join("Discord.exe");
+   assert!(!old_relaunch.exists());
+   assert!(expected_new.is_file());
+   assert_eq!(relaunched.as_deref(), Some(expected_new.as_path()));
+   assert_eq!(hook_pair, Some((old_relaunch, expected_new)));
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn failed_dev_to_stable_swap_keeps_old_exe_skips_after_swap_and_relaunches_old_exe() {
+   let root = temp_dir("dev-to-stable-fail");
+   let home = root.join("home");
+   let paths = PhencordPaths::from_root(home);
+   paths.ensure_dirs().unwrap();
+
+   let target = root.join("phoenix");
+   fs::create_dir_all(&target).unwrap();
+   let old_exe = target.join("DiscordDevelopment.exe");
+   fs::write(&old_exe, b"MZ-dev").unwrap();
+
+   // Missing staged dir simulates a failed swap leaving the old folder intact.
+   let parsed = ApplyPhoenixArgs {
+      pid:           0,
+      staged:        paths.cache_dir.join("staged-phoenix/missing"),
+      target:        target.clone(),
+      relaunch:      old_exe.clone(),
+      wasm_bundle:   None,
+      wasm_manifest: None,
+      wasm_sha256:   None,
+   };
+
+   let mut hook_called = false;
+   let mut relaunched: Option<PathBuf> = None;
+   let res = execute_apply_phoenix_with_hooks(
+      &parsed,
+      &paths,
+      Duration::from_secs(1),
+      |_, _| {
+         hook_called = true;
+      },
+      |launch| {
+         relaunched = Some(launch.to_path_buf());
+         Ok(())
+      },
+   );
+
+   assert!(res.is_err());
+   assert!(!hook_called, "after-swap hook must not run on failed swap");
+   assert_eq!(relaunched.as_deref(), Some(old_exe.as_path()));
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn dev_to_stable_swap_syncs_windows_start_menu_and_uninstall_entry_in_temp_scope() {
+   use phencord_common::windows_shell::{
+      ShortcutSearchDir,
+      WINDOWS_SHORTCUT_FILENAME,
+      WindowsShellTargets,
+      register_windows_installation_in,
+      sync_after_phoenix_move_in,
+      unregister_windows_installation_in,
+   };
+
+   let root = temp_dir("win-swap-sync");
+   let home = root.join("home");
+   let paths = PhencordPaths::from_root(home);
+   paths.ensure_dirs().unwrap();
+   fs::create_dir_all(paths.root.join("bin")).unwrap();
+   fs::write(paths.root.join("bin\\phencord.exe"), b"MZ-cli").unwrap();
+
+   let staged = paths.cache_dir.join("staged-phoenix/run-1/phoenix");
+   let target = paths.root.join("phoenix");
+   fs::create_dir_all(&staged).unwrap();
+   fs::create_dir_all(&target).unwrap();
+   let old_exe = target.join("DiscordDevelopment.exe");
+   fs::write(&old_exe, b"MZ-dev").unwrap();
+   fs::write(staged.join("Discord.exe"), b"MZ-stable").unwrap();
+
+   let start_menu = root.join("Start Menu");
+   let programs = start_menu.join("Programs");
+   fs::create_dir_all(&programs).unwrap();
+   let reg_subkey = format!(r"Software\PhencordTest-ApplyPhoenix-{}", std::process::id());
+   let targets = WindowsShellTargets {
+      programs_dir:     Some(programs.clone()),
+      search_dirs:      vec![ShortcutSearchDir {
+         path:      start_menu,
+         recursive: true,
+      }],
+      uninstall_subkey: reg_subkey,
+   };
+   register_windows_installation_in(&old_exe, &paths, "0.3.12", None, &targets).unwrap();
+
+   let parsed = ApplyPhoenixArgs {
+      pid:           0,
+      staged:        staged.clone(),
+      target:        target.clone(),
+      relaunch:      old_exe.clone(),
+      wasm_bundle:   None,
+      wasm_manifest: None,
+      wasm_sha256:   None,
+   };
+
+   let mut relaunched: Option<PathBuf> = None;
+   execute_apply_phoenix_with_hooks(
+      &parsed,
+      &paths,
+      Duration::from_secs(1),
+      |old_p, new_p| {
+         sync_after_phoenix_move_in(old_p, new_p, &paths, "0.3.13", &targets).unwrap();
+      },
+      |launch| {
+         relaunched = Some(launch.to_path_buf());
+         Ok(())
+      },
+   )
+   .unwrap();
+
+   let expected_new = target.join("Discord.exe");
+   assert_eq!(relaunched.as_deref(), Some(expected_new.as_path()));
+   assert!(programs.join(WINDOWS_SHORTCUT_FILENAME).is_file());
+
+   unregister_windows_installation_in(&targets);
+   assert!(!programs.join(WINDOWS_SHORTCUT_FILENAME).exists());
    let _ = fs::remove_dir_all(&root);
 }

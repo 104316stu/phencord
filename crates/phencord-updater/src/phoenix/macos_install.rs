@@ -17,6 +17,7 @@ use anyhow::{
    Result,
    bail,
 };
+use phencord_common::discord::DISCORD_COPY_NAME;
 
 use super::{
    PhoenixManifest,
@@ -30,7 +31,12 @@ use super::{
    unique_tag,
 };
 
-const PREFERRED_BUNDLE_NAME: &str = "Discord Development.app";
+const STABLE_ARCHIVE_BUNDLE_NAME: &str = "Discord.app";
+const DEV_ARCHIVE_BUNDLE_NAME: &str = "Discord Development.app";
+
+fn installed_bundle_name() -> String {
+   format!("{DISCORD_COPY_NAME}.app")
+}
 
 enum InstallDirErr {
    Fallback,
@@ -74,16 +80,18 @@ fn is_valid_app_bundle(path: &Path) -> bool {
 }
 
 /// Finds the extracted macOS `.app` bundle inside `stage_root` (preferring
-/// `Discord Development.app`, otherwise accepting a single valid `.app`
-/// bundle).
+/// `Discord.app`, then `Discord Development.app`, otherwise accepting a single
+/// valid `.app` bundle).
 pub fn find_staged_macos_app_bundle(stage_root: &Path) -> Result<Option<(PathBuf, OsString)>> {
    find_extracted_app_bundle(stage_root)
 }
 
 fn find_extracted_app_bundle(stage_root: &Path) -> Result<Option<(PathBuf, OsString)>> {
-   let preferred = stage_root.join(PREFERRED_BUNDLE_NAME);
-   if is_valid_app_bundle(&preferred) {
-      return Ok(Some((preferred, OsString::from(PREFERRED_BUNDLE_NAME))));
+   for preferred_name in [STABLE_ARCHIVE_BUNDLE_NAME, DEV_ARCHIVE_BUNDLE_NAME] {
+      let preferred = stage_root.join(preferred_name);
+      if is_valid_app_bundle(&preferred) {
+         return Ok(Some((preferred, OsString::from(preferred_name))));
+      }
    }
 
    let mut found = Vec::new();
@@ -113,6 +121,10 @@ fn is_valid_bundle_name(name: &OsStr) -> bool {
    matches!(comps.next(), Some(Component::Normal(_)))
       && comps.next().is_none()
       && Path::new(name).extension().and_then(|e| e.to_str()) == Some("app")
+      // Never allow installing over the user's regular `/Applications/Discord.app`.
+      && !name
+         .to_str()
+         .is_some_and(|s| s.eq_ignore_ascii_case(STABLE_ARCHIVE_BUNDLE_NAME))
 }
 
 fn is_fallback_io_error(err: &io::Error) -> bool {
@@ -230,9 +242,13 @@ fn install_macos_bundle_with_candidates(
    candidates: &[(PathBuf, bool)],
    managed_dir: &Path,
 ) -> Result<PathBuf> {
-   if let Some((staged_app, bundle_name)) = find_extracted_app_bundle(stage_root)? {
+   if let Some((staged_app, _archive_name)) = find_extracted_app_bundle(stage_root)? {
+      // Always install under Phencord's own bundle name (`Discord Phoenix.app`)
+      // regardless of what the archive called it (Stable archives ship
+      // `Discord.app`, which would overwrite the user's regular Discord).
+      let target_name = OsString::from(installed_bundle_name());
       for (apps_dir, create_if_missing) in candidates {
-         match try_install_bundle_in_dir(&staged_app, &bundle_name, apps_dir, *create_if_missing) {
+         match try_install_bundle_in_dir(&staged_app, &target_name, apps_dir, *create_if_missing) {
             Ok(installed_app) => {
                // Clean up legacy managed copy so the installer does not list
                // duplicate bundles.
@@ -246,7 +262,7 @@ fn install_macos_bundle_with_candidates(
                return Err(err).with_context(|| {
                   format!(
                      "failed to install {} into {}",
-                     bundle_name.to_string_lossy(),
+                     target_name.to_string_lossy(),
                      apps_dir.display()
                   )
                });
@@ -254,13 +270,24 @@ fn install_macos_bundle_with_candidates(
          }
       }
 
-      // All Applications directories were unwritable; fall back to managed_dir.
+      // All Applications directories were unwritable; fall back to managed_dir
+      // while still renaming the bundle away from `Discord.app`.
+      let renamed_in_stage = stage_root.join(&target_name);
+      if staged_app != renamed_in_stage {
+         fs::rename(&staged_app, &renamed_in_stage).with_context(|| {
+            format!(
+               "failed to rename staged bundle {} to {}",
+               staged_app.display(),
+               renamed_in_stage.display()
+            )
+         })?;
+      }
       let parent = managed_dir
          .parent()
          .context("managed_dir must have a parent directory")?;
       let backup = parent.join(format!(".phencord-phoenix-old-{}", unique_tag()));
       swap_staged_into_dest(stage_root, managed_dir, &backup)?;
-      return Ok(managed_dir.join(bundle_name));
+      return Ok(managed_dir.join(&target_name));
    }
 
    // Archive did not contain a top-level `.app` bundle; keep managed_dir layout
@@ -294,7 +321,7 @@ mod tests {
    }
 
    fn populate_staged_bundle(stage_root: &Path, marker: &str) {
-      let app = stage_root.join(PREFERRED_BUNDLE_NAME);
+      let app = stage_root.join(STABLE_ARCHIVE_BUNDLE_NAME);
       let macos = app.join("Contents/MacOS");
       let frameworks = app.join("Contents/Frameworks");
       fs::create_dir_all(&macos).unwrap();
@@ -304,16 +331,15 @@ mod tests {
          format!("<plist>{marker}</plist>"),
       )
       .unwrap();
-      let exe = macos.join("Discord Development");
+      let exe = macos.join("Discord");
       fs::write(&exe, marker.as_bytes()).unwrap();
       fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
-      std::os::unix::fs::symlink("../MacOS/Discord Development", frameworks.join("current"))
-         .unwrap();
+      std::os::unix::fs::symlink("../MacOS/Discord", frameworks.join("current")).unwrap();
       fs::write(stage_root.join("discord-packaging.json"), b"{}").unwrap();
    }
 
    #[test]
-   fn installs_bundle_into_primary_applications_and_cleans_legacy_managed_dir() {
+   fn installs_bundle_as_discord_phoenix_without_touching_regular_discord() {
       let root = make_temp_dir("primary");
       let apps = root.join("Applications");
       let user_apps = root.join("UserApplications");
@@ -322,17 +348,37 @@ mod tests {
       let stage = home.join(".stage");
 
       fs::create_dir_all(&apps).unwrap();
+      // Pre-existing regular Discord.app must NEVER be replaced or modified.
+      let regular_discord = apps.join("Discord.app");
+      fs::create_dir_all(regular_discord.join("Contents/MacOS")).unwrap();
+      fs::write(
+         regular_discord.join("Contents/MacOS/Discord"),
+         b"regular-electron-discord",
+      )
+      .unwrap();
+
       fs::create_dir_all(&managed).unwrap();
       fs::write(managed.join("stale.txt"), b"old").unwrap();
-      populate_staged_bundle(&stage, "v2.0.101686");
+      populate_staged_bundle(&stage, "v2.0.102170");
 
       let candidates = vec![(apps.clone(), false), (user_apps.clone(), true)];
       let installed = install_macos_bundle_with_candidates(&stage, &candidates, &managed).unwrap();
-      let expected = fs::canonicalize(&apps).unwrap().join(PREFERRED_BUNDLE_NAME);
+      let expected = fs::canonicalize(&apps)
+         .unwrap()
+         .join(installed_bundle_name());
       assert_eq!(installed, expected);
       assert_eq!(
-         fs::read_to_string(installed.join("Contents/MacOS/Discord Development")).unwrap(),
-         "v2.0.101686"
+         installed.file_name().and_then(|n| n.to_str()),
+         Some("Discord Phoenix.app")
+      );
+      assert_eq!(
+         fs::read_to_string(installed.join("Contents/MacOS/Discord")).unwrap(),
+         "v2.0.102170"
+      );
+      assert_eq!(
+         fs::read(regular_discord.join("Contents/MacOS/Discord")).unwrap(),
+         b"regular-electron-discord",
+         "regular Discord.app must never be overwritten"
       );
       assert!(
          !apps.join("discord-packaging.json").exists(),
@@ -343,6 +389,9 @@ mod tests {
          !user_apps.exists(),
          "fallback dir should not be touched when primary succeeds"
       );
+      // Direct attempt to install as `Discord.app` is rejected unconditionally.
+      assert!(!is_valid_bundle_name(OsStr::new("Discord.app")));
+      assert!(!is_valid_bundle_name(OsStr::new("discord.app")));
 
       let _ = fs::remove_dir_all(&root);
    }
@@ -356,7 +405,7 @@ mod tests {
       let stage = home.join(".stage");
 
       fs::create_dir_all(&apps).unwrap();
-      let old_app = apps.join(PREFERRED_BUNDLE_NAME);
+      let old_app = apps.join(installed_bundle_name());
       fs::create_dir_all(old_app.join("Contents/MacOS")).unwrap();
       fs::write(old_app.join("Contents/old-file.txt"), b"stale").unwrap();
 
@@ -366,7 +415,7 @@ mod tests {
       let installed = install_macos_bundle_with_candidates(&stage, &candidates, &managed).unwrap();
       assert!(!installed.join("Contents/old-file.txt").exists());
       assert_eq!(
-         fs::read_to_string(installed.join("Contents/MacOS/Discord Development")).unwrap(),
+         fs::read_to_string(installed.join("Contents/MacOS/Discord")).unwrap(),
          "v2.0.999999"
       );
       let leftovers: Vec<_> = fs::read_dir(&apps)
@@ -389,7 +438,7 @@ mod tests {
       let stage = home.join(".stage");
 
       fs::create_dir_all(&apps).unwrap();
-      populate_staged_bundle(&stage, "v2.0.101686");
+      populate_staged_bundle(&stage, "v2.0.102170");
 
       // Make primary Applications read-only so installer must fall back to
       // ~/Applications.
@@ -404,11 +453,11 @@ mod tests {
       let installed = res.unwrap();
       let expected = fs::canonicalize(&user_apps)
          .unwrap()
-         .join(PREFERRED_BUNDLE_NAME);
+         .join(installed_bundle_name());
       assert_eq!(installed, expected);
       assert_eq!(
-         fs::read_to_string(installed.join("Contents/MacOS/Discord Development")).unwrap(),
-         "v2.0.101686"
+         fs::read_to_string(installed.join("Contents/MacOS/Discord")).unwrap(),
+         "v2.0.102170"
       );
 
       let _ = fs::remove_dir_all(&root);
@@ -424,7 +473,7 @@ mod tests {
       let stage = home.join(".stage");
 
       fs::create_dir_all(&ro_user).unwrap();
-      populate_staged_bundle(&stage, "v2.0.101686");
+      populate_staged_bundle(&stage, "v2.0.102170");
       fs::set_permissions(&ro_user, fs::Permissions::from_mode(0o555)).unwrap();
 
       let candidates = vec![(missing_sys, false), (ro_user.clone(), true)];
@@ -433,8 +482,9 @@ mod tests {
       fs::set_permissions(&ro_user, fs::Permissions::from_mode(0o755)).unwrap();
 
       let installed = res.unwrap();
-      assert_eq!(installed, managed.join(PREFERRED_BUNDLE_NAME));
+      assert_eq!(installed, managed.join(installed_bundle_name()));
       assert!(installed.join("Contents/Info.plist").is_file());
+      assert!(!managed.join("Discord.app").exists());
 
       let _ = fs::remove_dir_all(&root);
    }
@@ -446,9 +496,9 @@ mod tests {
       let dst = root.join("copied.app");
       populate_staged_bundle(&stage, "copy-check");
 
-      copy_dir_recursive(&stage.join(PREFERRED_BUNDLE_NAME), &dst).unwrap();
+      copy_dir_recursive(&stage.join(STABLE_ARCHIVE_BUNDLE_NAME), &dst).unwrap();
 
-      let exe_meta = fs::symlink_metadata(dst.join("Contents/MacOS/Discord Development")).unwrap();
+      let exe_meta = fs::symlink_metadata(dst.join("Contents/MacOS/Discord")).unwrap();
       assert_eq!(exe_meta.permissions().mode() & 0o111, 0o111);
 
       let link_path = dst.join("Contents/Frameworks/current");
@@ -460,7 +510,7 @@ mod tests {
       );
       assert_eq!(
          fs::read_link(&link_path).unwrap(),
-         PathBuf::from("../MacOS/Discord Development")
+         PathBuf::from("../MacOS/Discord")
       );
 
       let _ = fs::remove_dir_all(&root);

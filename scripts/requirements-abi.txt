@@ -1,0 +1,10 @@
+# Pinned Capstone dependency for scripts/discord_abi.py (ARM64 Mach-O ABI diff).
+# Install with: pip install --require-hashes --only-binary=:all: -r scripts/requirements-abi.txt
+capstone==5.0.7 \
+    --hash=sha256:b809a9654844ce0d35099121a851ddd2ab2689df1ff6687037babcedcaae6391 \
+    --hash=sha256:c58546c814567c95e4b9a63bdb8624c960cb508855c7c767d5f108d7bc09ce2 \
+    --hash=sha256:acb89f5bf6f625745a104a3a44819d3acea173228055c1eadc60d2282ae490bb \
+    --hash=sha256:a9f64e3d75d8c4d7b3d26bba153b2992aadcf6b8d57674b4ef176b4ecdd9822f \
+    --hash=sha256:388af4ddb9224d3b4f9269673ee575b3f94f77774d48b3f1a283ad13c29a106a \
+    --hash=sha256:4ab8bcb7da8f221ff45926ca168ca33e76f7237d06fbf3c10780002faa2670e1 \
+    --hash=sha256:796bdd69b05fa124fc2aa2e74b9a0b3d4c4e7f3e02add5e583cf2f3bca282ede

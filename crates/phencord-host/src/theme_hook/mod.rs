@@ -42,9 +42,19 @@ use palette::{
    init_palette_offsets,
    maybe_capture_live_palette,
 };
+use phencord_common::health::HookState;
 use phencord_hook::InlineHook;
 use phencord_sigscan::ManaThemeSigs;
 use phencord_themes::ThemeEngine;
+
+/// What it means when the colors cannot be changed. On an Intel Mac they never
+/// could, so nothing broke there and no patch is on its way.
+pub(crate) const STATE_WITHOUT_HOOK: HookState =
+   if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+      HookState::Skipped
+   } else {
+      HookState::Failed
+   };
 
 pub(super) const MAX_SEM_BYTES: usize = 0x4000;
 const MAX_THEME_BYTES: usize = 0x400;

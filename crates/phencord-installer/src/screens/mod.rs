@@ -254,6 +254,17 @@ impl Model {
             ..idle
          };
       }
+      if self
+         .target()
+         .is_some_and(|target| target.old_build.is_some())
+      {
+         // It does not go back into an old build either.
+         return Screen {
+            title: "Phencord is gone".to_owned(),
+            look: UNPLUGGED,
+            ..idle
+         };
+      }
       let mut more = vec![start("Without Phencord")];
       more.extend(self.snapshot.as_ref().map(other));
       Screen {

@@ -17,7 +17,6 @@ pub(super) fn uses_discord_actions(id: &str) -> bool {
          | "newGuildSettings"
          | "betterSessions"
          | "autoRing"
-         | "autoDndWhilePlaying.discordDesktop"
          | "characterCounter"
          | "gifPaste"
          | "quickMention"
@@ -146,8 +145,13 @@ pub(super) fn apply_plugin_scan_rules(
                 }
             }
         },
-        "autoDndWhilePlaying.discordDesktop" if !s.actions_set_status => {
-            push_unique(scan_missing, "the Discord status action hooks");
+        "autoDndWhilePlaying.discordDesktop"
+            if !actions_platform_supported(platform) || !s.actions_set_status =>
+        {
+            partial_notes.push(
+                "The Discord status action hooks are missing here, so others see the new status, but this Discord keeps showing the old one."
+                    .to_owned(),
+            );
         }
         "serverInfo" => {
             let store_plat_ok = actions_platform_supported(platform);

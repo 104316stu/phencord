@@ -539,3 +539,300 @@ fn a_discord_that_does_not_match_its_signature_is_noticed() {
 
    let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn resolve_executable_and_wrapper_prefer_stable_names_over_development() {
+   let root = std::env::temp_dir().join(format!("phencord-stable-names-{}", std::process::id()));
+   let _ = fs::remove_dir_all(&root);
+
+   // Linux Stable wrapper script named `Discord` resolves to
+   // `bin/discord-phoenix`.
+   let linux = root.join("linux");
+   fs::create_dir_all(linux.join("bin")).unwrap();
+   let linux_elf = linux.join("bin/discord-phoenix");
+   let linux_wrapper = linux.join("Discord");
+   fs::write(&linux_elf, b"\x7fELF\x02\x01\x01\x00").unwrap();
+   fs::write(
+      &linux_wrapper,
+      "#!/bin/sh\nexec \"$(dirname \"$0\")/bin/discord-phoenix\" \"$@\"\n",
+   )
+   .unwrap();
+   assert_eq!(resolve_executable(&linux_wrapper).unwrap(), linux_elf);
+   assert_eq!(resolve_executable(&linux).unwrap(), linux_elf);
+
+   // Windows directory containing both Stable and Development prefers Stable.
+   let win = root.join("win");
+   fs::create_dir_all(&win).unwrap();
+   let win_stable = win.join("Discord.exe");
+   let win_dev = win.join("DiscordDevelopment.exe");
+   fs::write(&win_stable, b"MZ\x90\x00").unwrap();
+   fs::write(&win_dev, b"MZ\x90\x00").unwrap();
+   assert_eq!(resolve_executable(&win).unwrap(), win_stable);
+   fs::remove_file(&win_stable).unwrap();
+   assert_eq!(resolve_executable(&win).unwrap(), win_dev);
+
+   // macOS parent directory containing Discord Phoenix.app and Discord
+   // Development.app prefers Discord Phoenix.app; an in-place updated Discord
+   // Development.app with Contents/MacOS/Discord also resolves.
+   let mac = root.join("mac");
+   let phoenix_exe = mac.join("Discord Phoenix.app/Contents/MacOS/Discord");
+   let dev_stable_exe = mac.join("Discord Development.app/Contents/MacOS/Discord");
+   fs::create_dir_all(phoenix_exe.parent().unwrap()).unwrap();
+   fs::create_dir_all(dev_stable_exe.parent().unwrap()).unwrap();
+   fs::write(&phoenix_exe, b"macho").unwrap();
+   fs::write(&dev_stable_exe, b"macho").unwrap();
+   assert_eq!(resolve_executable(&mac).unwrap(), phoenix_exe);
+   fs::remove_dir_all(mac.join("Discord Phoenix.app")).unwrap();
+   assert_eq!(resolve_executable(&mac).unwrap(), dev_stable_exe);
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn refuse_usual_discord_blocks_electron_starter_and_embedded_phoenix_copies() {
+   let root = std::env::temp_dir().join(format!("phencord-refuse-reg-{}", std::process::id()));
+   let _ = fs::remove_dir_all(&root);
+
+   // 1. Windows Squirrel starter beside Update.exe (file and directory).
+   let win_reg = root.join("LocalAppData/Discord");
+   fs::create_dir_all(&win_reg).unwrap();
+   let starter = win_reg.join("Discord.exe");
+   fs::write(&starter, b"MZ\x90\x00").unwrap();
+   fs::write(win_reg.join("Update.exe"), b"MZ\x90\x00").unwrap();
+   for target in [&starter, &win_reg] {
+      let msg = refuse_usual_discord(target).unwrap_err().to_string();
+      assert!(
+         msg.contains("regular Discord") && msg.contains("own copy"),
+         "{msg}"
+      );
+   }
+
+   // 2. Windows Phoenix inside regular Discord (`phoenix-<ver>` beside
+   //    Update.exe).
+   let win_reg_phx_dir = win_reg.join("phoenix-2.0.102170");
+   fs::create_dir_all(&win_reg_phx_dir).unwrap();
+   let win_reg_phx_exe = win_reg_phx_dir.join("Discord.exe");
+   fs::write(&win_reg_phx_exe, b"MZ\x90\x00").unwrap();
+   for target in [&win_reg_phx_exe, &win_reg_phx_dir] {
+      let msg = refuse_usual_discord(target).unwrap_err().to_string();
+      assert!(
+         msg.contains("regular Discord") && msg.contains("own copy"),
+         "{msg}"
+      );
+   }
+
+   // 3. macOS Phoenix inside regular Discord's data folder
+   // (`Library/Application Support/discord/phoenix-<ver>/Discord.app`).
+   let mac_reg_phx_dir = root.join("Library/Application Support/discord/phoenix-2.0.102170");
+   let mac_reg_app = mac_reg_phx_dir.join("Discord.app");
+   let mac_reg_exe = mac_reg_app.join("Contents/MacOS/Discord");
+   fs::create_dir_all(mac_reg_exe.parent().unwrap()).unwrap();
+   fs::write(&mac_reg_exe, b"macho").unwrap();
+   for target in [&mac_reg_app, &mac_reg_exe, &mac_reg_phx_dir] {
+      let msg = refuse_usual_discord(target).unwrap_err().to_string();
+      assert!(
+         msg.contains("regular Discord") && msg.contains("own copy"),
+         "{msg}"
+      );
+   }
+
+   // 4. Standalone Phencord copies (Windows managed dir, macOS Applications,
+   // macOS Phencord home fallback) MUST be allowed.
+   let win_ours = root.join("LocalAppData/Phencord/phoenix");
+   fs::create_dir_all(&win_ours).unwrap();
+   fs::write(win_ours.join("Discord.exe"), b"MZ\x90\x00").unwrap();
+   refuse_usual_discord(&win_ours).unwrap();
+
+   let mac_ours = root.join("Applications/Discord Phoenix.app/Contents/MacOS/Discord");
+   fs::create_dir_all(mac_ours.parent().unwrap()).unwrap();
+   fs::write(&mac_ours, b"macho").unwrap();
+   refuse_usual_discord(root.join("Applications/Discord Phoenix.app").as_path()).unwrap();
+
+   let mac_managed = root.join(
+      "Library/Application Support/Phencord/phoenix/Discord Phoenix.app/Contents/MacOS/Discord",
+   );
+   fs::create_dir_all(mac_managed.parent().unwrap()).unwrap();
+   fs::write(&mac_managed, b"macho").unwrap();
+   refuse_usual_discord(&mac_managed).unwrap();
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_a_stable_build_gets_a_name_and_an_identifier_of_its_own() {
+   const STABLE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+      <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+      \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+      <plist version=\"1.0\"><dict>\n\
+      <key>CFBundleDisplayName</key><string>Discord</string>\n\
+      <key>CFBundleExecutable</key><string>Discord</string>\n\
+      <key>CFBundleIdentifier</key><string>com.hnc.Discord</string>\n\
+      <key>CFBundleURLTypes</key><array><dict>\n\
+      <key>CFBundleName</key><string>Nested</string>\n\
+      </dict></array>\n\
+      </dict></plist>\n";
+   let root = std::env::temp_dir().join(format!("phencord-plist-{}", std::process::id()));
+   let _ = fs::remove_dir_all(&root);
+   let app = root.join("Discord Phoenix.app");
+   let plist = app.join("Contents/Info.plist");
+   fs::create_dir_all(plist.parent().unwrap()).unwrap();
+   let value_of = |key: &str| {
+      let out = std::process::Command::new("/usr/bin/plutil")
+         .args(["-extract", key, "raw", "-o", "-", "--"])
+         .arg(&plist)
+         .output()
+         .unwrap();
+      String::from_utf8(out.stdout).unwrap().trim().to_owned()
+   };
+
+   // `CFBundleName` is missing here, it comes in with the rest.
+   for as_binary in [false, true] {
+      fs::write(&plist, STABLE).unwrap();
+      if as_binary {
+         let status = std::process::Command::new("/usr/bin/plutil")
+            .args(["-convert", "binary1", "--"])
+            .arg(&plist)
+            .status()
+            .unwrap();
+         assert!(status.success());
+      }
+      assert!(macos_plist::ensure_macos_bundle_identity(&app).unwrap());
+      assert_eq!(value_of("CFBundleIdentifier"), "com.hnc.DiscordDevelopment");
+      assert_eq!(value_of("CFBundleName"), "Discord Phoenix");
+      assert_eq!(value_of("CFBundleDisplayName"), "Discord Phoenix");
+      assert_eq!(value_of("CFBundleExecutable"), "Discord");
+      assert_eq!(value_of("CFBundleURLTypes.0.CFBundleName"), "Nested");
+      assert!(!macos_plist::ensure_macos_bundle_identity(&app).unwrap());
+   }
+
+   for other in ["com.hnc.DiscordCanary", "com.hnc.DiscordDevelopment"] {
+      let before = STABLE.replace("com.hnc.Discord", other);
+      fs::write(&plist, &before).unwrap();
+      assert!(!macos_plist::ensure_macos_bundle_identity(&app).unwrap());
+      assert_eq!(fs::read_to_string(&plist).unwrap(), before);
+   }
+
+   // A link would lead out of the bundle.
+   let outside = root.join("outside.plist");
+   fs::write(&outside, STABLE).unwrap();
+   fs::remove_file(&plist).unwrap();
+   std::os::unix::fs::symlink(&outside, &plist).unwrap();
+   assert!(macos_plist::ensure_macos_bundle_identity(&app).is_err());
+   assert_eq!(fs::read_to_string(&outside).unwrap(), STABLE);
+
+   fs::remove_file(&plist).unwrap();
+   assert!(!macos_plist::ensure_macos_bundle_identity(&app).unwrap());
+   let _ = fs::remove_dir_all(&root);
+}
+
+/// Tests the macOS patch -> unpatch -> patch roundtrip with ad-hoc signing so
+/// no keychain is touched and `codesign` verifies the rewritten identity.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_patch_rewrites_stable_identity_before_signing_and_roundtrips_unpatch_repatch() {
+   let root = std::env::temp_dir().join(format!(
+      "phencord-macos-identity-roundtrip-{}",
+      std::process::id()
+   ));
+   let _ = fs::remove_dir_all(&root);
+   let app = root.join("Discord Phoenix.app");
+   let exe = app.join("Contents/MacOS/Discord");
+   let plist_path = app.join("Contents/Info.plist");
+   let loader = root.join("libphencord.dylib");
+   fs::create_dir_all(exe.parent().unwrap()).unwrap();
+   fs::write(
+      &plist_path,
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+       <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+       \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+       <plist version=\"1.0\"><dict>\n\
+       <key>CFBundleExecutable</key><string>Discord</string>\n\
+       <key>CFBundleIdentifier</key><string>com.hnc.Discord</string>\n\
+       <key>CFBundleName</key><string>Discord</string>\n\
+       <key>CFBundleDisplayName</key><string>Discord</string>\n\
+       <key>CFBundlePackageType</key><string>APPL</string>\n\
+       </dict></plist>\n",
+   )
+   .unwrap();
+   fs::write(&exe, signable_macho()).unwrap();
+   fs::copy("/usr/bin/true", &loader).unwrap();
+
+   let adhoc_sign = |target: &Path| -> Result<MacosSignMode> {
+      let out = std::process::Command::new("/usr/bin/codesign")
+         .args(["--force", "--deep", "--sign", "-", "--"])
+         .arg(target)
+         .output()?;
+      if !out.status.success() {
+         bail!(
+            "ad-hoc codesign failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+         );
+      }
+      Ok(MacosSignMode::AdHocFallback)
+   };
+
+   let read_codesign_id = |target: &Path| -> String {
+      let out = std::process::Command::new("/usr/bin/codesign")
+         .args(["-dv", "--"])
+         .arg(target)
+         .output()
+         .unwrap();
+      assert!(out.status.success(), "{out:?}");
+      let combined = format!(
+         "{}\n{}",
+         String::from_utf8_lossy(&out.stdout),
+         String::from_utf8_lossy(&out.stderr)
+      );
+      combined
+         .lines()
+         .find_map(|l| l.strip_prefix("Identifier=").map(str::to_owned))
+         .expect("Identifier line missing")
+   };
+
+   // Pre-sign stock bundle so it starts with Identifier=com.hnc.Discord.
+   adhoc_sign(&app).unwrap();
+   assert_eq!(read_codesign_id(&app), "com.hnc.Discord");
+
+   // 1. Patch: Info.plist MUST already be rewritten BEFORE signer runs.
+   let mut plist_seen_by_signer = String::new();
+   macho::patch_install_with_signer(&app, &exe, exe.parent().unwrap(), &loader, |target| {
+      plist_seen_by_signer = fs::read_to_string(target.join("Contents/Info.plist"))?;
+      adhoc_sign(target)
+   })
+   .unwrap();
+   assert!(
+      plist_seen_by_signer.contains("com.hnc.DiscordDevelopment"),
+      "Info.plist must be rewritten before codesign runs"
+   );
+   assert!(plist_seen_by_signer.contains("Discord Phoenix"));
+   assert!(is_patched(&app));
+   assert!(is_startable(&app));
+   assert_eq!(read_codesign_id(&app), "com.hnc.DiscordDevelopment");
+   // Verify rewritten Info.plist passes Apple's `plutil -lint`.
+   let lint = std::process::Command::new("/usr/bin/plutil")
+      .args(["-lint", "--"])
+      .arg(&plist_path)
+      .output()
+      .unwrap();
+   assert!(lint.status.success(), "{lint:?}");
+
+   // 2. Unpatch: removes LC_LOAD_DYLIB + dylib, keeps identity, stays
+   //    startable.
+   macho::unpatch_install_with_signer(&app, &exe, exe.parent().unwrap(), adhoc_sign).unwrap();
+   assert!(!is_patched(&app));
+   assert!(is_startable(&app));
+   assert_eq!(read_codesign_id(&app), "com.hnc.DiscordDevelopment");
+   let after_unpatch = fs::read_to_string(&plist_path).unwrap();
+   assert!(after_unpatch.contains("com.hnc.DiscordDevelopment"));
+   assert!(after_unpatch.contains("Discord Phoenix"));
+
+   // 3. Patch again: succeeds cleanly with the same identity.
+   macho::patch_install_with_signer(&app, &exe, exe.parent().unwrap(), &loader, adhoc_sign)
+      .unwrap();
+   assert!(is_patched(&app));
+   assert!(is_startable(&app));
+   assert_eq!(read_codesign_id(&app), "com.hnc.DiscordDevelopment");
+
+   let _ = fs::remove_dir_all(&root);
+}

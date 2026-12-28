@@ -270,6 +270,13 @@ pub(crate) fn cleanup_stale_update_artifacts(paths: &PhencordPaths) {
          sweep_old_loaders(parent, fname);
       }
    }
+   // The shortcuts of the usual Discord lead to its start script and stay so.
+   #[cfg(target_os = "windows")]
+   if phencord_common::windows_shell::own_start_script().is_none() {
+      if let Ok(exe) = std::env::current_exe() {
+         phencord_common::windows_shell::sync_after_discord_change(&exe, paths, CURRENT_VERSION);
+      }
+   }
 }
 
 pub(super) fn format_version_pill(version: &str, channel: UpdateChannel) -> String {

@@ -55,7 +55,7 @@ impl Model {
             )],
             ..Screen::new(
                "Discord Phoenix is not on this computer yet",
-               "One click gets it from Discord and adds Phencord. The download is 240 to 370 MB.",
+               "One click gets it from Discord and adds Phencord. The download is 230 to 340 MB.",
                button("Download and install", "", Act::Setup),
                EMPTY,
             )
@@ -63,6 +63,12 @@ impl Model {
       };
       if target.is_usual {
          return misplaced(snapshot);
+      }
+      if let Some(build) = &target.old_build {
+         // An older installer does not know what the newer Phencord works in.
+         if target.phencord != InstalledBuild::Newer {
+            return left_behind(snapshot, target, build);
+         }
       }
       match target.phencord {
          InstalledBuild::None => without(snapshot),
@@ -183,11 +189,14 @@ impl Model {
 
 /// All Discords share one folder of plugins. A new copy would bring the older
 /// ones of this installer, so it is not offered next to a newer Phencord.
-fn again(snapshot: &EnvSnapshot) -> Option<Button> {
+fn may_download(snapshot: &EnvSnapshot) -> bool {
    let is_newer = |install: &DetectedInstall| install.phencord == InstalledBuild::Newer;
+   !snapshot.installs.iter().any(is_newer)
+}
+
+fn again(snapshot: &EnvSnapshot) -> Option<Button> {
    let hint = format!("A fresh copy, with Phencord in it. {RESTARTS}");
-   (!snapshot.installs.iter().any(is_newer))
-      .then(|| button("Download Discord again", &hint, Act::Setup))
+   may_download(snapshot).then(|| button("Download Discord again", &hint, Act::Setup))
 }
 
 fn without(snapshot: &EnvSnapshot) -> Screen {
@@ -213,6 +222,41 @@ fn without(snapshot: &EnvSnapshot) -> Screen {
             brass: was_here,
             ..Look::QUIET
          },
+      )
+   }
+}
+
+/// Phencord does not work in this build any more, a new copy comes instead.
+fn left_behind(snapshot: &EnvSnapshot, target: &DetectedInstall, build: &str) -> Screen {
+   let remove = (target.phencord != InstalledBuild::None).then(remove);
+   let title = "Phencord has moved to Discord Stable";
+   if !may_download(snapshot) {
+      return Screen {
+         more: [other(snapshot)].into_iter().chain(remove).collect(),
+         ..Screen::new(
+            title,
+            &format!(
+               "Discord {build} stops working soon. Your other Discord has a newer Phencord."
+            ),
+            start(""),
+            FADED_BIRD,
+         )
+      };
+   }
+   Screen {
+      note: STAYS.to_owned(),
+      more: [start("As it is"), other(snapshot)]
+         .into_iter()
+         .chain(remove)
+         .collect(),
+      ..Screen::new(
+         title,
+         &format!(
+            "Discord {build} stops working soon. One click gets the stable one, your account, \
+             settings and themes stay. {RESTARTS}"
+         ),
+         button("Get Discord Stable", "", Act::Setup),
+         FADED_BIRD,
       )
    }
 }
