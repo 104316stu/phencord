@@ -303,6 +303,47 @@ fn degraded_states_distinguish_patch_ready_from_waiting_and_respect_dismissal() 
 }
 
 #[test]
+fn a_ready_discord_comes_before_the_wait_for_a_patch() {
+   let degraded = vec!["gateway".to_owned()];
+   let same_rel = mk_release("0.3.13", Some("2.0.102204"));
+   let newer_rel = mk_release("0.3.14", Some("2.0.102204"));
+   let check = |release, upstream| {
+      evaluate_phoenix_compat(&PhoenixCompatInput {
+         current_phencord_version:  "0.3.13",
+         current_commit:            "aaa1111",
+         current_build_channel:     "beta",
+         built_for_phoenix_version: "2.0.102204",
+         channel:                   UpdateChannel::Beta,
+         release:                   Some(release),
+         installed_phoenix_version: Some("2.0.102043"),
+         installed_phoenix_channel: Some("development"),
+         installed_phoenix_sha:     Some("sha-dev"),
+         last_phoenix_sha:          Some("sha-dev"),
+         upstream_phoenix_version:  Some(upstream),
+         degraded_subsystems:       &degraded,
+         active_hooks:              6,
+         total_hooks:               7,
+         dismissed_phoenix_sha:     Some("sha-dev"),
+         dismissed_phoenix_version: None,
+      })
+   };
+
+   // "Got it" on the bad news about the old Discord does not hide the new one.
+   let ready = check(&same_rel, "2.0.102170");
+   assert_eq!(ready.status, PhoenixCompatStatus::UpstreamSupported);
+   assert!(ready.is_channel_switch() && !ready.dismissed);
+   assert_eq!(ready.degraded_subsystems, degraded);
+
+   // Phencord updates itself first and asks again after the restart.
+   let own_first = check(&newer_rel, "2.0.102170");
+   assert_eq!(own_first.status, PhoenixCompatStatus::DegradedPatchReady);
+
+   let unknown = check(&same_rel, "2.0.102500");
+   assert_eq!(unknown.status, PhoenixCompatStatus::DegradedWaitingForPatch);
+   assert!(unknown.dismissed);
+}
+
+#[test]
 fn clean_discord_update_surfaces_updated_all_good_once() {
    let same_rel = mk_release("1.0.3", Some("2.0.101686"));
    let ok = evaluate_phoenix_compat(&PhoenixCompatInput {

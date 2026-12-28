@@ -310,22 +310,23 @@ pub fn evaluate_phoenix_compat(input: &PhoenixCompatInput<'_>) -> PhoenixCompatI
       _ => false,
    };
 
+   let up = input.upstream_phoenix_version.unwrap_or_default();
+   let local_supports_up = upstream_is_newer
+      && !input.built_for_phoenix_version.is_empty()
+      && version_at_least(input.built_for_phoenix_version, up);
+   let is_degraded = !input.degraded_subsystems.is_empty();
+
    let mut patch_targets_build = false;
-   let (status, dismissed) = if !input.degraded_subsystems.is_empty() {
-      if has_newer_release {
-         patch_targets_build = match (rel_phoenix, input.installed_phoenix_version) {
-            (Some(rp), Some(inst)) => version_at_least(rp, inst),
-            _ => false,
-         };
-         (PhoenixCompatStatus::DegradedPatchReady, false)
-      } else {
-         let dis = sha_matches(input.dismissed_phoenix_sha, input.installed_phoenix_sha);
-         (PhoenixCompatStatus::DegradedWaitingForPatch, dis)
-      }
+   let (status, dismissed) = if is_degraded && has_newer_release {
+      patch_targets_build = match (rel_phoenix, input.installed_phoenix_version) {
+         (Some(rp), Some(inst)) => version_at_least(rp, inst),
+         _ => false,
+      };
+      (PhoenixCompatStatus::DegradedPatchReady, false)
+   } else if is_degraded && !local_supports_up {
+      let dis = sha_matches(input.dismissed_phoenix_sha, input.installed_phoenix_sha);
+      (PhoenixCompatStatus::DegradedWaitingForPatch, dis)
    } else if upstream_is_newer {
-      let up = input.upstream_phoenix_version.unwrap_or_default();
-      let local_supports_up = !input.built_for_phoenix_version.is_empty()
-         && version_at_least(input.built_for_phoenix_version, up);
       let rel_supports_up = rel_phoenix.is_some_and(|rp| version_at_least(rp, up));
       let rel_explicitly_older =
          rel_phoenix.is_some_and(|rp| compare_phoenix_versions(rp, up) == Some(Ordering::Less));
