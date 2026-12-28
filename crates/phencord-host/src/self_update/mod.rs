@@ -4,12 +4,16 @@
 //! launching the standalone GUI installer.
 
 mod check;
+#[cfg(any(target_os = "macos", test))] mod permissions;
 mod phoenix_info;
 mod phoenix_swap;
 mod phoenix_update;
 mod platform;
 mod prompt;
 mod scheduler;
+#[cfg(target_os = "macos")]
+#[forbid(unsafe_code)]
+mod sign_in;
 #[forbid(unsafe_code)] mod swap;
 #[forbid(unsafe_code)] mod swap_wasm;
 mod worker;
@@ -36,6 +40,8 @@ use check::{
    handle_prompt_dismiss,
    should_prompt_at_startup,
 };
+#[cfg(target_os = "macos")]
+pub(crate) use permissions::forget_dead_permissions;
 use phencord_backdrop::toast::{
    PromptProgress,
    update_prompt_status,
@@ -65,6 +71,8 @@ pub(crate) use phoenix_update::{
    start_discord_update,
 };
 pub(crate) use prompt::present_banner_prompt;
+#[cfg(target_os = "macos")]
+pub(crate) use sign_in::take_over_sign_in_if_asked;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) use worker::on_system_wake;
 use worker::record_session_dismissal;
@@ -80,6 +88,16 @@ use crate::{
    native_input,
    wasm_bridge,
 };
+
+/// What macOS asks during the first update of Discord itself, before
+/// `codesign` may use the key that is made for it.
+pub(crate) fn password_note() -> Option<&'static str> {
+   #[cfg(target_os = "macos")]
+   if !phencord_sigscan::patcher::has_signing_key() {
+      return Some("macOS will ask for your Mac password, click Always Allow.");
+   }
+   None
+}
 
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static UPDATE_STATUS: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));

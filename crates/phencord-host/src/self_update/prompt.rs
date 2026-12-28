@@ -39,6 +39,7 @@ use super::{
    },
    clear_update_status,
    format_version_pill,
+   password_note,
    start_combined_update,
    start_discord_update,
    start_native_update,
@@ -424,13 +425,31 @@ pub(super) fn build_prompt_draft(
    Some(draft)
 }
 
+/// Makes room for what macOS is going to ask, the card holds two lines.
+pub(super) fn add_password_note(draft: &mut PromptDraft, banner: &UpdateBannerState, note: &str) {
+   let phx = &banner.phoenix;
+   let short = match draft.action {
+      PromptAction::UpdateBoth => "Update both in place and restart?".to_owned(),
+      PromptAction::UpdateDiscord if phx.is_channel_switch() => {
+         let from = channel_name(phx.installed_channel.as_deref().unwrap_or_default());
+         format!("{from} stops working soon. Your account stays.")
+      },
+      PromptAction::UpdateDiscord => "Update Discord in place and restart?".to_owned(),
+      _ => return,
+   };
+   draft.body = format!("{short} {note}");
+}
+
 pub(super) fn build_prompt_spec(
    paths: PhencordPaths,
    banner: &UpdateBannerState,
    channel: UpdateChannel,
    force_show: bool,
 ) -> Option<UpdatePromptSpec> {
-   let draft = build_prompt_draft(banner, channel, force_show)?;
+   let mut draft = build_prompt_draft(banner, channel, force_show)?;
+   if let Some(note) = password_note() {
+      add_password_note(&mut draft, banner, note);
+   }
    let p_action = paths.clone();
    let p_dismiss = paths;
    let primary_dismiss_target = draft.dismiss_target.clone();

@@ -3,9 +3,9 @@
 //!
 //! Downloads official Discord Phoenix `full.distro` with streaming progress,
 //! verifies SHA-256 strictly before decompression, pre-patches and signs the
-//! staged build (using the persistent macOS local signing identity so TCC and
-//! Keychain permissions survive updates), schedules an atomic post-exit swap,
-//! and restarts Discord cleanly.
+//! staged build (using the persistent macOS local signing identity so TCC
+//! permissions survive updates), hands the sign-in over to it on macOS,
+//! schedules an atomic post-exit swap, and restarts Discord cleanly.
 #![forbid(unsafe_code)]
 
 use std::{
@@ -59,6 +59,7 @@ use phencord_updater::{
    fetch_phoenix_manifest_for_channel,
 };
 
+#[cfg(target_os = "macos")] use super::sign_in;
 use super::{
    InFlightGuard,
    UPDATE_IN_FLIGHT,
@@ -367,7 +368,9 @@ fn download_stage_and_patch_phoenix(plan: &PhoenixStagePlan<'_>) -> Result<()> {
    );
    std::thread::sleep(Duration::from_millis(320));
 
-   apply_phoenix_and_schedule_relaunch(
+   #[cfg(target_os = "macos")]
+   let sign_in = sign_in::hand_over(&staged_target);
+   let scheduled = apply_phoenix_and_schedule_relaunch(
       plan.paths,
       &stage_root,
       &staged_target,
@@ -375,7 +378,12 @@ fn download_stage_and_patch_phoenix(plan: &PhoenixStagePlan<'_>) -> Result<()> {
       plan.live_loader,
       plan.relaunch_target,
       plan.staged_phencord,
-   )
+   );
+   #[cfg(target_os = "macos")]
+   if let Some(sign_in) = sign_in {
+      sign_in.finish(scheduled.is_ok());
+   }
+   scheduled
 }
 
 fn spawn_guarded_worker<F>(thread_name: &str, initial_msg: &str, work: F) -> bool

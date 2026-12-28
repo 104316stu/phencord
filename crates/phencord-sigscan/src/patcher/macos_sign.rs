@@ -10,10 +10,16 @@
 //! the user's `login.keychain-db` anchors the bundle's Designated Requirement
 //! to `identifier "<bundle-id>" and certificate leaf = H"<sha1>"`. Subsequent
 //! Discord updates signed with the same certificate retain an identical
-//! Designated Requirement so TCC permissions and Keychain ACLs survive updates
-//! without `sudo` or storing any plaintext passphrase on disk. Because the
-//! private key's ACL is never silently widened, macOS SecurityAgent enforces
-//! user authorization before `codesign` accesses the key.
+//! Designated Requirement so TCC permissions survive updates without `sudo` or
+//! storing any plaintext passphrase on disk. Because the private key's ACL is
+//! never silently widened, macOS SecurityAgent enforces user authorization
+//! before `codesign` accesses the key.
+//!
+//! What Discord itself keeps in the keychain gains nothing from it. Unless
+//! Apple has issued the certificate, macOS opens such a record only for the
+//! exact program that wrote it (`partition_id` `cdhash:...`). An update inside
+//! Discord therefore hands the record over (`self_update/sign_in.rs` of
+//! `phencord-host`).
 #![forbid(unsafe_code)]
 
 #[path = "macos_sign_keygen.rs"] mod keygen;
@@ -92,6 +98,12 @@ fn default_signing_dir() -> Result<PathBuf> {
          .join("Phencord")
    };
    Ok(root.join("signing"))
+}
+
+/// Whether this Mac has a key for Discord already. The first signature with a
+/// new one is the only one macOS wants the password for.
+pub fn has_signing_key() -> bool {
+   default_signing_dir().is_ok_and(|dir| dir.join(IDENTITY_SHA1_FILE).is_file())
 }
 
 /// Resolves the current user's default login keychain path.
@@ -354,7 +366,7 @@ pub(crate) fn sign_macos_target_in(
 
 /// Signs a macOS `.app` bundle (or executable) deeply using Phencord's
 /// persistent local signing identity in `login.keychain-db` so TCC permissions
-/// and Keychain ACLs survive Discord Phoenix updates.
+/// survive Discord Phoenix updates.
 pub fn sign_macos_bundle(bundle_or_exe: &Path) -> Result<MacosSignMode> {
    match (default_signing_dir(), resolve_login_keychain()) {
       (Ok(dir), Ok(kc)) => sign_macos_target_in(bundle_or_exe, true, &dir, &kc, true, None),

@@ -38,6 +38,7 @@ use crate::{
       TrampolinePage,
       write_code,
    },
+   tests::retry_busy,
 };
 
 pub(super) struct StopJoinGuard {
@@ -197,7 +198,7 @@ fn signal_handler_acknowledges_waits_and_preserves_errno() {
       counter.load(Ordering::Relaxed) > 0
    }));
 
-   let parked = ParkedThreads::suspend_others(0x1000, 16).expect("suspend_others");
+   let parked = retry_busy(|| ParkedThreads::suspend_others(0x1000, 16)).expect("suspend_others");
    assert!(
       parked.stats().parked >= 1,
       "expected signal handler to acknowledge worker, got {:?}",
@@ -252,9 +253,14 @@ fn blocked_signal_sleeping_in_syscall_succeeds() {
    }));
    thread::sleep(Duration::from_millis(5));
 
-   let t0 = Instant::now();
-   let parked = ParkedThreads::suspend_others(0x1000, 16).expect("syscall-blocked thread is safe");
-   let elapsed = t0.elapsed();
+   let mut elapsed = Duration::ZERO;
+   let parked = retry_busy(|| {
+      let t0 = Instant::now();
+      let parked = ParkedThreads::suspend_others(0x1000, 16);
+      elapsed = t0.elapsed();
+      parked
+   })
+   .expect("syscall-blocked thread is safe");
    let stats = parked.stats();
    drop(parked);
    let fastest = (0..20)
@@ -454,7 +460,8 @@ fn read_pipe_restarts_under_sa_restart() {
    thread::sleep(Duration::from_millis(5));
 
    for _ in 0..5 {
-      let parked = ParkedThreads::suspend_others(0x1000, 16).expect("park over pipe read");
+      let parked =
+         retry_busy(|| ParkedThreads::suspend_others(0x1000, 16)).expect("park over pipe read");
       drop(parked);
    }
 
@@ -494,7 +501,8 @@ fn concurrent_thread_spawns_converge() {
    let _spawner_guard = StopJoinGuard::new(Arc::clone(&stop), vec![spawner]);
 
    for _ in 0..10 {
-      let parked = ParkedThreads::suspend_others(0x1000, 16).expect("converge with spawner");
+      let parked =
+         retry_busy(|| ParkedThreads::suspend_others(0x1000, 16)).expect("converge with spawner");
       drop(parked);
    }
 }

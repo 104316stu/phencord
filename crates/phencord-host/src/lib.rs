@@ -64,5 +64,7 @@ pub(crate) use watcher::{
 
 /// Boots the Phencord host runtime inside the current Discord Phoenix process.
 pub fn boot() {
+   #[cfg(target_os = "macos")]
+   self_update::take_over_sign_in_if_asked();
    bootstrap::bootstrap_entry();
 }

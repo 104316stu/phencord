@@ -19,10 +19,12 @@ use anyhow::{
    Result,
    bail,
 };
-use phencord_common::discord::DISCORD_COPY_NAME;
+use phencord_common::discord::{
+   DISCORD_COPY_BUNDLE_ID,
+   DISCORD_COPY_NAME,
+};
 
 const STABLE_ID: &str = "com.hnc.Discord";
-const COPY_ID: &str = "com.hnc.DiscordDevelopment";
 
 fn plutil(args: &[&str], plist: &Path) -> Result<String> {
    let out = Command::new("/usr/bin/plutil")
@@ -66,7 +68,7 @@ pub fn ensure_macos_bundle_identity(bundle: &Path) -> Result<bool> {
    for (key, value) in [
       ("CFBundleName", DISCORD_COPY_NAME),
       ("CFBundleDisplayName", DISCORD_COPY_NAME),
-      ("CFBundleIdentifier", COPY_ID),
+      ("CFBundleIdentifier", DISCORD_COPY_BUNDLE_ID),
    ] {
       plutil(&["-replace", key, "-string", value], &plist)?;
    }
