@@ -32,6 +32,7 @@ use phencord_updater::{
 };
 
 use super::{
+   PASSWORD_NOTE,
    check::{
       DismissTarget,
       handle_prompt_dismiss,
@@ -131,6 +132,12 @@ fn short_rel_label(banner: &UpdateBannerState) -> String {
       .unwrap_or_else(|| "the latest release".to_owned())
 }
 
+/// The card holds two lines, so on a Mac the text in front of the note is the
+/// short one.
+fn with_password_note(short: &str, long: impl FnOnce() -> String) -> String {
+   PASSWORD_NOTE.map_or_else(long, |note| format!("{short} {note}"))
+}
+
 pub(super) fn build_prompt_draft(
    banner: &UpdateBannerState,
    channel: UpdateChannel,
@@ -218,9 +225,11 @@ pub(super) fn build_prompt_draft(
                   current: cur_ver,
                   target:  target_ver,
                },
-               body: format!(
-                  "Discord {up} and Phencord {ver} are ready. Update both in place and restart?"
-               ),
+               body: with_password_note("Update both in place and restart?", || {
+                  format!(
+                     "Discord {up} and Phencord {ver} are ready. Update both in place and restart?"
+                  )
+               }),
                primary_label: "Update All & Restart".to_owned(),
                busy_primary_label: Some("Updating...".to_owned()),
                secondary_label: Some("Later".to_owned()),
@@ -329,16 +338,23 @@ pub(super) fn build_prompt_draft(
             let to = channel_name(DISCORD_CHANNEL);
             (
                format!("Discord {to} Available"),
-               format!(
-                  "Phencord has moved to Discord {to}. {from} stops working soon. Your account and settings stay."
+               with_password_note(
+                  &format!("{from} stops working soon. Your account stays."),
+                  || {
+                     format!(
+                        "Phencord has moved to Discord {to}. {from} stops working soon. Your account and settings stay."
+                     )
+                  },
                ),
             )
          } else {
             (
                format!("Discord {up} Available"),
-               format!(
-                  "Phencord v{CURRENT_VERSION} supports Discord {up}. Update Discord in place and restart?"
-               ),
+               with_password_note("Update Discord in place and restart?", || {
+                  format!(
+                     "Phencord v{CURRENT_VERSION} supports Discord {up}. Update Discord in place and restart?"
+                  )
+               }),
             )
          };
          PromptDraft {

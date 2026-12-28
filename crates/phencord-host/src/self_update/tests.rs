@@ -631,7 +631,19 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
    let same_channel =
       prompt::build_prompt_draft(&sup_after_wait, UpdateChannel::Beta, false).unwrap();
    assert_eq!(same_channel.title, "Discord 2.0.102043 Available");
-   assert!(same_channel.body.contains("supports Discord 2.0.102043"));
+   // On a Mac the question of macOS takes the place of the rest.
+   assert_eq!(PASSWORD_NOTE.is_some(), cfg!(target_os = "macos"));
+   for draft in [&up_ready_draft, &sup_draft, &same_channel] {
+      assert!(
+         PASSWORD_NOTE.is_none_or(|note| draft.body.ends_with(note)),
+         "{}",
+         draft.body
+      );
+   }
+   assert_eq!(
+      same_channel.body.contains("supports Discord 2.0.102043"),
+      PASSWORD_NOTE.is_none()
+   );
 
    wait_only.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
       current_phencord_version:  "0.3.0",

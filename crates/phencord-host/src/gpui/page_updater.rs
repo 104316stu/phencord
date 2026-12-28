@@ -263,6 +263,14 @@ fn nothing_new(banner: &UpdateBannerState) -> &'static str {
    }
 }
 
+/// Adds what macOS is going to ask if there is a new Discord to install.
+fn with_password_note(line: String, new_discord: bool) -> String {
+   match crate::self_update::PASSWORD_NOTE {
+      Some(note) if new_discord => format!("{line} {note}"),
+      _ => line,
+   }
+}
+
 /// What there is to install, and the buttons for it.
 fn updates(b: &Builder, banner: &UpdateBannerState, channel: UpdateChannel) -> RawDiv {
    let in_flight = crate::self_update::is_update_in_flight();
@@ -308,6 +316,11 @@ fn updates(b: &Builder, banner: &UpdateBannerState, channel: UpdateChannel) -> R
          },
       }
    };
+
+   let status_line = with_password_note(
+      status_line,
+      !in_flight && (can_update_discord || can_update_both),
+   );
 
    let mut btn_row = b.h_row(10.0, false, true);
    let discord_btn_label = match banner.phoenix.latest_upstream_version.as_deref() {
@@ -385,6 +398,19 @@ fn updates(b: &Builder, banner: &UpdateBannerState, channel: UpdateChannel) -> R
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn a_new_discord_comes_with_the_question_of_macos() {
+      let line = || "Discord 2.0.102204 is out.".to_owned();
+      assert_eq!(with_password_note(line(), false), line());
+      let told = with_password_note(line(), true);
+      assert!(told.starts_with(&line()), "{told}");
+      assert_eq!(
+         told.contains("Mac password"),
+         cfg!(target_os = "macos"),
+         "{told}"
+      );
+   }
 
    #[test]
    fn a_check_that_failed_does_not_say_up_to_date() {

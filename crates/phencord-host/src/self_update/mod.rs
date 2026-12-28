@@ -84,6 +84,14 @@ use crate::{
    wasm_bridge,
 };
 
+/// What macOS asks after every update of Discord itself. The records Discord
+/// keeps in the keychain open only for the very program that wrote them.
+pub(crate) const PASSWORD_NOTE: Option<&str> = if cfg!(target_os = "macos") {
+   Some("macOS will ask for your Mac password, click Always Allow.")
+} else {
+   None
+};
+
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static UPDATE_STATUS: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 
