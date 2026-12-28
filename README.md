@@ -109,7 +109,7 @@ Pick one of the seven built-in wallpaper themes on **User Settings > Phencord Se
 
 | | Windows | Mac, Apple Silicon | Mac, Intel | Linux |
 |---|:--:|:--:|:--:|:--:|
-| Plugins that do something today, of 150 | 150 | 140 | 69 | 50 |
+| Plugins that do something today, of 150 | 150 | 140 | 66 | 50 |
 | Themes | ✓ | ✓ | - | ✓ |
 | Wallpaper | ✓ | ✓ | - | - |
 

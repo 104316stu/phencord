@@ -104,7 +104,7 @@ fn catalog_matches_all_150_plugins_and_docs_promises() {
    };
    assert_eq!(count_for("win-x64"), 150);
    assert_eq!(count_for("osx-arm64"), 140);
-   assert_eq!(count_for("osx-x64"), 69);
+   assert_eq!(count_for("osx-x64"), 66);
    assert_eq!(count_for("linux-x64"), 50);
 }
 

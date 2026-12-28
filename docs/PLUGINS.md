@@ -24,7 +24,7 @@ A few Vencord plugins are missing because Discord now does the same on its own, 
 
 | | Windows | Mac, Apple Silicon | Mac, Intel | Linux |
 |---|:--:|:--:|:--:|:--:|
-| Plugins that do something useful today | 150 | 140 | 69 | 50 |
+| Plugins that do something useful today | 150 | 140 | 66 | 50 |
 
 ✓ works, *part* partly works, - does not work there. Windows and Linux here mean standard 64-bit PCs. On Windows on ARM and Linux on ARM, Phencord has no settings pages yet, so plugins cannot be turned on there.
 
@@ -68,7 +68,7 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **PreviewMessage** | Adds an eye button that shows your unsent message in a small pop-up. *One short line of text, without images or embeds.* | ✓ | ✓ | - | - |
 | **QuickMention** | Adds a quick mention button to the message actions bar | ✓ | ✓ | - | - |
 | **QuickReply** | Lets you use Ctrl+Up and Ctrl+Down to choose a message to reply to. Add Shift to flip whether the reply pings. *Only a small notice shows which message you chose. macOS may already use these keys.* | ✓ | ✓ | - | - |
-| **SendTimestamps** | Turns a time you type into one that everyone sees in their own time zone. Type it in backticks or after /ts. *There is no button.* | ✓ | ✓ | part | ✓ |
+| **SendTimestamps** | Turns a time you type into one that everyone sees in their own time zone. Type it in backticks or after /ts. *There is no button.* | ✓ | ✓ | - | ✓ |
 | **SilentMessageToggle** | Puts a bell button by the message box for sending without a notification | ✓ | ✓ | - | ✓ |
 | **SpotifyShareCommands** | Makes a Spotify link from an address or ID typed after /track, /album or /artist. *It cannot read the current song, so always add an address or ID after the command.* | ✓ | ✓ | ✓ | ✓ |
 | **TextReplace** | Swaps words in the messages you send, following rules you write yourself. *It comes without rules. You type one in as find=>replace.* | ✓ | ✓ | ✓ | ✓ |
@@ -196,7 +196,7 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **BlurNSFW** | Puts spoiler covers on pictures and videos in age-restricted channels. *Covers only uploaded files in newly loaded messages. Pictures and GIFs from links and your own uploads stay visible.* | ✓ | ✓ | ✓ | - |
 | **ClearURLs** | Strips tracking parts from links in messages you send or edit | ✓ | ✓ | ✓ | ✓ |
 | **NoTrack** | Stops Discord from sending usage statistics and crash reports about you, and takes tracking parts out of Discord links in messages you send. *On by default. Enable Sentry is the switch for crash reports.* | ✓ | ✓ | ✓ | ✓ |
-| **SilentTyping** | Stops others from seeing that you are typing, except in channels you list | ✓ | ✓ | part | ✓ |
+| **SilentTyping** | Stops others from seeing that you are typing, except in channels you list | ✓ | ✓ | - | ✓ |
 | **StreamerModeOnStream** | Turns Streamer Mode on while you share your screen and off again afterwards | ✓ | ✓ | ✓ | - |
 
 ## Look and feel
@@ -227,7 +227,7 @@ The list was written from the code of each plugin and checked against Discord 2.
 | **NotificationVolume** | Makes message, call and interface sounds quieter than voices, by the percentage you set. *On an Intel Mac it only changes the notifications of macOS.* | ✓ | ✓ | part | - |
 | **ReadAllNotificationsButton** | Puts a check mark above the Home button that marks every server as read | ✓ | ✓ | - | - |
 | **OnePingPerDM** | Plays one sound per direct or group chat until you read it | ✓ | ✓ | - | - |
-| **RelationshipNotifier** | Notifies you when a friend, group chat, or server removes you. | ✓ | ✓ | ✓ | - |
+| **RelationshipNotifier** | Notifies you when a friend, group chat, or server removes you. | ✓ | ✓ | - | - |
 | **XSOverlay** | Sends new messages to XSOverlay so you can read them in VR. *Needs XSOverlay, a Windows app. Messages from muted channels come through too.* | ✓ | - | - | - |
 
 ## Tools for moderators and developers
