@@ -32,7 +32,6 @@ use phencord_updater::{
 };
 
 use super::{
-   PASSWORD_NOTE,
    check::{
       DismissTarget,
       handle_prompt_dismiss,
@@ -40,6 +39,7 @@ use super::{
    },
    clear_update_status,
    format_version_pill,
+   password_note,
    start_combined_update,
    start_discord_update,
    start_native_update,
@@ -132,12 +132,6 @@ fn short_rel_label(banner: &UpdateBannerState) -> String {
       .unwrap_or_else(|| "the latest release".to_owned())
 }
 
-/// The card holds two lines, so on a Mac the text in front of the note is the
-/// short one.
-fn with_password_note(short: &str, long: impl FnOnce() -> String) -> String {
-   PASSWORD_NOTE.map_or_else(long, |note| format!("{short} {note}"))
-}
-
 pub(super) fn build_prompt_draft(
    banner: &UpdateBannerState,
    channel: UpdateChannel,
@@ -225,11 +219,9 @@ pub(super) fn build_prompt_draft(
                   current: cur_ver,
                   target:  target_ver,
                },
-               body: with_password_note("Update both in place and restart?", || {
-                  format!(
-                     "Discord {up} and Phencord {ver} are ready. Update both in place and restart?"
-                  )
-               }),
+               body: format!(
+                  "Discord {up} and Phencord {ver} are ready. Update both in place and restart?"
+               ),
                primary_label: "Update All & Restart".to_owned(),
                busy_primary_label: Some("Updating...".to_owned()),
                secondary_label: Some("Later".to_owned()),
@@ -338,23 +330,16 @@ pub(super) fn build_prompt_draft(
             let to = channel_name(DISCORD_CHANNEL);
             (
                format!("Discord {to} Available"),
-               with_password_note(
-                  &format!("{from} stops working soon. Your account stays."),
-                  || {
-                     format!(
-                        "Phencord has moved to Discord {to}. {from} stops working soon. Your account and settings stay."
-                     )
-                  },
+               format!(
+                  "Phencord has moved to Discord {to}. {from} stops working soon. Your account and settings stay."
                ),
             )
          } else {
             (
                format!("Discord {up} Available"),
-               with_password_note("Update Discord in place and restart?", || {
-                  format!(
-                     "Phencord v{CURRENT_VERSION} supports Discord {up}. Update Discord in place and restart?"
-                  )
-               }),
+               format!(
+                  "Phencord v{CURRENT_VERSION} supports Discord {up}. Update Discord in place and restart?"
+               ),
             )
          };
          PromptDraft {
@@ -440,13 +425,31 @@ pub(super) fn build_prompt_draft(
    Some(draft)
 }
 
+/// Makes room for what macOS is going to ask, the card holds two lines.
+pub(super) fn add_password_note(draft: &mut PromptDraft, banner: &UpdateBannerState, note: &str) {
+   let phx = &banner.phoenix;
+   let short = match draft.action {
+      PromptAction::UpdateBoth => "Update both in place and restart?".to_owned(),
+      PromptAction::UpdateDiscord if phx.is_channel_switch() => {
+         let from = channel_name(phx.installed_channel.as_deref().unwrap_or_default());
+         format!("{from} stops working soon. Your account stays.")
+      },
+      PromptAction::UpdateDiscord => "Update Discord in place and restart?".to_owned(),
+      _ => return,
+   };
+   draft.body = format!("{short} {note}");
+}
+
 pub(super) fn build_prompt_spec(
    paths: PhencordPaths,
    banner: &UpdateBannerState,
    channel: UpdateChannel,
    force_show: bool,
 ) -> Option<UpdatePromptSpec> {
-   let draft = build_prompt_draft(banner, channel, force_show)?;
+   let mut draft = build_prompt_draft(banner, channel, force_show)?;
+   if let Some(note) = password_note() {
+      add_password_note(&mut draft, banner, note);
+   }
    let p_action = paths.clone();
    let p_dismiss = paths;
    let primary_dismiss_target = draft.dismiss_target.clone();

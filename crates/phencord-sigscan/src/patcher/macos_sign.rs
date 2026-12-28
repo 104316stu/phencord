@@ -100,6 +100,12 @@ fn default_signing_dir() -> Result<PathBuf> {
    Ok(root.join("signing"))
 }
 
+/// Whether this Mac has a key for Discord already. The first signature with a
+/// new one is the only one macOS wants the password for.
+pub fn has_signing_key() -> bool {
+   default_signing_dir().is_ok_and(|dir| dir.join(IDENTITY_SHA1_FILE).is_file())
+}
+
 /// Resolves the current user's default login keychain path.
 fn resolve_login_keychain() -> Result<PathBuf> {
    if let Ok(out) = run_cmd_checked(

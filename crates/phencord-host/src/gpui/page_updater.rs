@@ -264,8 +264,8 @@ fn nothing_new(banner: &UpdateBannerState) -> &'static str {
 }
 
 /// Adds what macOS is going to ask if there is a new Discord to install.
-fn with_password_note(line: String, new_discord: bool) -> String {
-   match crate::self_update::PASSWORD_NOTE {
+fn with_password_note(line: String, new_discord: bool, note: Option<&str>) -> String {
+   match note {
       Some(note) if new_discord => format!("{line} {note}"),
       _ => line,
    }
@@ -289,9 +289,13 @@ fn updates(b: &Builder, banner: &UpdateBannerState, channel: UpdateChannel) -> R
    let status_line = if let Some(progress_msg) = live_status {
       progress_msg
    } else if banner.phoenix.status.should_notify() {
-      banner
-         .phoenix
-         .settings_summary(banner.latest_version.as_deref())
+      with_password_note(
+         banner
+            .phoenix
+            .settings_summary(banner.latest_version.as_deref()),
+         can_update_discord || can_update_both,
+         crate::self_update::password_note(),
+      )
    } else {
       match banner.kind {
          UpdateKind::UpToDate if channel_mismatch => {
@@ -316,11 +320,6 @@ fn updates(b: &Builder, banner: &UpdateBannerState, channel: UpdateChannel) -> R
          },
       }
    };
-
-   let status_line = with_password_note(
-      status_line,
-      !in_flight && (can_update_discord || can_update_both),
-   );
 
    let mut btn_row = b.h_row(10.0, false, true);
    let discord_btn_label = match banner.phoenix.latest_upstream_version.as_deref() {
@@ -402,14 +401,13 @@ mod tests {
    #[test]
    fn a_new_discord_comes_with_the_question_of_macos() {
       let line = || "Discord 2.0.102204 is out.".to_owned();
-      assert_eq!(with_password_note(line(), false), line());
-      let told = with_password_note(line(), true);
-      assert!(told.starts_with(&line()), "{told}");
+      let note = Some("macOS will ask.");
       assert_eq!(
-         told.contains("Mac password"),
-         cfg!(target_os = "macos"),
-         "{told}"
+         with_password_note(line(), true, note),
+         "Discord 2.0.102204 is out. macOS will ask."
       );
+      assert_eq!(with_password_note(line(), false, note), line());
+      assert_eq!(with_password_note(line(), true, None), line());
    }
 
    #[test]
