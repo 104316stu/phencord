@@ -44,7 +44,9 @@ Open **User Settings > Phencord Settings > Themes** to switch themes, add a pict
 
 ### Built-in themes and wallpapers
 
-Phencord ships with 12 built-in themes under **Local Themes**, with no download needed. On Windows and Macs with Apple Silicon, seven include a wallpaper under **With a wallpaper** (Cord Garden, Blue Hour, Northern Lights, Last Light, Rainy Evening, Above the Clouds and New Year), and five change colors only under **Colors only** (Midnight, Catppuccin Mocha, Tokyo Night, Gruvbox Dark and Catppuccin Latte). Between December 15 and January 25, **New Year** hangs first so it is easy to find. On Linux, where wallpapers are not supported, all 12 built-in themes appear under **Colors only**, while **With a wallpaper**, **Add a picture**, **Wallpaper** and an empty **Yours** section are hidden.
+Phencord ships with 12 built-in themes under **Local Themes**, with no download needed. On Windows and Macs with Apple Silicon, seven include a wallpaper under **With a wallpaper** (Cord Garden, Blue Hour, Northern Lights, Last Light, Rainy Evening, Above the Clouds and New Year), and five change colors only under **Colors only** (Midnight, Catppuccin Mocha, Tokyo Night, Gruvbox Dark and Catppuccin Latte). Between December 15 and January 25, **New Year** comes before the other themes so it is easy to find. On Linux, where wallpapers are not supported, all 12 built-in themes appear under **Colors only**, while **With a wallpaper**, **Add a picture**, **Wallpaper** and an empty **Yours** section are hidden.
+
+**Default** hangs first and is Discord's own look, without a theme and without a wallpaper. A picture you chose yourself only hides, and **Show the wallpaper** brings it back. Your QuickCSS stays on.
 
 Click a card to put a theme on, and click the active card again to take it off. The first time you turn on a built-in theme, Phencord unpacks its `.theme.css` into `themes/`, its wallpaper into `backgrounds/` and any decorations into `backgrounds/<theme>/`. A newer Phencord replaces these files with its own versions, but never one that you have edited.
 
@@ -98,13 +100,13 @@ Add `-phencord-effect: snowman;` to a picture in the other of the two, `::before
 
 ### New Year theme
 
-Between December 15 and January 25 (local time), **New Year** hangs first on **Themes**. Once per winter on macOS and Windows, Phencord puts it on automatically at startup (skipped in Safe Mode and if it is already active), dressing Discord with a dark and light knitted sweater wallpaper, garland, hat, falling snow, lying snow, and a snowman on the message box who looks at your mouse. On Linux it does not turn on automatically, though you can still choose **New Year** under **Colors only** for its colors and **Lying snow**.
+Between December 15 and January 25 (local time), **New Year** hangs right after **Default** on **Themes**. Once per winter on macOS and Windows, Phencord puts it on automatically at startup (skipped in Safe Mode and if it is already active), dressing Discord with a dark and light knitted sweater wallpaper, garland, hat, falling snow, lying snow, and a snowman on the message box who looks at your mouse. On Linux it does not turn on automatically, though you can still choose **New Year** under **Colors only** for its colors and **Lying snow**.
 
 Phencord saves your previous theme and wallpaper under `holiday.before` in `config.json`. Once the wallpaper has drawn and after a 4-second pause so you can see it, a **Happy New Year!** card in the bottom-right corner asks whether to keep it.
 
 - Click **Keep It On** to keep the New Year theme until the holidays are over. The first time Discord starts after January 25, Phencord takes it off and brings back the theme and wallpaper you had before.
 - Click **Take It Off** (or close the card) to restore your previous theme and wallpaper right away.
-- Pick any other theme, or turn the active theme off, under **User Settings > Phencord Settings > Themes** to dismiss the card and keep your choice. What you choose yourself also stays after January 25, even if it is **New Year**.
+- Pick any other theme, or **Default**, under **User Settings > Phencord Settings > Themes** to dismiss the card and keep your choice. What you choose yourself also stays after January 25, even if it is **New Year**.
 - Close Discord without answering, and Phencord restores your previous theme and wallpaper automatically the next time Discord starts, without asking again that winter.
 
 Outside the holidays, or after taking it off, you can turn **New Year** on or off anytime under **Themes > Local Themes** (**With a wallpaper**, or **Colors only** on Linux).

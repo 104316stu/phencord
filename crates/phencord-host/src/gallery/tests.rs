@@ -6,10 +6,14 @@ use std::sync::{
 use phencord_backdrop::DecodedImage;
 use phencord_themes::{
    Color,
+   built_in::NEW_YEAR,
    css::ModeSheet,
 };
 
-use super::*;
+use super::{
+   own::DEFAULT,
+   *,
+};
 
 static GALLERY_TEST_LOCK: Mutex<()> = Mutex::new(());
 static FOLDER_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -75,22 +79,65 @@ fn noise_decoded(width: u32, height: u32) -> DecodedImage {
 }
 
 #[test]
-fn new_year_hangs_first_only_in_the_holidays() {
+fn default_hangs_first_and_new_year_follows_only_in_the_holidays() {
    let files = |holidays| -> Vec<String> {
-      own_themes(true, holidays)
+      own_entries(true, holidays)
          .into_iter()
-         .map(|theme| theme.file)
+         .map(|entry| entry.file)
          .collect()
    };
    let (usual, in_holidays) = (files(false), files(true));
-   assert!(usual.iter().eq(BUILT_IN.iter().map(|theme| theme.file)));
-   assert_eq!(in_holidays[0], NEW_YEAR);
-   assert_ne!(usual[0], NEW_YEAR);
+   assert_eq!(usual[0], DEFAULT);
+   assert_eq!(in_holidays[0], DEFAULT);
    assert!(
-      in_holidays[1..]
+      usual[1..]
          .iter()
-         .eq(usual.iter().filter(|file| *file != NEW_YEAR))
+         .eq(BUILT_IN.iter().map(|theme| theme.file))
    );
+   assert_eq!(in_holidays[1], NEW_YEAR);
+   assert_ne!(usual[1], NEW_YEAR);
+   assert!(
+      in_holidays[2..]
+         .iter()
+         .eq(usual[1..].iter().filter(|file| *file != NEW_YEAR))
+   );
+}
+
+/// Its card shows Discord's own colors in both modes, with and without
+/// wallpapers, and whatever theme files the user has.
+#[test]
+fn default_is_drawn_in_the_colors_of_discord_and_stands_in_the_first_group() {
+   let folder = Folder::new("gallery-default");
+   let paths = folder.paths();
+   fs::write(
+      paths.themes_dir.join("default.theme.css"),
+      ":root { --background-primary: #ff0000; }",
+   )
+   .unwrap();
+   for (supports_wallpaper, first) in [(true, Group::Wallpapers), (false, Group::Colors)] {
+      let list = list_for(&paths, supports_wallpaper);
+      let defaults: Vec<_> = list
+         .iter()
+         .filter(|entry| entry.kind == Kind::Default)
+         .collect();
+      assert_eq!(defaults, [&list[0]]);
+      assert_eq!(list[0].name, "Default");
+      assert_eq!(list[0].group, first);
+      let own = list
+         .iter()
+         .find(|entry| entry.file == "default.theme.css")
+         .expect("the user's file keeps its own card");
+      assert_eq!((own.kind, own.group), (Kind::Theme, Group::Yours));
+
+      let card = |mode| plan_for(&paths, &list[0], mode, supports_wallpaper).unwrap();
+      for mode in [ThemeMode::Dark, ThemeMode::Light] {
+         let plan = card(mode);
+         assert_eq!(plan.look, look::of_discord(mode));
+         assert_eq!((plan.look.cover, plan.look.dim), (1.0, 0.0));
+         assert!(plan.wallpaper.is_none());
+      }
+      assert_ne!(card(ThemeMode::Dark).key, card(ThemeMode::Light).key);
+   }
 }
 
 #[test]
@@ -927,11 +974,14 @@ fn without_wallpaper_support_gallery_hides_pictures_and_draws_colors_only_cards(
       "no Wallpapers group when backdrop is unsupported"
    );
    assert!(
-      entries.iter().all(|e| e.kind == Kind::Theme),
+      entries.iter().all(|e| e.kind != Kind::Picture),
       "no Kind::Picture entries when backdrop is unsupported"
    );
    assert_eq!(
-      entries.iter().filter(|e| e.group == Group::Colors).count(),
+      entries
+         .iter()
+         .filter(|e| e.kind == Kind::Theme && e.group == Group::Colors)
+         .count(),
       BUILT_IN.len()
    );
    assert!(

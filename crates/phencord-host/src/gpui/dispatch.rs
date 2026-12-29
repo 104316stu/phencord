@@ -233,6 +233,9 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
          native_input::clear_field_if_focused(InputField::FakeNitroHyperlinkText, &def_link);
          *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner) = OpenSelect::None;
       },
+      Action::WearDefault => {
+         std::thread::spawn(|| change_look(apply_default_look));
+      },
       Action::WearTheme(file) => {
          let is_on = cached_config(&paths).active_theme.as_deref() == Some(file.as_str());
          let p = paths.clone();
@@ -462,6 +465,14 @@ pub(super) fn apply_wear_to_config(
    }
 }
 
+/// Discord's own look. A picture that was chosen for all themes only hides,
+/// **Show the wallpaper** brings it back.
+pub(super) fn apply_default_look(cfg: &mut phencord_common::PhencordConfig) {
+   cfg.keep_look();
+   cfg.active_theme = None;
+   cfg.change_backdrop(BackdropChange::Shown(false));
+}
+
 /// Applies the result of `ChooseWallpaperImage` onto `cfg` and ends any open
 /// holiday question so the next start keeps the user's chosen picture.
 pub(super) fn apply_chosen_wallpaper(cfg: &mut phencord_common::PhencordConfig, stored: String) {
@@ -483,7 +494,11 @@ fn wear(paths: &PhencordPaths, theme: Option<anyhow::Result<String>>) {
          return;
       },
    };
+   change_look(|cfg| apply_wear_to_config(paths, cfg, theme));
+}
+
+fn change_look(change: impl FnOnce(&mut phencord_common::PhencordConfig)) {
    crate::holiday::withdraw();
-   mutate_config_and_reload(|cfg| apply_wear_to_config(paths, cfg, theme));
+   mutate_config_and_reload(change);
    native_input::schedule_ui_refresh();
 }

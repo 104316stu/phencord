@@ -76,7 +76,7 @@ The `.theme.css` files made for Vencord and BetterDiscord work too. Put one into
 
 ### Custom wallpapers
 
-Pick one of the seven built-in wallpaper themes on **User Settings > Phencord Settings > Themes**, or click **Add a picture** under **Yours** to turn your own image into a theme. Below the cards, **Wallpaper** lets you toggle **Show the wallpaper** and adjust **How much the window hides**, **Shade on the picture**, **Blur** and **Size** for each theme separately. Settings and menus stay solid and easy to read. This needs Windows or a Mac with Apple Silicon. While windows of several accounts are open, the picture is hidden.
+Pick one of the seven built-in wallpaper themes on **User Settings > Phencord Settings > Themes**, or click **Add a picture** under **Yours** to turn your own image into a theme. **Default**, the first card, brings back Discord's own look. Below the cards, **Wallpaper** lets you toggle **Show the wallpaper** and adjust **How much the window hides**, **Shade on the picture**, **Blur** and **Size** for each theme separately. Settings and menus stay solid and easy to read. This needs Windows or a Mac with Apple Silicon. While windows of several accounts are open, the picture is hidden.
 
 ### All of it without a restart
 
