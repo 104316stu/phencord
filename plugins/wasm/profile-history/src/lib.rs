@@ -18,6 +18,11 @@ use serde::Deserialize;
 
 /// The Quests row of the sidebar, below which History has its own.
 const ANCHOR: &str = "dm-quests";
+/// What holds one row of the sidebar.
+const ITEM: &str = "dm-top-item";
+/// How far above Quests its item can be: Discord puts one more element around
+/// Quests while it promotes one.
+const ITEM_DEPTHS: [u8; 2] = [1, 2];
 const SHARDS: usize = 4;
 
 #[derive(Clone, Debug, Settings)]
@@ -54,6 +59,8 @@ pub struct HistorySettings {
 #[derive(Debug, Default)]
 pub struct ProfileHistory {
    enabled: bool,
+   /// How many children the item had that was given the row last.
+   row_at:  Option<u32>,
    /// Whose friends these are; empty until the first `READY`.
    me:      String,
    book:    Book,
@@ -220,10 +227,15 @@ impl ProfileHistory {
 
    fn sync_targets(cx: &mut Ctx<'_>) -> Result<(), PluginError> {
       let t = if cx.settings().sidebar {
-         vec![UiTarget::ParentOf(ParentTarget {
-            child: UiLeafTarget::Id(ANCHOR.to_owned()),
-            depth: 1,
-         })]
+         ITEM_DEPTHS
+            .iter()
+            .map(|&depth| {
+               UiTarget::ParentOf(ParentTarget {
+                  child: UiLeafTarget::Id(ANCHOR.to_owned()),
+                  depth,
+               })
+            })
+            .collect()
       } else {
          Vec::new()
       };
@@ -448,7 +460,15 @@ impl PluginV2 for ProfileHistory {
    }
 
    fn on_ui(&mut self, _cx: &mut Ctx<'_>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if self.enabled && node.id_name.as_deref() == Some("dm-top-item") {
+      let is_item = self.enabled && node.id_name.as_deref() == Some(ITEM);
+      // Phencord remembers both depths for an item once a promotion came or
+      // went, and then asks twice in a row. The second time, the row is in
+      // there.
+      let has_row = node.matched_target_idx > 0
+         && self.row_at.take() == node.child_count.checked_sub(1)
+         && node.child_count > 0;
+      self.row_at = (is_item && !has_row).then_some(node.child_count);
+      if is_item && !has_row {
          vec![part("row")]
       } else {
          Vec::new()
@@ -791,12 +811,58 @@ mod tests {
    fn gives_history_a_row_below_quests() {
       let mut h = TestHarnessV2::<ProfileHistory>::new();
       h.enable().unwrap();
-      assert_eq!(h.host().ui_targets, [UiTarget::ParentOf(ParentTarget {
-         child: UiLeafTarget::Id(ANCHOR.to_owned()),
-         depth: 1,
-      }),]);
+      assert_eq!(
+         h.host().ui_targets,
+         [1, 2].map(|depth| {
+            UiTarget::ParentOf(ParentTarget {
+               child: UiLeafTarget::Id(ANCHOR.to_owned()),
+               depth,
+            })
+         })
+      );
       h.set_setting("sidebar", SettingValue::Bool(false));
       assert!(h.host().ui_targets.is_empty());
+   }
+
+   /// How many rows an item gets in one layout, asked for each of `hits`: the
+   /// target and the element that it found. An element has one child at first.
+   fn rows(h: &mut TestHarnessV2<ProfileHistory>, hits: &[(u16, &str)]) -> usize {
+      let mut in_item = 0;
+      for &(target, id) in hits {
+         let is_item = id == ITEM;
+         let ops = h.dispatch_ui(&UiNodeSnapshot {
+            node_handle:        0,
+            matched_target_idx: target,
+            id_name:            Some(id.to_owned()),
+            id_number:          None,
+            automation_id:      None,
+            label:              None,
+            child_count:        1 + if is_item { in_item } else { 0 },
+            background_rgba:    None,
+            view_id:            None,
+            nearest_id:         None,
+            ancestors:          Vec::new(),
+         });
+         assert!(is_item || ops.is_empty(), "{id}");
+         in_item += ops.len() as u32;
+      }
+      in_item as usize
+   }
+
+   #[test]
+   fn a_promoted_quest_does_not_take_the_row_away() {
+      const PROMOTION: &str = "dm-quests-hero-tooltip-anchor";
+      let mut h = TestHarnessV2::<ProfileHistory>::new();
+      h.enable().unwrap();
+      let usual = [(0, ITEM), (1, "dm-list")];
+      let promoted = [(1, ITEM), (0, PROMOTION)];
+      let changed = [(0, ITEM), (1, ITEM)];
+      for layout in [usual, promoted, changed, changed, promoted, usual] {
+         // More than once: Discord lays the same thing out again and again.
+         for _ in 0..3 {
+            assert_eq!(rows(&mut h, &layout), 1, "{layout:?}");
+         }
+      }
    }
 
    #[test]
