@@ -36,7 +36,7 @@ const LIGHT: CardLook = CardLook {
 const COVER_SHARE: f32 = 0.70;
 const DIM_SHARE: f32 = 0.5;
 
-fn discord(mode: ThemeMode) -> CardLook {
+pub(super) fn of_discord(mode: ThemeMode) -> CardLook {
    match mode {
       ThemeMode::Dark => DARK,
       ThemeMode::Light => LIGHT,
@@ -44,7 +44,7 @@ fn discord(mode: ThemeMode) -> CardLook {
 }
 
 pub(super) fn of_sheet(sheet: &ModeSheet, mode: ThemeMode) -> CardLook {
-   let own = discord(mode);
+   let own = of_discord(mode);
    let color = |names: &[&str], or: [u8; 3]| {
       names
          .iter()
@@ -73,6 +73,6 @@ pub(super) fn of_picture(mode: ThemeMode) -> CardLook {
    CardLook {
       cover: 0.42,
       dim: 0.05,
-      ..discord(mode)
+      ..of_discord(mode)
    }
 }

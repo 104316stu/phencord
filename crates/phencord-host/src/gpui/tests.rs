@@ -1438,6 +1438,7 @@ fn wear_theme_picture_and_add_picture_toggle_and_preserve_backdrop_tweaks() {
 
    use super::dispatch::{
       apply_chosen_wallpaper,
+      apply_default_look,
       apply_wear_to_config,
       prepare_add_picture,
       prepare_wear_picture,
@@ -1513,6 +1514,22 @@ fn wear_theme_picture_and_add_picture_toggle_and_preserve_backdrop_tweaks() {
    cfg.theme_backdrops["midnight.theme.css"].apply(&mut seen);
    assert!(seen.enabled);
    assert_eq!(seen.image.as_deref(), Some("backgrounds/cat.png"));
+
+   // `WearDefault` takes the theme off and hides the picture. The picture, its
+   // settings and those of the theme stay for **Show the wallpaper** and for
+   // the next time. The holidays have nothing to ask or bring back anymore.
+   let before = cfg.clone();
+   cfg.holiday.before = Some(Default::default());
+   cfg.holiday.after = Some(Default::default());
+   apply_default_look(&mut cfg);
+   assert_eq!(cfg.holiday, before.holiday);
+   assert_eq!(cfg.active_theme, None);
+   assert!(!cfg.backdrop.enabled);
+   assert_eq!(cfg.backdrop.image, before.backdrop.image);
+   assert_eq!(cfg.theme_backdrops, before.theme_backdrops);
+   cfg.change_backdrop(BackdropChange::Shown(true));
+   assert_eq!(cfg.backdrop, before.backdrop);
+   cfg = before;
 
    // 4. `WearPicture` generates a theme from a picture in `backgrounds/`, puts
    //    it on, clears global backdrop, and keeps prior `theme_backdrops`.

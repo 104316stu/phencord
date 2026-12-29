@@ -41,6 +41,8 @@ pub(super) enum Action {
    ToggleFakeNitroDisableEmbedCheck,
    TogglePlugin(String),
    TogglePluginSettingBool(String, String),
+   /// Takes the theme off and hides the wallpaper.
+   WearDefault,
    /// Puts a theme on, or takes it off when it is the one that is on.
    WearTheme(String),
    /// Makes a theme of a picture in the backgrounds folder and puts it on.
