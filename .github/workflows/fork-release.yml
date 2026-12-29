@@ -136,12 +136,22 @@ jobs:
           New-Item -ItemType Directory -Force "$root\phoenix-2.0.1", $env:APPDATA | Out-Null
           "x" | Set-Content "$root\Discord.exe", "$root\phoenix-2.0.1\Discord.exe"
           "distribution = `"phoenix`"" | Set-Content "$root\launcher_settings.toml"
+          # As Windows keeps the icons of the taskbar: in a hidden folder.
+          $pins = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned"
+          New-Item -ItemType Directory -Force "$pins\TaskBar" | Out-Null
+          (Get-Item $pins).Attributes = "Hidden, Directory"
+          $shell = New-Object -ComObject WScript.Shell
+          $pin = $shell.CreateShortcut("$pins\TaskBar\Discord.lnk")
+          $pin.TargetPath = "$root\Discord.exe"
+          $pin.Save()
           # There is no real Discord here to start.
           $env:PHENCORD_NO_START = "1"
           $dest = "$env:LOCALAPPDATA\PhencordMain"
           & dist\PhencordInstaller-windows-x86_64.exe
           if ($LASTEXITCODE -ne 0) { throw "The program ended with $LASTEXITCODE" }
           if (-not (Test-Path "$dest\phencord\phencord.dll")) { throw "The program has set up nothing" }
+          $opens = $shell.CreateShortcut("$pins\TaskBar\Discord.lnk").Arguments
+          if ($opens -notlike "*$dest\phencord\launch.*") { throw "The taskbar icon still opens Discord without Phencord: $opens" }
           Remove-Item -LiteralPath $dest -Recurse -Force
           Get-Content scripts/install-main.ps1 -Raw | Invoke-Expression
           foreach ($name in "phencord\phencord.exe", "phencord\phencord.dll", "phencord\launch.ps1", "phencord-home\config.json") {

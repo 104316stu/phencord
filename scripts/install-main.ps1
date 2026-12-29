@@ -85,7 +85,8 @@ function Update-Shortcuts {
     $Saved = @($Old.shortcuts)
     $Root = $DiscordRoot.TrimEnd("\") + "\"
     $Count = 0
-    $Links = @($ShortcutDirs | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Filter *.lnk -ErrorAction SilentlyContinue })
+    # Icons pinned to the taskbar are in a hidden folder, which only -Force looks into.
+    $Links = @($ShortcutDirs | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Force -Filter *.lnk -ErrorAction SilentlyContinue })
     foreach ($File in $Links) {
         $Link = $Shell.CreateShortcut($File.FullName)
         $IsOurs = Test-Ours $Link.Arguments
@@ -223,7 +224,7 @@ if ($IsOld -or -not (Get-ChildItem (Join-Path $DiscordRoot "phoenix-*\Discord.ex
     return
 }
 
-$Commands = @(Get-LoginEntry) + @($ShortcutDirs | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Filter *Discord*.lnk -ErrorAction SilentlyContinue } | ForEach-Object { $Shell.CreateShortcut($_.FullName).Arguments })
+$Commands = @(Get-LoginEntry) + @($ShortcutDirs | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Force -Filter *Discord*.lnk -ErrorAction SilentlyContinue } | ForEach-Object { $Shell.CreateShortcut($_.FullName).Arguments })
 if ($Commands | Where-Object { ($_ -like "*\launch.vbs*" -or $_ -like "*\launch.ps1*") -and -not (Test-Ours $_) }) {
     Write-Host "This Discord already starts with a Phencord from another folder. Nothing was changed." -ForegroundColor Yellow
     return
