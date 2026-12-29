@@ -1,4 +1,4 @@
-//! End-to-end tests running all 140 compiled `.wasm` plugins inside Wasmtime
+//! End-to-end tests running all 141 compiled `.wasm` plugins inside Wasmtime
 //! Pulley64, both `@0.1.0` and `@0.3.0`.
 
 #![forbid(unsafe_code)]
@@ -82,7 +82,7 @@ fn component_has_v2_imports(bytes: &[u8]) -> bool {
 }
 
 #[test]
-fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
+fn zero_wasmtime_discovery_loads_all_141_plugins_and_schemas() {
    let fx = fixtures();
    let backend = Arc::new(MockHostBackend::new());
    let mut host = WasmPluginHost::new(backend);
@@ -94,9 +94,9 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
       "rejected: {:?}",
       report.rejected
    );
-   assert_eq!(report.discovered.len(), 140);
+   assert_eq!(report.discovered.len(), 141);
    let unique: BTreeSet<&str> = report.discovered.iter().map(String::as_str).collect();
-   assert_eq!(unique.len(), 140, "duplicate plugin IDs found");
+   assert_eq!(unique.len(), 141, "duplicate plugin IDs found");
    let expected: BTreeSet<&str> = EXPECTED_PILOT_IDS.iter().copied().collect();
    assert_eq!(unique, expected);
    assert!(!host.has_engine(), "scan_dir must never allocate Wasmtime");
@@ -123,7 +123,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
          v2_count += 1;
       }
    }
-   assert_eq!((v1_count, v2_count), (v1_set.len(), 140 - v1_set.len()));
+   assert_eq!((v1_count, v2_count), (v1_set.len(), 141 - v1_set.len()));
 
    // These raise the restart banner, so they have to work only after one.
    let mut marked = Vec::new();
@@ -143,7 +143,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
    let bundle_plugins = bundle_json["plugins"]
       .as_array()
       .expect("plugins array in plugins-manifest.json");
-   assert_eq!(bundle_plugins.len(), 140);
+   assert_eq!(bundle_plugins.len(), 141);
 
    let keys = |id: &str| -> Vec<&str> {
       host
@@ -219,14 +219,13 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
 }
 
 #[test]
-fn all_140_plugins_enable_disable_smoke() {
+fn all_141_plugins_enable_disable_smoke() {
    let fx = fixtures();
    let backend = Arc::new(MockHostBackend::new());
    let mut host = WasmPluginHost::new(backend);
    let report = host.scan_dir(&fx.pilots_dir).expect("scan plugins dir");
    assert!(report.rejected.is_empty());
-   assert_eq!(report.discovered.len(), 140);
-
+   assert_eq!(report.discovered.len(), 141);
    for id in EXPECTED_PILOT_IDS {
       host
          .enable_plugin(id)

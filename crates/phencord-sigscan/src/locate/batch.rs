@@ -268,6 +268,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
    let menu_anchors = locate_menus::MenuAnchors::collect(img);
    menu_anchors.extend_targets(&mut all_targets);
 
+   let sidebar_collapse_anchors = locate_plugins::SidebarCollapseAnchors::collect(img);
+   sidebar_collapse_anchors.extend_targets(&mut all_targets);
+
    let refs = find_code_refs(img, &all_targets);
 
    let mut gate_direct_funcs = BTreeSet::new();
@@ -521,6 +524,11 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
       }),
       actions,
       menus,
+      sidebar_collapse: locate_plugins::locate_sidebar_collapse_from_refs(
+         img,
+         &sidebar_collapse_anchors,
+         &refs,
+      ),
    }
 }
 

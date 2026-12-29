@@ -270,6 +270,7 @@ const WASM_AVAILABILITY: &[(&str, HookCaps)] = &[
    ),
    ("betterGifPicker", HookCaps::NONE),
    ("betterRoleContext", HookCaps::NONE),
+   ("channelListCollapse", HookCaps::UI),
    ("colorSighted", HookCaps::NONE),
    ("customIdle", HookCaps::NONE),
    ("dontRoundMyTimestamps", HookCaps::NONE),

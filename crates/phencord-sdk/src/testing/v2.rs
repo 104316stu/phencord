@@ -76,6 +76,10 @@ pub struct MockHostV2 {
    pub media_snapshot:        Option<MediaTrackSnapshot>,
    pub own_rpc_app_ids:       Vec<String>,
 
+   pub sidebar_collapsed:            bool,
+   pub sidebar_collapse_calls:       Vec<bool>,
+   pub sidebar_collapse_unavailable: bool,
+
    pub url_intercept:           bool,
    pub url_confirm_policy:      Option<UrlConfirmPolicy>,
    pub ui_targets:              Vec<UiTarget>,
@@ -163,6 +167,7 @@ impl MockHostV2 {
       self.url_intercept = false;
       self.url_confirm_policy = None;
       self.ui_targets.clear();
+      self.sidebar_collapsed = false;
       self.ui_text_scopes.clear();
       self.menu_contributors.clear();
       self.panel_snapshots.clear();

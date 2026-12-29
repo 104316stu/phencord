@@ -338,4 +338,75 @@ mod tests {
 
       let _ = fs::remove_dir_all(&root);
    }
+
+   #[test]
+   fn skipped_sidebar_collapse_never_triggers_degraded_startup_prompt() {
+      let root = env::temp_dir().join(format!("phencord-check-sc-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&root);
+      let paths = PhencordPaths::from_root(root.clone());
+      paths.ensure_dirs().unwrap();
+      let upd_cfg = UpdateConfig {
+         last_phoenix_sha: Some("sha-same".to_owned()),
+         ..UpdateConfig::default()
+      };
+      let installed = InstalledPhoenixInfo {
+         version: Some(SUPPORTED_PHOENIX_VERSION.to_owned()),
+         channel: DISCORD_CHANNEL.to_owned(),
+         sha:     Some("sha-same".to_owned()),
+      };
+
+      // Skipped (default when plugin is off, or when scanner did not find it)
+      // must never degrade health or trigger "Some hooks did not apply".
+      let mut skipped_health = health::HookHealth::default();
+      skipped_health
+         .subsystems
+         .insert("sidebar_collapse".to_owned(), health::SubsystemStatus {
+            state:  HookState::Skipped,
+            detail: "hooks attach when a plugin asks for a collapse".to_owned(),
+         });
+      let skipped_banner = run_full_update_check_with(
+         &paths,
+         &upd_cfg,
+         &skipped_health,
+         &installed,
+         Err(anyhow::anyhow!("offline")),
+         |_, _, _| Ok(SUPPORTED_PHOENIX_VERSION.to_owned()),
+      );
+      assert!(skipped_banner.phoenix.degraded_subsystems.is_empty());
+      assert_eq!(skipped_banner.phoenix.status, PhoenixCompatStatus::UpToDate);
+      assert!(!should_prompt_at_startup(&skipped_banner, true));
+
+      // Real permanent attach failure after a plugin asked surfaces as
+      // degraded with a friendly name.
+      let mut failed_health = health::HookHealth::default();
+      failed_health
+         .subsystems
+         .insert("sidebar_collapse".to_owned(), health::SubsystemStatus {
+            state:  HookState::Failed,
+            detail: "width hook failed: unsupported instruction".to_owned(),
+         });
+      let failed_banner = run_full_update_check_with(
+         &paths,
+         &upd_cfg,
+         &failed_health,
+         &installed,
+         Err(anyhow::anyhow!("offline")),
+         |_, _, _| Ok(SUPPORTED_PHOENIX_VERSION.to_owned()),
+      );
+      assert_eq!(failed_banner.phoenix.degraded_subsystems, vec![
+         "sidebar_collapse".to_owned()
+      ]);
+      assert_eq!(
+         failed_banner.phoenix.status,
+         PhoenixCompatStatus::DegradedWaitingForPatch
+      );
+      assert!(
+         failed_banner
+            .phoenix
+            .settings_summary(None)
+            .contains("Sidebar Collapse")
+      );
+
+      let _ = fs::remove_dir_all(&root);
+   }
 }

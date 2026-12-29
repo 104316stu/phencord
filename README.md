@@ -47,9 +47,9 @@ Windows and Macs with Apple Silicon get everything below. Linux and Intel Macs g
 
 ## Plugins, themes and wallpapers
 
-### 141 plugins with the names you know
+### 142 plugins with the names you know
 
-Most of the plugins start and stop while Discord is running, and Phencord tells you when one needs a restart. All 141 built-in plugins work on at least one system, fully or partly.
+Most of the plugins start and stop while Discord is running, and Phencord tells you when one needs a restart. All 142 built-in plugins work on at least one system, fully or partly.
 
 - **FakeNitro** sends emoji and stickers from any server. Others see them as pictures.
 - **ShowHiddenChannels** lists channels you cannot open and shows who is in the voice channels. Channel names and messages stay hidden, because Discord does not send them.
@@ -89,7 +89,7 @@ Pick one of the seven built-in wallpaper themes on **User Settings > Phencord Se
 
 | | Windows | Mac, Apple Silicon | Mac, Intel | Linux |
 |---|:--:|:--:|:--:|:--:|
-| Plugins that do something today, of 141 | 141 | 140 | 69 | 50 |
+| Plugins that do something today, of 142 | 142 | 141 | 69 | 50 |
 | Themes | ✓ | ✓ | - | ✓ |
 | Wallpaper | ✓ | ✓ | - | - |
 

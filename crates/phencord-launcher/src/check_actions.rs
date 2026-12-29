@@ -176,6 +176,17 @@ pub(crate) fn format_menus_report(menus: &Result<MenuSigs, String>) -> String {
 pub(crate) fn print_extended_reports(report: &ScanReport) {
    print!("{}", format_actions_report(report.format, &report.actions));
    print!("{}", format_menus_report(&report.menus));
+   match &report.sidebar_collapse {
+      Ok(s) => {
+         println!(
+            "[OK]   sidebar_col  -> width={:#x}, end_drag={:#x}, rail={:#x}, border={}",
+            s.width_rva, s.end_drag_rva, s.rail_rva, s.border
+         );
+      },
+      Err(e) => {
+         println!("[SKIP] sidebar_col  -> {e}");
+      },
+   }
 }
 
 pub(crate) fn format_message_gates_report(mg: &MessageGateSigs) -> String {

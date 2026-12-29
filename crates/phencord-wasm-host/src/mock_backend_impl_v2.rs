@@ -62,6 +62,17 @@ impl MockHostBackend {
       self.with_state_mut(|s| slice_insert(&mut s.v2.ui_targets, p, t));
       Ok(())
    }
+   pub(super) fn v2_set_sidebar_collapsed(
+      &self,
+      p: &str,
+      collapsed: bool,
+   ) -> Result<(), HostError> {
+      self.with_state_mut(|s| {
+         s.v2.sidebar_collapse_calls.push((p.to_owned(), collapsed));
+         s.v2.sidebar_collapsed.insert(p.to_owned(), collapsed);
+      });
+      Ok(())
+   }
    pub(super) fn v2_set_ui_text_scopes(&self, p: &str, sc: &[UiTarget]) -> Result<(), HostError> {
       self.with_state_mut(|s| slice_insert(&mut s.v2.ui_text_scopes, p, sc));
       Ok(())

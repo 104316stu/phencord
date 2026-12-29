@@ -27,13 +27,16 @@ use crate::{
    locate_fakenitro::FakeNitroSigs,
    locate_gpui::GpuiSigs,
    locate_menus::MenuSigs,
-   locate_plugins::PluginHookSigs,
+   locate_plugins::{
+      PluginHookSigs,
+      SidebarCollapseSigs,
+   },
    locate_settings::SettingsSigs,
 };
 
 /// Increment whenever `ScanReport` fields or located values change so stale
 /// disk caches auto-refresh.
-pub const SCAN_SCHEMA_VERSION: u32 = 55;
+pub const SCAN_SCHEMA_VERSION: u32 = 56;
 
 pub(super) const ACCESS_EXPERIMENTS: &[&str] = &[
    "2026-11-phoenix-app-access",
@@ -94,24 +97,26 @@ pub struct GatewaySigs {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScanReport {
    #[serde(default)]
-   pub schema_version: u32,
-   pub format:         BinaryFormat,
-   pub arch:           Arch,
-   pub base_va:        u64,
-   pub text_size:      usize,
-   pub function_count: usize,
-   pub access_gate:    Result<AccessGateSigs, String>,
-   pub mana_theme:     Result<ManaThemeSigs, String>,
-   pub gateway:        Result<GatewaySigs, String>,
-   pub settings:       Result<SettingsSigs, String>,
-   pub gpui:           Result<GpuiSigs, String>,
-   pub fake_nitro:     Result<FakeNitroSigs, String>,
+   pub schema_version:   u32,
+   pub format:           BinaryFormat,
+   pub arch:             Arch,
+   pub base_va:          u64,
+   pub text_size:        usize,
+   pub function_count:   usize,
+   pub access_gate:      Result<AccessGateSigs, String>,
+   pub mana_theme:       Result<ManaThemeSigs, String>,
+   pub gateway:          Result<GatewaySigs, String>,
+   pub settings:         Result<SettingsSigs, String>,
+   pub gpui:             Result<GpuiSigs, String>,
+   pub fake_nitro:       Result<FakeNitroSigs, String>,
    #[serde(default = "default_missing_plugin_hooks")]
-   pub plugin_hooks:   Result<PluginHookSigs, String>,
+   pub plugin_hooks:     Result<PluginHookSigs, String>,
    #[serde(default = "default_missing_actions")]
-   pub actions:        Result<ActionSigs, String>,
+   pub actions:          Result<ActionSigs, String>,
    #[serde(default = "default_missing_menus")]
-   pub menus:          Result<MenuSigs, String>,
+   pub menus:            Result<MenuSigs, String>,
+   #[serde(default = "default_missing_sidebar_collapse")]
+   pub sidebar_collapse: Result<SidebarCollapseSigs, String>,
 }
 
 fn default_missing_plugin_hooks() -> Result<PluginHookSigs, String> {
@@ -124,6 +129,10 @@ fn default_missing_actions() -> Result<ActionSigs, String> {
 
 fn default_missing_menus() -> Result<MenuSigs, String> {
    Err("menus not scanned".to_owned())
+}
+
+fn default_missing_sidebar_collapse() -> Result<SidebarCollapseSigs, String> {
+   Err("sidebar collapse not scanned".to_owned())
 }
 
 pub(crate) fn find_code_refs(img: &BinaryImage<'_>, targets: &HashSet<u64>) -> Vec<CodeRef> {

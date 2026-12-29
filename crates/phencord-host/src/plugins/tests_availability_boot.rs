@@ -551,3 +551,73 @@ fn support_follows_the_scan_while_others_ask_for_it() {
    });
    assert_eq!(wrong, None);
 }
+
+#[test]
+fn channel_list_collapse_runtime_availability_tracks_platform_and_scan() {
+   const ID: &str = "channelListCollapse";
+   let _env = TestEnvGuard::acquire();
+   let full = ScanAvailability::all_present();
+
+   // Full scan on Windows x64 and Apple Silicon macOS -> Native with no notice.
+   for platform in [TargetPlatform::WINDOWS_X64, TargetPlatform::MACOS_ARM64] {
+      set_platform_for_tests(Some(platform));
+      set_runtime_scan_for_tests(Some(full));
+      assert_eq!(plugin_support(ID), PluginSupport::Native, "{platform:?}");
+      assert_eq!(plugin_partial_notice(ID), None, "{platform:?}");
+      assert_eq!(plugin_modal_notice(ID), None, "{platform:?}");
+
+      // Missing `sidebar_collapse` -> Native with single partial notice.
+      set_runtime_scan_for_tests(Some(ScanAvailability {
+         sidebar_collapse: false,
+         ..full
+      }));
+      assert_eq!(plugin_support(ID), PluginSupport::Native, "{platform:?}");
+      let (_, body) =
+         plugin_partial_notice(ID).expect("missing sidebar_collapse must show partial notice");
+      assert_eq!(
+         body
+            .matches("only the channel list itself is hidden")
+            .count(),
+         1,
+         "{platform:?}: {body}"
+      );
+
+      // Missing `ui_tap_display` -> UnavailableOnPlatform (Scan).
+      set_runtime_scan_for_tests(Some(ScanAvailability {
+         ui_tap_display: false,
+         ..full
+      }));
+      assert!(
+         plugin_support(ID).is_unavailable_on_platform(),
+         "{platform:?}: missing ui_tap_display must mark unavailable"
+      );
+
+      // Missing `ui_tap_div` -> UnavailableOnPlatform (Scan).
+      set_runtime_scan_for_tests(Some(ScanAvailability {
+         ui_tap_div: false,
+         ..full
+      }));
+      assert!(
+         plugin_support(ID).is_unavailable_on_platform(),
+         "{platform:?}: missing ui_tap_div must mark unavailable"
+      );
+   }
+
+   // Intel Mac lacks `ui_tap_div` today; Windows arm64 lacks `gpui` today.
+   for platform in [TargetPlatform::MACOS_X64, TargetPlatform::WINDOWS_ARM64] {
+      set_platform_for_tests(Some(platform));
+      set_runtime_scan_for_tests(Some(ScanAvailability {
+         ui_tap_div: false,
+         ..full
+      }));
+      assert!(
+         plugin_support(ID).is_unavailable_on_platform(),
+         "{platform:?}"
+      );
+   }
+
+   // Linux has no desktop OS hooks -> UnavailableOnPlatform (Os).
+   set_platform_for_tests(Some(TargetPlatform::LINUX_X64));
+   set_runtime_scan_for_tests(Some(full));
+   assert!(plugin_support(ID).is_unavailable_on_platform());
+}

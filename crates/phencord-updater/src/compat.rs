@@ -239,6 +239,7 @@ pub fn friendly_subsystem_name(raw: &str) -> &str {
       "system_badge" => "App Badge",
       "mac_notifications" => "Notifications",
       "open_in_app" => "Deep Links",
+      "sidebar_collapse" => "Sidebar Collapse",
       "sigscan" => "Signature Scan",
       other => other,
    }

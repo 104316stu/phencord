@@ -59,6 +59,8 @@ pub struct MockHostStateV2 {
    pub url_intercept:            BTreeMap<String, bool>,
    pub url_confirm_policies:     BTreeMap<String, UrlConfirmPolicy>,
    pub ui_targets:               BTreeMap<String, Vec<UiTarget>>,
+   pub sidebar_collapsed:        BTreeMap<String, bool>,
+   pub sidebar_collapse_calls:   Vec<(String, bool)>,
    pub ui_text_scopes:           BTreeMap<String, Vec<UiTarget>>,
    pub notified_views:           Vec<(String, u64)>,
    pub menu_contributors:        BTreeMap<String, Vec<MenuKind>>,
@@ -130,6 +132,7 @@ impl MockHostStateV2 {
       self.url_intercept.remove(plugin_id);
       self.url_confirm_policies.remove(plugin_id);
       self.ui_targets.remove(plugin_id);
+      self.sidebar_collapsed.remove(plugin_id);
       self.ui_text_scopes.remove(plugin_id);
       self.menu_contributors.remove(plugin_id);
       self.panel_snapshots.remove(plugin_id);

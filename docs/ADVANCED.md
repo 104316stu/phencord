@@ -202,7 +202,7 @@ git clone https://github.com/aerosstube/phencord.git
 cd phencord
 rustup target add wasm32-unknown-unknown
 
-cargo run --release -p phencord-wasm-build   # the 140 WebAssembly plugins
+cargo run --release -p phencord-wasm-build   # the 141 WebAssembly plugins
 cd target/wasm-plugins
 tar -czf phencord-plugins-wasm.tar.gz plugins-manifest.json *.wasm
 cd ../..
@@ -285,7 +285,7 @@ Build it and copy `brb.wasm` into Phencord's `plugins` folder. It appears on the
 cargo run --release -p phencord-wasm-build -- --plugin brb --out my-plugins
 ```
 
-A plugin gets only the permissions it lists in `needs`. Sign-in keys stay out of its reach: in the events from Discord, every field called `token` or ending in `_token` is empty. The [140 built-in WebAssembly plugins](../plugins/wasm) are the best examples, and [`wit/`](../wit) describes the whole interface.
+A plugin gets only the permissions it lists in `needs`. Sign-in keys stay out of its reach: in the events from Discord, every field called `token` or ending in `_token` is empty. The [141 built-in WebAssembly plugins](../plugins/wasm) are the best examples, and [`wit/`](../wit) describes the whole interface.
 
 ## Repository layout
 
@@ -305,6 +305,6 @@ A plugin gets only the permissions it lists in `needs`. Sign-in keys stay out of
 | `crates/phencord-processes` | Closes an open Discord Phoenix |
 | `crates/phencord-launcher` | The program `phencord` |
 | `crates/phencord-installer` | The installer window |
-| `plugins/` | `plugins/wasm/` with 140 plugins, `plugins/fakenitro/` |
+| `plugins/` | `plugins/wasm/` with 141 plugins, `plugins/fakenitro/` |
 
 [AGENTS.md](../AGENTS.md) goes deeper into how the parts work together.

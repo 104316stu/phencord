@@ -589,3 +589,60 @@ fn v2_host_imports_enforce_grants_timer_caps_and_deterministic_cleanup() {
       RestInterceptClass::UserProfile,
    );
 }
+
+#[test]
+fn v2_sidebar_collapsed_enforces_grant_tracks_ownership_and_cleans_up() {
+   // Without `UiTapLayout`, setting sidebar collapse is denied and records no
+   // ownership or backend state.
+   let (mut denied_state, denied_backend) = make_v2_state(&[], &[]);
+   assert_eq!(
+      host_ui_tap::Host::set_sidebar_collapsed(&mut denied_state, true),
+      Err(wt::HostError::PermissionDenied)
+   );
+   assert!(!denied_state.owned_v2.has_sidebar_collapsed);
+   assert!(denied_backend.snapshot().v2.sidebar_collapsed.is_empty());
+
+   // With `UiTapLayout`, collapsing marks ownership and `cleanup_resources()`
+   // clears it via `set_sidebar_collapsed(false)` plus `revoke`.
+   let (mut state, backend) = make_v2_state(&[], &[GrantV2::UiTapLayout]);
+   assert_eq!(
+      host_ui_tap::Host::set_sidebar_collapsed(&mut state, true),
+      Ok(())
+   );
+   assert!(state.owned_v2.has_sidebar_collapsed);
+   assert_eq!(
+      backend.snapshot().v2.sidebar_collapsed.get("v2Plugin"),
+      Some(&true)
+   );
+
+   state.cleanup_resources();
+   assert!(!state.owned_v2.has_sidebar_collapsed);
+   let snap = backend.snapshot();
+   assert!(!snap.v2.sidebar_collapsed.contains_key("v2Plugin"));
+   assert_eq!(snap.v2.sidebar_collapse_calls, vec![
+      ("v2Plugin".to_owned(), true),
+      ("v2Plugin".to_owned(), false),
+   ]);
+   assert!(snap.v2.revoked_v2_plugins.contains(&"v2Plugin".to_owned()));
+
+   // Dropping a live store state also triggers `OwnedResourcesV2::cleanup()`.
+   let (mut drop_state, drop_backend) = make_v2_state(&[], &[GrantV2::UiTapLayout]);
+   assert_eq!(
+      host_ui_tap::Host::set_sidebar_collapsed(&mut drop_state, true),
+      Ok(())
+   );
+   assert!(drop_state.owned_v2.has_sidebar_collapsed);
+   drop(drop_state);
+   let drop_snap = drop_backend.snapshot();
+   assert!(!drop_snap.v2.sidebar_collapsed.contains_key("v2Plugin"));
+   assert_eq!(drop_snap.v2.sidebar_collapse_calls, vec![
+      ("v2Plugin".to_owned(), true),
+      ("v2Plugin".to_owned(), false),
+   ]);
+   assert!(
+      drop_snap
+         .v2
+         .revoked_v2_plugins
+         .contains(&"v2Plugin".to_owned())
+   );
+}

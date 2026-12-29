@@ -25,7 +25,7 @@ use std::{
 use phencord_hook::HookError;
 
 /// Bounded retry backoff schedule (3.0 s total across 5 retries).
-pub(super) const RETRY_DELAYS_MS: [u64; 5] = [100, 200, 400, 800, 1_500];
+pub(crate) const RETRY_DELAYS_MS: [u64; 5] = [100, 200, 400, 800, 1_500];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct SyncOutcome {

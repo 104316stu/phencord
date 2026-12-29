@@ -36,7 +36,7 @@ mod mosaic_targets_hook;
 mod presence;
 mod presence_loop;
 mod relative_time_hook;
-#[forbid(unsafe_code)] mod retry;
+#[forbid(unsafe_code)] pub(crate) mod retry;
 mod shiki_hook;
 #[cfg(test)] mod shiki_hook_tests;
 mod spoiler_reveal;

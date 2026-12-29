@@ -359,7 +359,7 @@ pub(in crate::plugins) fn evaluate_id_caps(
                 );
          }
       }
-      if plugin_id == "hideAttachments" && !s.ui_tap_display {
+      if matches!(plugin_id, "hideAttachments" | "channelListCollapse") && !s.ui_tap_display {
          push_unique(&mut scan_missing, "the element display style offset");
       }
       if plugin_id == "plainFolderIcon" && !s.ui_tap_icons {
@@ -485,6 +485,13 @@ pub(in crate::plugins) fn evaluate_id_caps(
       if caps.contains(cap) && !check(s) {
          push_unique(&mut scan_missing, label);
       }
+   }
+
+   if plugin_id == "channelListCollapse" && !s.sidebar_collapse {
+      partial_notes.push(
+         "The sidebar collapse layout hooks were not found in this Discord build; only the channel list itself is hidden."
+            .to_owned(),
+      );
    }
 
    if !scan_missing.is_empty() {

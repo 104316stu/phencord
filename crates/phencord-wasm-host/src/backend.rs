@@ -240,6 +240,9 @@ pub trait HostBackend: Send + Sync {
    fn set_ui_targets(&self, _plugin_id: &str, _targets: &[UiTarget]) -> Result<(), HostError> {
       Err(HostError::Unavailable)
    }
+   fn set_sidebar_collapsed(&self, _plugin_id: &str, _collapsed: bool) -> Result<(), HostError> {
+      Err(HostError::Unavailable)
+   }
    fn set_ui_text_scopes(&self, _plugin_id: &str, _scopes: &[UiTarget]) -> Result<(), HostError> {
       Err(HostError::Unavailable)
    }

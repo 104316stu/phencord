@@ -13,6 +13,7 @@ pub struct ScanAvailability {
    pub ui_tap_div:                   bool,
    pub ui_tap_text:                  bool,
    pub ui_tap_display:               bool,
+   pub sidebar_collapse:             bool,
    pub ui_tap_listeners:             bool,
    pub ui_tap_icons:                 bool,
    pub nitro_premium_feature:        bool,
@@ -250,6 +251,7 @@ impl ScanAvailability {
          out.search_serializer = menus.has_search_serializer();
          out.motion_fade = menus.has_motion_fade();
       }
+      out.sidebar_collapse = report.sidebar_collapse.is_ok();
       out
    }
 
@@ -276,6 +278,7 @@ impl ScanAvailability {
          ui_tap_div:                   true,
          ui_tap_text:                  true,
          ui_tap_display:               true,
+         sidebar_collapse:             true,
          ui_tap_listeners:             true,
          ui_tap_icons:                 true,
          nitro_premium_feature:        true,

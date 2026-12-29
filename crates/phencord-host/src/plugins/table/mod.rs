@@ -1,4 +1,4 @@
-//! Offline 141-plugin availability table generator across Discord Phoenix
+//! Offline 142-plugin availability table generator across Discord Phoenix
 //! `phencord check --json` scan reports.
 
 mod catalog;
@@ -93,7 +93,7 @@ pub(crate) struct TargetSummary {
    pub(crate) settings_err: Option<String>,
 }
 
-/// One row of the 141-plugin availability table.
+/// One row of the 142-plugin availability table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PluginRow {
    pub(crate) id:       String,

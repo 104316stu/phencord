@@ -19,6 +19,7 @@ SCHEMA_V52 = 52
 SCHEMA_V53 = 53
 SCHEMA_V54 = 54
 SCHEMA_V55 = 55
+SCHEMA_V56 = 56
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -141,6 +142,8 @@ WINDOW_BACKGROUND_V53_FIELDS = {
     ("macho", "arm64"): _WINDOW_SWITCH_FIELDS,
     ("pe", "x64"): (*_WINDOW_SWITCH_FIELDS, "hwnd_off", "hide_base_layer_rva"),
 }
+
+SIDEBAR_COLLAPSE_V56_FIELDS = ("width_rva", "end_drag_rva", "rail_rva")
 
 PLUGIN_HOOKS_REQUIRED_INTS = (
     "sound_cmd_send_rva", "call_idle_poll_rva", "gateway_dispatch_rva",

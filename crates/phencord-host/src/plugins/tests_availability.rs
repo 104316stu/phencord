@@ -145,17 +145,17 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
       state_offset: 8,
    };
    ScanReport {
-      schema_version: phencord_sigscan::SCAN_SCHEMA_VERSION,
-      format:         BinaryFormat::Pe,
-      arch:           Arch::X64,
-      base_va:        0x0001_4000_0000,
-      text_size:      1024,
-      function_count: 10,
-      access_gate:    Ok(AccessGateSigs {
+      schema_version:   phencord_sigscan::SCAN_SCHEMA_VERSION,
+      format:           BinaryFormat::Pe,
+      arch:             Arch::X64,
+      base_va:          0x0001_4000_0000,
+      text_size:        1024,
+      function_count:   10,
+      access_gate:      Ok(AccessGateSigs {
          evaluator_rvas:      vec![0x100],
          matched_experiments: vec![],
       }),
-      mana_theme:     Ok(ManaThemeSigs {
+      mana_theme:       Ok(ManaThemeSigs {
          mana_theme_ref_rvas:   vec![0x200],
          active_theme_rva:      Some(0x210),
          global_theme_rva:      Some(0x220),
@@ -166,15 +166,15 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
          semantic_tag1_offset:  0x40,
          semantic_anchor_count: 2,
       }),
-      gateway:        Ok(GatewaySigs {
+      gateway:          Ok(GatewaySigs {
          socket_adopt_rvas:      vec![0x300],
          dispatch_observer_rvas: vec![0x310],
       }),
-      settings:       Ok(SettingsSigs {
+      settings:         Ok(SettingsSigs {
          icons: Some(SettingsIcons::default()),
          ..SettingsSigs::default()
       }),
-      gpui:           Ok(GpuiSigs {
+      gpui:             Ok(GpuiSigs {
          div_interactivity_rva: Some(0x350),
          hitbox_is_hovered_rva: Some(0x3A0),
          button_icon_off: Some(0x312),
@@ -207,7 +207,7 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
          }),
          ..GpuiSigs::default()
       }),
-      fake_nitro:     Ok(FakeNitroSigs {
+      fake_nitro:       Ok(FakeNitroSigs {
          has_premium_feature_rva: Some(0x400),
          build_user_caps_rva: Some(0x410),
          can_stream_core_rva: Some(0x414),
@@ -226,7 +226,7 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
          trigger_typing_rva: Some(0x470),
          ..FakeNitroSigs::default()
       }),
-      plugin_hooks:   Ok(PluginHookSigs {
+      plugin_hooks:     Ok(PluginHookSigs {
          sound_cmd_send_rva: Some(0x500),
          call_idle_poll_rva: Some(0x510),
          gateway_dispatch_rva: Some(0x520),
@@ -323,8 +323,14 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
          },
          ..PluginHookSigs::default()
       }),
-      actions:        Ok(sample_action_sigs_full()),
-      menus:          Ok(super::tests_availability_menus::sample_menu_sigs_full()),
+      actions:          Ok(sample_action_sigs_full()),
+      menus:            Ok(super::tests_availability_menus::sample_menu_sigs_full()),
+      sidebar_collapse: Ok(phencord_sigscan::SidebarCollapseSigs {
+         width_rva:    0x900,
+         end_drag_rva: 0x910,
+         rail_rva:     0x920,
+         border:       1.0,
+      }),
    }
 }
 

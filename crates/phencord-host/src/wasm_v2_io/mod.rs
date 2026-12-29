@@ -21,6 +21,12 @@ pub(crate) mod ui_table;
 
 #[cfg(test)] mod tests;
 
+/// `sidebar_collapse` has hooks to attach or a window to draw again.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn mark_sidebar_collapse_dirty() {
+   deferred::mark_io_dirty(deferred::IO_DIRTY_SIDEBAR_COLLAPSE);
+}
+
 /// Reserved `ui_tap::listen` plugin slot identifying listeners attached by
 /// WASM v0.2 plugins (never collides with native registry indices).
 pub(crate) const WASM_UI_PLUGIN_SLOT: usize = u32::MAX as usize;
@@ -45,6 +51,7 @@ pub(crate) use backend::{
    request_visible_channel,
    rest_send,
    set_picker_send_policy,
+   set_sidebar_collapsed,
    set_ui_targets,
    set_ui_text_scopes,
    set_upload_filename_callback,
