@@ -276,6 +276,8 @@ fn parent_levels(mut target: UiTarget) -> (UiTarget, usize) {
 pub(super) struct Learned {
    hits:  HashMap<u64, Vec<Hit>>,
    order: VecDeque<u64>,
+   /// What was recorded since [`Self::take_seen`], known before or not.
+   seen:  Vec<(u64, Hit)>,
 }
 
 impl Learned {
@@ -286,6 +288,7 @@ impl Learned {
    /// Records that the element with `key` contains elements matching `hits`.
    /// Returns `true` when something new was learned.
    pub(super) fn learn(&mut self, key: u64, hits: &[Hit]) -> bool {
+      self.seen.extend(hits.iter().map(|&hit| (key, hit)));
       let known = self.hits.entry(key).or_default();
       let before = known.len();
       for hit in hits {
@@ -307,9 +310,26 @@ impl Learned {
       true
    }
 
+   pub(super) fn take_seen(&mut self) -> Vec<(u64, Hit)> {
+      std::mem::take(&mut self.seen)
+   }
+
+   /// The element with `key` no longer contains what `hit` is for.
+   pub(super) fn forget(&mut self, key: u64, hit: Hit) {
+      let Some(known) = self.hits.get_mut(&key) else {
+         return;
+      };
+      known.retain(|&h| h != hit);
+      if known.is_empty() {
+         self.hits.remove(&key);
+         self.order.retain(|&k| k != key);
+      }
+   }
+
    pub(super) fn clear(&mut self) {
       self.hits.clear();
       self.order.clear();
+      self.seen.clear();
    }
 }
 

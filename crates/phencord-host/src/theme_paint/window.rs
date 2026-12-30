@@ -133,6 +133,11 @@ impl Screen {
       self.scale * self.rem / 16.0
    }
 
+   /// How much larger than usual Discord's zoom shows everything.
+   pub(crate) fn zoom(self) -> f32 {
+      self.rem / 16.0
+   }
+
    /// The nearest place between two pixels, in points like `at`.
    pub(crate) fn between_pixels(self, at: f32) -> f32 {
       (at * self.scale).round() / self.scale

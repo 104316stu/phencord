@@ -364,7 +364,8 @@ pub(crate) fn build_row() -> Option<RawAnyElement> {
       return None;
    }
    let b = Builder::new(SYMBOLS.get()?);
-   Some(b.div_into_any(row(&b, is_shown())))
+   let zoom = crate::theme_paint::Screen::now().map_or(1.0, |screen| screen.zoom());
+   Some(b.div_into_any(row(&b, is_shown(), zoom)))
 }
 
 fn clock(b: &Builder, px: f32, color: Hsla) -> RawDiv {
@@ -395,23 +396,24 @@ fn icon(b: &Builder, name: &'static str, px: f32, color: Hsla) -> Option<RawDiv>
 /// and then never notice the mouse on it.
 const FAINT: f32 = 0.01;
 
-/// A row like those of Discord above the direct messages.
-fn row(b: &Builder, selected: bool) -> RawDiv {
+/// A row like those of Discord above the direct messages, which grow with its
+/// `zoom`.
+fn row(b: &Builder, selected: bool, zoom: f32) -> RawDiv {
    let row = b.style_div(b.raw_div(), |s| {
-      s.size(gpui_frac(1.0), gpui_px(38.0));
+      s.size(gpui_frac(1.0), gpui_px(38.0 * zoom));
       s.cursor(CURSOR_POINTER);
    });
    let row = b.label(row, "History");
    let row = if selected {
       let bg = Some(b.pal.item_bg_active);
-      b.push_div(row, row_content(b, b.pal.item_text_active, bg))
+      b.push_div(row, row_content(b, b.pal.item_text_active, bg, zoom))
    } else {
       // An icon takes no other colour under the mouse, so the whole content is
       // there twice.
-      let idle = row_content(b, b.pal.text_muted, None);
+      let idle = row_content(b, b.pal.text_muted, None, zoom);
       let idle = b.hover(idle, "pc-history-idle", |s| s.opacity(0.0));
       let bg = Some(b.pal.item_bg_hover);
-      let lit = b.style_div(row_content(b, b.pal.item_text_hover, bg), |s| {
+      let lit = b.style_div(row_content(b, b.pal.item_text_hover, bg, zoom), |s| {
          s.opacity(FAINT);
       });
       let lit = b.hover(lit, "pc-history-lit", |s| s.opacity(1.0));
@@ -420,27 +422,31 @@ fn row(b: &Builder, selected: bool) -> RawDiv {
    // 40 below the row above, as Discord's.
    let slot = b.style_div(b.raw_div(), |s| {
       s.width(gpui_frac(1.0));
-      s.padding(1.0, 0.0, 0.0, 8.0);
+      s.padding(zoom, 0.0, 0.0, 8.0 * zoom);
    });
    b.push_div(slot, b.on_click_action(row, Action::HistoryOpen))
 }
 
 /// The icon and the name, over all of the row.
-fn row_content(b: &Builder, color: Hsla, bg: Option<Hsla>) -> RawDiv {
+fn row_content(b: &Builder, color: Hsla, bg: Option<Hsla>, zoom: f32) -> RawDiv {
    let content = b.style_div(b.flex(b.raw_div()), |s| {
       s.position(POSITION_ABSOLUTE);
       s.inset(0.0, 0.0, 0.0, 0.0);
       s.size(gpui_frac(1.0), gpui_frac(1.0));
-      s.padding(0.0, 8.0, 0.0, 8.0);
-      s.gap(12.0, 0.0);
+      s.padding(0.0, 8.0 * zoom, 0.0, 8.0 * zoom);
+      s.gap(12.0 * zoom, 0.0);
       s.align_items(ALIGN_CENTER);
-      s.corner_radii(8.0, 8.0, 8.0, 8.0);
+      let corner = 8.0 * zoom;
+      s.corner_radii(corner, corner, corner, corner);
       if let Some(bg) = bg {
          s.bg(bg);
       }
    });
-   let content = b.push_div(content, clock(b, 20.0, color));
-   b.push_div(content, b.text_line("History", 16.0, Some(500.0), color))
+   let content = b.push_div(content, clock(b, 20.0 * zoom, color));
+   b.push_div(
+      content,
+      b.text_line("History", 16.0 * zoom, Some(500.0), color),
+   )
 }
 
 #[cfg(test)]

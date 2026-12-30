@@ -20,6 +20,7 @@ use std::{
 
 mod deleted_bar;
 mod frames;
+mod moved;
 mod own;
 mod reply;
 mod slots;
@@ -37,6 +38,7 @@ use frames::{
    resolve_child_index,
    wrapper_depths,
 };
+use moved::PopGuard;
 use phencord_themes::ElementRules;
 use slots::ChildSlots;
 pub(super) use text_detour::text_model_detour;
@@ -88,18 +90,21 @@ const CLOSURE_GLOBAL_ID: usize = 2;
 
 /// A `Div` whose layout is in progress on this thread.
 struct Frame {
-   inter:     *mut u8,
+   inter:      *mut u8,
    /// The `Div`'s `GlobalElementId`, live while its layout runs; `None` without
    /// an element id.
-   path:      Option<IdPath>,
+   path:       Option<IdPath>,
    /// Depth of `Window::element_id_stack` when this `Div` entered (`0` if
    /// unavailable). Never caches a raw pointer into the stack because
    /// `SmallVec` can spill or reallocate across `orig`.
-   stack_len: usize,
+   stack_len:  usize,
    /// Identity across frames, for `ParentOf` (see [`element_key`]).
-   key:       u64,
-   meta:      FrameMeta,
-   slots:     ChildSlots,
+   key:        u64,
+   /// Whether `key` comes from an id of its own.
+   is_named:   bool,
+   containers: moved::Containers,
+   meta:       FrameMeta,
+   slots:      ChildSlots,
 }
 
 impl HasMeta for Frame {
@@ -169,17 +174,6 @@ fn theme_rules() -> Option<Arc<ElementRules>> {
    })
 }
 
-/// Pops the frame pushed for a `Div` once its layout returned (or unwound).
-struct PopGuard;
-
-impl Drop for PopGuard {
-   fn drop(&mut self) {
-      STACK.with_borrow_mut(|s| {
-         s.pop();
-      });
-   }
-}
-
 pub(super) unsafe extern "C-unwind" fn div_layout_detour(
    window: *mut c_void,
    image_cache: *const c_void,
@@ -246,6 +240,8 @@ unsafe fn before_div_with(
             path: None,
             stack_len: 0,
             key: 0,
+            is_named: false,
+            containers: moved::Containers::default(),
             meta: FrameMeta::pseudo(),
             slots: ChildSlots::empty(),
          });
@@ -596,12 +592,16 @@ unsafe fn before_div_with(
          }
       }
    }
+   let is_named = id.is_some();
+   let containers = moved::enter(key, is_named);
    STACK.with_borrow_mut(|s| {
       s.push(Frame {
          inter,
          path,
          stack_len,
          key,
+         is_named,
+         containers,
          meta,
          slots,
       })
