@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -69,8 +70,10 @@ from phoenix_report_fields import (
     SCHEMA_V53,
     SCHEMA_V54,
     SCHEMA_V55,
+    SCHEMA_V56,
     SECTIONS,
     SETTINGS_REQUIRED_INTS,
+    SIDEBAR_COLLAPSE_V56_FIELDS,
     THEME_P2_FONT_FIELDS,
     THEME_P2_NODE_FIELDS,
     THEME_P2_PAINT_FIELDS,
@@ -352,6 +355,36 @@ def validate_plugin_hooks(
     validate_wave3(ph, expect, schema_int, errors, allow_missing)
 
 
+def validate_sidebar_collapse(
+    report: dict[str, Any],
+    expect: dict[str, Any],
+    errors: list[str],
+    allow_missing: frozenset[str] = frozenset(),
+) -> None:
+    sc = report.get("sidebar_collapse")
+    is_elf = expect["format"] == "elf"
+    if isinstance(sc, dict) and isinstance(sc.get("Ok"), dict):
+        ok = sc["Ok"]
+        require_fields(ok, SIDEBAR_COLLAPSE_V56_FIELDS, "sidebar_collapse", errors, allow_missing)
+        border = ok.get("border")
+        if (
+            isinstance(border, bool)
+            or not isinstance(border, (int, float))
+            or not math.isfinite(border)
+            or border <= 0
+        ):
+            errors.append(f"sidebar_collapse.border must be a positive finite number, got {border!r}")
+    elif is_elf:
+        if not (isinstance(sc, dict) and isinstance(sc.get("Err"), str) and sc["Err"]):
+            errors.append(f"sidebar_collapse must be Ok or Err(str) on elf, got {sc!r}")
+    elif "sidebar_collapse" in allow_missing and isinstance(sc, dict) and isinstance(sc.get("Err"), str):
+        return
+    else:
+        errors.append(
+            f"section sidebar_collapse failed: {sc.get('Err') if isinstance(sc, dict) else repr(sc)}"
+        )
+
+
 def validate_report(
     report: dict[str, Any], target: str, expect: dict[str, Any], exact_schema_version: int | None = None
 ) -> tuple[list[str], str]:
@@ -418,6 +451,8 @@ def validate_report(
     if schema_int >= SCHEMA_V55 and "settings" in ok_sections:
         if not is_pos_int(ok_sections["settings"].get("host_state_drop_rva")):
             errors.append("settings.host_state_drop_rva is missing or not a positive integer")
+    if schema_int >= SCHEMA_V56:
+        validate_sidebar_collapse(report, expect, errors, allow_missing)
     fn_count = 0
     if "fake_nitro" in ok_sections:
         fn = ok_sections["fake_nitro"]

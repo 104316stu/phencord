@@ -472,3 +472,34 @@ fn mock_host_v2_refresh_grants_media_command_and_redacted_music_debug() {
    assert!(!dbg.contains("super-secret-api-key"));
    assert!(dbg.contains("<redacted>"));
 }
+
+#[test]
+fn mock_host_v2_sidebar_collapsed_enforces_grant_and_resets_on_clear() {
+   let mut denied = crate::testing::MockHostV2::empty();
+   assert_eq!(
+      denied.set_sidebar_collapsed(true),
+      Err(HostError::PermissionDenied)
+   );
+   assert!(!denied.sidebar_collapsed);
+   assert!(denied.sidebar_collapse_calls.is_empty());
+   assert_eq!(denied.permission_denials_v2, vec![
+      "set_sidebar_collapsed".to_owned()
+   ]);
+
+   let mut host = crate::testing::MockHostV2::new([], [GrantV2::UiTapLayout]);
+   host.set_sidebar_collapsed(true).unwrap();
+   assert!(host.sidebar_collapsed);
+   assert_eq!(host.sidebar_collapse_calls, vec![true]);
+
+   host.clear_registered_resources();
+   assert!(!host.sidebar_collapsed);
+
+   host.sidebar_collapse_unavailable = true;
+   assert_eq!(
+      host.set_sidebar_collapsed(true),
+      Err(HostError::Unavailable)
+   );
+   assert!(!host.sidebar_collapsed);
+   host.clear_registered_resources();
+   assert!(host.sidebar_collapse_unavailable);
+}

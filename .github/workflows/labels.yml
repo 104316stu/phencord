@@ -1,0 +1,53 @@
+name: Labels
+
+# Keeps the labels of open pull requests right. What they mean is in CONTRIBUTING.md, how they are chosen in
+# scripts/pr_labels.py.
+# `pull_request_target` runs with the rights of this repository, because a run for a fork could not write labels
+# otherwise. So nothing in this file may check out, build or run what is in the pull request.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
+  # A review ends with a comment that sums it up.
+  issue_comment:
+    types: [created, edited]
+  workflow_run:
+    workflows: [CI, Conventions]
+    types: [completed]
+  # After a merge other pull requests may conflict.
+  push:
+    branches: [main]
+  # Nobody tells us when a comment on a line is resolved.
+  schedule:
+    - cron: "41 */3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# No `concurrency` here. GitHub cancels a waiting run when the next one comes, and the pull request would show it as a
+# check that did not pass. Runs may overlap instead, the script looks again after it has written.
+
+jobs:
+  labels:
+    name: labels
+    if: >-
+      github.repository == 'aerosstube/phencord' &&
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request && github.event.issue.state == 'open')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: write
+      statuses: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Put the labels right
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: python3 -B scripts/pr_labels.py --repo "$GITHUB_REPOSITORY" --pull "$PULL"

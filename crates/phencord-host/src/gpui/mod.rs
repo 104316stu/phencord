@@ -13,6 +13,7 @@ mod callbacks;
 #[forbid(unsafe_code)] mod chat_modal;
 #[forbid(unsafe_code)] mod dispatch;
 #[forbid(unsafe_code)] mod dispatch_async;
+#[forbid(unsafe_code)] mod dispatch_look;
 mod file_img;
 pub(crate) mod live_div;
 #[forbid(unsafe_code)] pub(crate) mod lost_message;

@@ -275,6 +275,8 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
 
    let page_anchors = locate_pages::PageAnchors::collect(img);
    page_anchors.extend_targets(&mut all_targets);
+   let sidebar_collapse_anchors = locate_plugins::SidebarCollapseAnchors::collect(img);
+   sidebar_collapse_anchors.extend_targets(&mut all_targets);
 
    let refs = find_code_refs(img, &all_targets);
 
@@ -533,6 +535,11 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
       actions,
       menus,
       pages: page_anchors.locate(img, &refs),
+      sidebar_collapse: locate_plugins::locate_sidebar_collapse_from_refs(
+         img,
+         &sidebar_collapse_anchors,
+         &refs,
+      ),
    }
 }
 

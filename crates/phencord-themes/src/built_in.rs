@@ -77,6 +77,10 @@ pub static BUILT_IN: [BuiltInTheme; 12] = [
    theme!("above-the-clouds", "above-the-clouds.webp"),
    theme!("new-year", "new-year.webp", decorations: [
       "light.webp",
+      "shade.webp",
+      "shade-light.webp",
+      "shade-side.webp",
+      "shade-side-light.webp",
       "garland.webp",
       "garland-light.webp",
       "hat.webp",
@@ -111,10 +115,23 @@ pub fn built_in(file: &str) -> Option<&'static BuiltInTheme> {
 
 #[cfg(test)]
 mod tests {
+   use phencord_backdrop::{
+      DecodedImage,
+      picture::decode_picture_bytes,
+   };
+
    use super::*;
-   use crate::css::{
-      ThemeMode,
-      parse_theme_sheet,
+   use crate::{
+      Color,
+      css::{
+         ModeSheet,
+         ThemeMode,
+         parse_theme_sheet,
+      },
+      elements::{
+         RuleTarget,
+         SegmentKind,
+      },
    };
 
    #[test]
@@ -212,6 +229,103 @@ mod tests {
                   );
                }
             }
+         }
+      }
+   }
+
+   /// What the theme puts behind the text of the element `id`.
+   fn shade_behind(sheet: &ModeSheet, id: &str) -> String {
+      sheet
+         .elements
+         .rules
+         .iter()
+         .rfind(|rule| {
+            let last = rule.selector.segments.last().map(|segment| &segment.kind);
+            rule.selector.target == RuleTarget::Before
+               && matches!(last, Some(SegmentKind::Id(own)) if own.matches(id))
+         })
+         .and_then(|rule| rule.style.content_image.clone())
+         .unwrap_or_else(|| panic!("nothing lies behind the text of {id}"))
+   }
+
+   /// The colors of a picture in squares as high as a line of small text.
+   fn squares(picture: &DecodedImage) -> Vec<[f32; 3]> {
+      const SIDE: usize = 24;
+      let (width, height) = (picture.width as usize, picture.height as usize);
+      let mut squares = Vec::new();
+      for y in (0..=height - SIDE).step_by(SIDE) {
+         for x in (0..=width - SIDE).step_by(SIDE) {
+            let mut sum = [0.0; 3];
+            for row in y..y + SIDE {
+               let start = (row * width + x) * 4;
+               for pixel in picture.rgba[start..start + SIDE * 4].as_chunks::<4>().0 {
+                  (0..3).for_each(|i| sum[i] += f32::from(pixel[i]));
+               }
+            }
+            squares.push(sum.map(|sum| sum / (SIDE * SIDE) as f32));
+         }
+      }
+      squares
+   }
+
+   /// The sweater has bright figures. Where lines begin, the shades have to
+   /// calm it down so far that quiet text keeps most of the contrast it has
+   /// without a wallpaper. They have the color of the window itself, so without
+   /// one nobody sees them.
+   #[test]
+   fn quiet_text_of_new_year_stands_out_from_the_sweater() {
+      let theme = built_in(NEW_YEAR).expect("the theme");
+      let sheet = parse_theme_sheet(theme.css, theme.file, None, &Default::default());
+      let picture = |path: &str| {
+         let mut files = theme.wallpaper.iter().chain(theme.decorations);
+         let file = files.find(|file| file.path == path).expect("a file");
+         decode_picture_bytes(file.bytes).expect("a picture")
+      };
+      for mode in [ThemeMode::Dark, ThemeMode::Light] {
+         let colors = &sheet.for_mode(mode).semantic_colors;
+         let backdrop = sheet.backdrop_for(mode);
+         let sweater = squares(&picture(backdrop.image.as_deref().expect("a wallpaper")));
+         let shows: f32 = 1.0 - backdrop.opacity.expect("an opacity");
+         let text = colors["text-muted"];
+         // The channel list has fewer layers of the window under it than the
+         // rest, the powers are those of `theme_paint/backdrop.rs`.
+         for (id, surface, layers) in [
+            ("sidebar-nav", "background-base-lowest", 0.75),
+            ("chat-messages", "background-base-lower", 1.0),
+            ("member-list", "background-base-lower", 1.0),
+            ("friends-main", "background-base-lower", 1.0),
+            ("friends-active-now", "background-base-lower", 1.0),
+         ] {
+            let surface = colors[surface];
+            let shade = picture(&shade_behind(sheet.for_mode(mode), id));
+            let own = [surface.r, surface.g, surface.b];
+            assert!(
+               shade
+                  .rgba
+                  .as_chunks::<4>()
+                  .0
+                  .iter()
+                  .all(|pixel| pixel[..3] == own),
+               "{mode:?} {id} has a shade in another color than the window"
+            );
+            let shows = shows.powf(layers) * (1.0 - f32::from(shade.rgba[3]) / 255.0);
+            let mut ratios: Vec<f32> = sweater
+               .iter()
+               .map(|square| {
+                  let [r, g, b] = [0, 1, 2].map(|i| {
+                     (square[i] * shows + f32::from(own[i]) * (1.0 - shows)).round() as u8
+                  });
+                  text.contrast_ratio(Color { r, g, b, ..surface })
+               })
+               .collect();
+            ratios.sort_by(f32::total_cmp);
+            // A few stitches of the brightest yarn may be brighter.
+            let ratio = ratios[ratios.len() / 20];
+            let least = 4.5_f32.max(text.contrast_ratio(surface) * 0.72);
+            assert!(
+               ratio >= least,
+               "{mode:?} {id} has {ratio:.2}, not {least:.2}"
+            );
          }
       }
    }

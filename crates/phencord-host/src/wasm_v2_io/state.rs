@@ -547,6 +547,7 @@ pub(crate) fn is_menu_contributor_active(plugin_id: &str, kind: MenuKind) -> boo
 /// Deterministically revokes every v0.2 UI/menu/composer/REST registration and
 /// cancels all in-flight requests owned by `plugin_id`.
 pub(crate) fn revoke_plugin(plugin_id: &str) {
+   crate::sidebar_collapse::clear_plugin(plugin_id);
    super::http_fetch::revoke_http_plugin(plugin_id);
    let (prev_combined, combined, had_ui) = {
       let mut st = lock_state();

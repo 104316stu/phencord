@@ -1,3 +1,5 @@
+<!-- Open it against `main`, with one problem per pull request and a title like `fix(plugins): ...`. The labels are added automatically. See CONTRIBUTING.md for what happens next. -->
+
 Closes #
 
 ## Problem
@@ -22,4 +24,4 @@ Closes #
 
 ## Verification
 
-<!-- Concrete proof that the change works: test/check results (`./scripts/check-file-lines.sh`, `cargo +nightly fmt --all -- --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`), live benchmarks or Discord Phoenix logs, and screenshots or video for UI changes. "Tests pass" alone is not evidence. -->
+<!-- Concrete proof that the change works: test/check results (`./scripts/check-file-lines.sh`, `cargo +nightly fmt --all -- --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`), live benchmarks or Discord Phoenix logs, and screenshots or video for UI changes. Name the system and the version of Discord you tested it on. "Tests pass" alone is not evidence. -->

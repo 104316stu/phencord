@@ -47,6 +47,9 @@ mod relative_time;
 #[cfg(test)] mod relative_time_tests;
 mod server_hints;
 #[cfg(test)] mod server_hints_tests;
+mod sidebar_collapse;
+mod sidebar_collapse_decode;
+#[cfg(test)] mod sidebar_collapse_tests;
 mod sticker_pick;
 mod stream_clips;
 #[cfg(test)] mod stream_clips_tests;
@@ -140,6 +143,14 @@ pub use server_hints::{
    MAX_MEMBER_ROWS,
    TOOLTIP_GUILD_OFF,
    TOOLTIP_PAUSED_OFF,
+};
+pub(crate) use sidebar_collapse::{
+   SidebarCollapseAnchors,
+   locate_sidebar_collapse_from_refs,
+};
+pub use sidebar_collapse::{
+   SidebarCollapseSigs,
+   locate_sidebar_collapse,
 };
 pub(crate) use taskbar_badge::anchor_vas as taskbar_badge_anchor_vas;
 pub use telemetry::{

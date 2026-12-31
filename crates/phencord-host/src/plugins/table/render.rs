@@ -1,4 +1,4 @@
-//! Markdown and JSON formatters for the 150-plugin availability table.
+//! Markdown and JSON formatters for the 151-plugin availability table.
 
 #![forbid(unsafe_code)]
 
@@ -29,7 +29,7 @@ pub(crate) fn render_json(table: &AvailabilityTable) -> Result<String, String> {
    Ok(text)
 }
 
-/// Renders a concise summary plus the full 150-plugin matrix in Markdown for
+/// Renders a concise summary plus the full 151-plugin matrix in Markdown for
 /// GitHub step summaries and artifacts.
 pub(crate) fn render_markdown(table: &AvailabilityTable) -> String {
    let mut out = String::new();

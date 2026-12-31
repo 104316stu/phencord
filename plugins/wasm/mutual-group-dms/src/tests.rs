@@ -136,7 +136,10 @@ fn tracks_group_dms_renders_profile_list_and_navigates_via_menu() {
    );
    for (id, bot) in [(self_id, false), (alice, true)] {
       h.dispatch_rest_intercept(&profile(id, bot, 200));
-      assert_eq!(told(&h), json!({ "person": id, "count": 0, "from": 0, "groups": [] }));
+      assert_eq!(
+         told(&h),
+         json!({ "person": id, "count": 0, "from": 0, "groups": [] })
+      );
    }
 
    // Context menu lists mutual Group DMs and navigates safely on click.

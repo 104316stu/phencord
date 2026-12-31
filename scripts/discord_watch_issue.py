@@ -22,6 +22,7 @@ SCAN_SECTIONS = (
     "plugin_hooks",
     "actions",
     "menus",
+    "sidebar_collapse",
 )
 
 LABEL_NAME = "discord-update"

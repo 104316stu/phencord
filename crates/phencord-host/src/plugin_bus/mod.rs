@@ -50,7 +50,7 @@ mod own_text;
 mod presence;
 mod presence_loop;
 mod relative_time_hook;
-#[forbid(unsafe_code)] mod retry;
+#[forbid(unsafe_code)] pub(crate) mod retry;
 #[forbid(unsafe_code)] pub(crate) mod server_hints;
 #[cfg_attr(
    not(all(target_os = "windows", target_arch = "x86_64")),

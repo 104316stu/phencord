@@ -311,7 +311,8 @@ fn clear_focus_locked(st: &mut InputState) -> (bool, bool, Option<PendingThemePa
    st.theme_param_orig = None;
    st.select_all = false;
    HAS_FOCUS.store(false, Ordering::Release);
-   let flush_cfg = was_focused && !matches!(
+   let flush_cfg = was_focused
+      && !matches!(
          prev_field,
          Some(InputField::PluginSearch | InputField::HistorySearch)
       );

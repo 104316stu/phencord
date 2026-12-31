@@ -62,8 +62,8 @@ use std::sync::{
 };
 
 pub(crate) use listen::{
-   decode_click_event,
    clicks,
+   decode_click_event,
    is_right_button,
    stop_propagation,
 };

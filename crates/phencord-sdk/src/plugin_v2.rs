@@ -93,6 +93,9 @@ pub trait HostApiV2: HostApi {
    fn set_ui_targets(&mut self, _targets: &[UiTarget]) -> Result<(), HostError> {
       Err(HostError::Unavailable)
    }
+   fn set_sidebar_collapsed(&mut self, _collapsed: bool) -> Result<(), HostError> {
+      Err(HostError::Unavailable)
+   }
    fn set_ui_text_scopes(&mut self, _scopes: &[UiTarget]) -> Result<(), HostError> {
       Err(HostError::Unavailable)
    }

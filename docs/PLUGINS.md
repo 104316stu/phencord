@@ -2,7 +2,7 @@
 
 [Install Phencord](../README.md#install) · [Manual](ADVANCED.md)
 
-Phencord comes with 150 built-in plugins, and each of them works on at least one system. [FakeNitro](#emoji-stickers-and-gifs) and [NoTrack](#privacy) are on by default. All the others stay off until you turn them on in **User Settings > Phencord Settings > Plugins**. Most start right away, and Phencord tells you when one needs a restart. Discord draws some things once and keeps them, so if a message looks the same after you turn a plugin on or off, open another channel and come back. If that is not enough, restart Discord.
+Phencord comes with 151 built-in plugins, and each of them works on at least one system. [FakeNitro](#emoji-stickers-and-gifs) and [NoTrack](#privacy) are on by default. All the others stay off until you turn them on in **User Settings > Phencord Settings > Plugins**. Most start right away, and Phencord tells you when one needs a restart. Discord draws some things once and keeps them, so if a message looks the same after you turn a plugin on or off, open another channel and come back. If that is not enough, restart Discord.
 
 Names and ideas come from [Vencord](https://github.com/Vendicated/Vencord), so a plugin you know from there has the same name here. These versions are written in Rust for Phoenix, and some do less than the original. The list says what each one does **here**.
 
@@ -24,7 +24,7 @@ A few Vencord plugins are missing because Discord now does the same on its own, 
 
 | | Windows | Mac, Apple Silicon | Mac, Intel | Linux |
 |---|:--:|:--:|:--:|:--:|
-| Plugins that do something useful today | 150 | 140 | 66 | 50 |
+| Plugins that do something useful today | 151 | 141 | 66 | 50 |
 
 ✓ works, *part* partly works, - does not work there. Windows and Linux here mean standard 64-bit PCs. On Windows on ARM and Linux on ARM, Phencord has no settings pages yet, so plugins cannot be turned on there.
 
@@ -138,6 +138,7 @@ The list was written from the code of each plugin and checked against Discord 2.
 | Plugin | What it does | Windows | Apple Silicon | Intel Mac | Linux |
 |---|---|:--:|:--:|:--:|:--:|
 | **BetterFolders** | Closes the other server folders when you open one. *There is no separate folder sidebar.* | ✓ | ✓ | ✓ | ✓ |
+| **ChannelListCollapse** | Collapses the channel list of a server with a button or a shortcut, and remembers it for each server | ✓ | ✓ | - | - |
 | **ForceOwnerCrown** | Force the owner crown next to usernames even if the server is large. | ✓ | ✓ | - | - |
 | **KeepCurrentChannel** | Reopens your last channel when Discord starts or you switch accounts | ✓ | ✓ | - | - |
 | **MemberCount** | Shows the number of online members, total members, and users in voice channels on the server in the member list and tooltip. | ✓ | ✓ | - | - |

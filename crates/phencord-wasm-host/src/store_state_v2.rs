@@ -105,6 +105,7 @@ pub(crate) struct OwnedResourcesV2 {
    pub has_url_intercept:         bool,
    pub has_url_confirm_policy:    bool,
    pub has_ui_targets:            bool,
+   pub has_sidebar_collapsed:     bool,
    pub has_ui_text_scopes:        bool,
    pub has_menu_contributors:     bool,
    pub panels:                    BTreeSet<String>,
@@ -173,6 +174,7 @@ impl OwnedResourcesV2 {
       self.has_url_intercept
          || self.has_url_confirm_policy
          || self.has_ui_targets
+         || self.has_sidebar_collapsed
          || self.has_ui_text_scopes
          || self.has_menu_contributors
          || !self.panels.is_empty()
@@ -211,6 +213,9 @@ impl OwnedResourcesV2 {
       }
       if std::mem::take(&mut self.has_ui_targets) {
          let _ = backend.set_ui_targets(plugin_id, &[]);
+      }
+      if std::mem::take(&mut self.has_sidebar_collapsed) {
+         let _ = backend.set_sidebar_collapsed(plugin_id, false);
       }
       if std::mem::take(&mut self.has_ui_text_scopes) {
          let _ = backend.set_ui_text_scopes(plugin_id, &[]);

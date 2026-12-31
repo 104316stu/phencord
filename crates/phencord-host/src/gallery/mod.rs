@@ -1,12 +1,13 @@
-//! What hangs on the Themes page: Phencord's own themes, the user's theme files
-//! and the pictures in the backgrounds folder that are no theme yet. A picture
-//! becomes one as soon as somebody picks it.
+//! What hangs on the Themes page: Discord's own look, Phencord's themes, the
+//! user's theme files and the pictures in the backgrounds folder that are no
+//! theme yet. A picture becomes one as soon as somebody picks it.
 //!
 //! The cards are drawn once in the background and kept in `cache/theme-cards`.
 
 pub(crate) mod board;
 mod from_picture;
 mod look;
+mod own;
 #[cfg(test)] mod tests;
 
 use std::{
@@ -42,6 +43,7 @@ use anyhow::{
    Result,
    bail,
 };
+use own::own_entries;
 use phencord_backdrop::picture;
 use phencord_common::{
    PhencordPaths,
@@ -55,7 +57,6 @@ use phencord_themes::{
    built_in::{
       BUILT_IN,
       BuiltInTheme,
-      NEW_YEAR,
       built_in,
    },
    css::{
@@ -105,6 +106,8 @@ pub(crate) struct Entry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
+   /// Discord's own look, no theme and no wallpaper.
+   Default,
    Theme,
    /// A picture in the backgrounds folder that no theme uses.
    Picture,
@@ -149,34 +152,11 @@ pub(crate) fn entries(paths: &PhencordPaths, mode: ThemeMode, refresh: fn()) -> 
       .read()
       .unwrap_or_else(PoisonError::into_inner)
       .clone()
-      .unwrap_or_else(|| Arc::new(own_themes(supports_wallpaper, crate::holiday::is_now())))
-}
-
-fn own_themes(supports_wallpaper: bool, holidays: bool) -> Vec<Entry> {
-   let mut themes: Vec<Entry> = BUILT_IN
-      .iter()
-      .map(|theme| {
-         Entry {
-            file:  theme.file.to_owned(),
-            name:  title(theme.file, &parse_theme_header(theme.css).0),
-            group: if supports_wallpaper && theme.wallpaper.is_some() {
-               Group::Wallpapers
-            } else {
-               Group::Colors
-            },
-            kind:  Kind::Theme,
-         }
-      })
-      .collect();
-   // Around New Year everybody looks for this one.
-   if holidays {
-      themes.sort_by_key(|theme| theme.file != NEW_YEAR);
-   }
-   themes
+      .unwrap_or_else(|| Arc::new(own_entries(supports_wallpaper, crate::holiday::is_now())))
 }
 
 pub(crate) fn list_for(paths: &PhencordPaths, supports_wallpaper: bool) -> Vec<Entry> {
-   let mut list = own_themes(supports_wallpaper, crate::holiday::is_now());
+   let mut list = own_entries(supports_wallpaper, crate::holiday::is_now());
    let mut used: HashSet<String> = BUILT_IN
       .iter()
       .flat_map(|theme| {
@@ -450,6 +430,7 @@ fn plan_for(
    let mut key = DefaultHasher::new();
    (CARD_VERSION, mode == ThemeMode::Light, supports_wallpaper).hash(&mut key);
    let (look, wallpaper) = match entry.kind {
+      Kind::Default => (look::of_discord(mode), None),
       Kind::Theme => {
          let css = read_theme(paths, &entry.file)?;
          css.hash(&mut key);

@@ -1,4 +1,4 @@
-//! Unit tests and CI entrypoint for the 150-plugin availability table.
+//! Unit tests and CI entrypoint for the 151-plugin availability table.
 
 #![forbid(unsafe_code)]
 
@@ -89,9 +89,9 @@ fn full_report_with_wave3() -> ScanReport {
 }
 
 #[test]
-fn catalog_matches_all_150_plugins_and_docs_promises() {
+fn catalog_matches_all_151_plugins_and_docs_promises() {
    let catalog = load_catalog_from(&repo_root()).expect("catalog must load");
-   assert_eq!(catalog.len(), 150);
+   assert_eq!(catalog.len(), 151);
    let count_for = |tid: &str| {
       catalog
          .iter()
@@ -102,8 +102,8 @@ fn catalog_matches_all_150_plugins_and_docs_promises() {
          })
          .count()
    };
-   assert_eq!(count_for("win-x64"), 150);
-   assert_eq!(count_for("osx-arm64"), 140);
+   assert_eq!(count_for("win-x64"), 151);
+   assert_eq!(count_for("osx-arm64"), 141);
    assert_eq!(count_for("osx-x64"), 66);
    assert_eq!(count_for("linux-x64"), 50);
 }
@@ -123,16 +123,16 @@ fn full_reports_satisfy_win_x64_and_osx_arm64_promises_and_catch_regressions() {
       (TARGETS[0], full.clone()),
       (TARGETS[1], mac.clone()),
    ]);
-   assert_eq!(table.plugin_count, 150);
+   assert_eq!(table.plugin_count, 151);
    assert!(
       table.promised_failures.is_empty(),
       "unexpected promised failures on full reports: {:?}",
       table.promised_failures
    );
-   assert_eq!(table.targets[0].works + table.targets[0].partly, 150);
+   assert_eq!(table.targets[0].works + table.targets[0].partly, 151);
    // Nine of them find their places on a Mac too, but nobody has tried them
-   // there, so `docs/PLUGINS.md` promises only 140.
-   assert_eq!(table.targets[1].works + table.targets[1].partly, 149);
+   // there, so `docs/PLUGINS.md` promises only 141.
+   assert_eq!(table.targets[1].works + table.targets[1].partly, 150);
    let xso = table
       .plugins
       .iter()
@@ -185,12 +185,89 @@ fn full_reports_satisfy_win_x64_and_osx_arm64_promises_and_catch_regressions() {
    // Markdown & JSON rendering round-trip cleanly.
    let json_text = render_json(&regressed).expect("json");
    let parsed: AvailabilityTable = serde_json::from_str(&json_text).expect("round-trip json");
-   assert_eq!(parsed.plugin_count, 150);
+   assert_eq!(parsed.plugin_count, 151);
    assert_eq!(parsed.promised_failures, regressed.promised_failures);
    let md = render_markdown(&regressed);
    assert!(md.contains("Promised plugins broken"));
    assert!(md.contains("ShikiCodeblocks"));
    assert!(md.contains("ImageZoom"));
+}
+
+#[test]
+fn channel_list_collapse_is_partly_without_host_sidebar_collapse() {
+   let catalog = load_catalog_from(&repo_root()).expect("catalog must load");
+   let plugin = catalog
+      .iter()
+      .find(|p| p.id == "channelListCollapse")
+      .expect("channelListCollapse row");
+   let eval = |report: &ScanReport, platform: TargetPlatform| {
+      let scan = ScanAvailability::from_report(report);
+      evaluate_plugin(plugin, platform, &scan, &ExtraScan::from_report(report))
+   };
+
+   let report = full_report_with_wave3();
+   assert_eq!(
+      eval(&report, TargetPlatform::WINDOWS_X64),
+      PluginStatus::Works
+   );
+   assert_eq!(
+      eval(&report, TargetPlatform::MACOS_ARM64),
+      PluginStatus::Works
+   );
+   assert!(matches!(
+      eval(&report, TargetPlatform::LINUX_X64),
+      PluginStatus::Broken { .. }
+   ));
+
+   // Without `sidebar_collapse` scan results, both Windows x64 and macOS arm64
+   // degrade to `Partly` with a single (non-duplicated) limitation sentence.
+   let mut no_collapse = report.clone();
+   no_collapse.sidebar_collapse = Err("signature not found".to_owned());
+   for platform in [TargetPlatform::WINDOWS_X64, TargetPlatform::MACOS_ARM64] {
+      match eval(&no_collapse, platform) {
+         PluginStatus::Partly { reason } => {
+            assert_eq!(
+               reason
+                  .matches("only the channel list itself is hidden")
+                  .count(),
+               1,
+               "{platform:?}: expected single limitation sentence, got: {reason}"
+            );
+         },
+         other => panic!("{platform:?}: expected Partly without sidebar_collapse, got {other:?}"),
+      }
+   }
+
+   // Without `gpui.style.display`, `UiOp::Hide` cannot work -> `Broken`.
+   let mut no_display = report.clone();
+   no_display
+      .gpui
+      .as_mut()
+      .unwrap()
+      .style
+      .as_mut()
+      .unwrap()
+      .display = None;
+   for platform in [TargetPlatform::WINDOWS_X64, TargetPlatform::MACOS_ARM64] {
+      assert!(
+         matches!(eval(&no_display, platform), PluginStatus::Broken { .. }),
+         "{platform:?}: expected Broken without gpui.style.display"
+      );
+   }
+
+   // Intel Mac lacks `gpui.ui_tap` and Windows arm64 lacks `gpui`.
+   let mut no_ui_tap = report.clone();
+   no_ui_tap.gpui.as_mut().unwrap().div_interactivity_rva = None;
+   assert!(matches!(
+      eval(&no_ui_tap, TargetPlatform::MACOS_X64),
+      PluginStatus::Broken { .. }
+   ));
+   let mut no_gpui = report;
+   no_gpui.gpui = Err("gpui missing".to_owned());
+   assert!(matches!(
+      eval(&no_gpui, TargetPlatform::WINDOWS_ARM64),
+      PluginStatus::Broken { .. }
+   ));
 }
 
 /// Takes away the places in Discord that a grant of a plugin stands for.

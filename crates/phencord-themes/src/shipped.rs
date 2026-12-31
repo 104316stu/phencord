@@ -52,12 +52,25 @@ pub static SHIPPED: Versions<'static> = &[
    ("themes/new-year.theme.css", &[
       "746dd64d2c8197e3af032386530a23a06e5f9bd5cc2cc8c6d66543538838ec1f",
       "0c165ba322c758d210fe9ac362fac3d1e73a1633c94c0bc647bb005189ddca46",
+      "1b98ca6b6d6a1b359428a67ca3bad76ececfcb4f1aa557d3bf30aac0b0c522e1",
    ]),
    ("backgrounds/new-year.webp", &[
       "a576a9f470008ad3c4baca4f43ba9b0a03a25a636a6e3c57a7e4cb752ab259a4",
    ]),
    ("backgrounds/new-year/light.webp", &[
       "702585267b6d30d1f122c3aaeb3d2a3988d5da5beeb0dc9de948056753beeee3",
+   ]),
+   ("backgrounds/new-year/shade.webp", &[
+      "0da52503eb3cb5434f78f34c0782142b0e6cec7fb11632b8fadbb016e9b2a66f",
+   ]),
+   ("backgrounds/new-year/shade-light.webp", &[
+      "3a1335f74da94326c49d0e35b87946ff380fa5678f680449986d13082dcdffed",
+   ]),
+   ("backgrounds/new-year/shade-side.webp", &[
+      "9794c40360a5b146123a345f863353c3841a6aa65fbc9ae6751b5df3b736b3cb",
+   ]),
+   ("backgrounds/new-year/shade-side-light.webp", &[
+      "44a5496a99e1fe8e9820c56835b4c48049874200fb8db5b7d8f8f45ef07d871c",
    ]),
    ("backgrounds/new-year/garland.webp", &[
       "a17c7b23593c8568e90c075c156fb2570e79c966355ac7d275e9e9eeb4519aa0",
