@@ -225,6 +225,60 @@ fn before_div_distinguishes_unnamed_siblings_by_ordinal_for_learned_containers()
    );
 }
 
+/// Lays out a `Div` called "root" with one unnamed child for each of `rows`,
+/// which has the wanted element in it or not.
+fn lay_out_rows(rows: &[bool]) {
+   let mut root = make_div(Some("root"), None, rows.len());
+   let _root = enter(&mut root);
+   for &has_target in rows {
+      let mut row = make_div(None, None, 1);
+      let _row = enter(&mut row);
+      if has_target {
+         let mut target = make_div(Some("target-child"), None, 0);
+         drop(enter(&mut target));
+      }
+   }
+}
+
+#[test]
+fn a_container_that_moves_is_forgotten_at_its_old_place() {
+   const INNER: UiTarget = UiTarget::Id("target-child");
+   const CONTAINER: UiTarget = UiTarget::ParentOf(&INNER);
+
+   let _g = crate::ui_tap::refresh::tests::setup_with_theme_lock(Some(true), Some(true));
+   let plugins = vec![UiPlugin {
+      index:       1,
+      id:          "parent-of-test",
+      targets:     &[CONTAINER],
+      text_scopes: &[],
+   }];
+   *TABLE.write().unwrap_or_else(PoisonError::into_inner) =
+      Some(Arc::new(Table::new(plugins, Arc::default())));
+   GENERATION.fetch_add(1, Ordering::AcqRel);
+   STACK.with_borrow_mut(Vec::clear);
+   LOCAL.with_borrow_mut(|l| l.learned = Default::default());
+   let root = id_key("root", None);
+   let known = || {
+      LOCAL.with_borrow(|l| [1, 2, 3].map(|place| l.learned.get(path_key(root, place)).is_some()))
+   };
+
+   lay_out_rows(&[true]);
+   assert_eq!(known(), [true, false, false]);
+   // Something new stands before it.
+   lay_out_rows(&[false, true]);
+   assert_eq!(known(), [false, true, false], "known at the old place");
+   lay_out_rows(&[true, false]);
+   assert_eq!(known(), [true, false, false], "known where it was before");
+   // Nothing tells that it has moved when it is nowhere.
+   lay_out_rows(&[false]);
+   assert_eq!(known(), [true, false, false]);
+   // There may be more than one.
+   for _ in 0..2 {
+      lay_out_rows(&[true, false, true]);
+      assert_eq!(known(), [true, false, true]);
+   }
+}
+
 #[test]
 fn window_id_stack_reads_inline_and_heap_smallvec_and_rejects_corrupt_len() {
    use crate::ui_tap::raw::IdPath;
