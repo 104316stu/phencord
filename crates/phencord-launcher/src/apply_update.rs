@@ -11,6 +11,11 @@
 #[path = "apply_update_relaunch.rs"] mod relaunch;
 #[path = "apply_update_wasm.rs"] pub(crate) mod wasm;
 
+#[cfg(target_os = "macos")]
+use std::process::{
+   Command,
+   Stdio,
+};
 use std::{
    fs::{
       self,
