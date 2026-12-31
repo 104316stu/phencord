@@ -265,6 +265,20 @@ pub(crate) fn no_track_blocks_crash_reports(cfg: &PhencordConfig) -> bool {
    !cfg.plugin_setting_bool("noTrack", "enableSentry", false)
 }
 
+/// Health state reported at boot. Disabled plugins attach no hooks, and an
+/// unsupported platform or unknown Discord build is not a failure.
+fn sidebar_collapse_boot_state(report: &ScanReport) -> (HookState, String) {
+   match &report.sidebar_collapse {
+      Ok(_) => {
+         (
+            HookState::Skipped,
+            "hooks attach when a plugin asks for a collapse".to_owned(),
+         )
+      },
+      Err(e) => (HookState::Skipped, e.clone()),
+   }
+}
+
 pub(crate) fn bootstrap_entry() {
    if !boot_gate::is_host_process() {
       return;
@@ -377,6 +391,12 @@ pub(crate) fn bootstrap_entry() {
 
    // Phase 2 (synchronous, before Discord spawns UI threads): install native
    // User Settings & live ManaTheme hooks.
+   if let Ok(sigs) = &report.sidebar_collapse {
+      crate::sidebar_collapse::init(base_live, sigs);
+   }
+   let (sidebar_state, sidebar_detail) = sidebar_collapse_boot_state(&report);
+   log::info!("sidebar_collapse: {sidebar_detail}");
+   health::set_subsystem("sidebar_collapse", sidebar_state, sidebar_detail);
    match &report.settings {
       // SAFETY: `base_live`, `s`, and `report.gpui` were verified against the
       // live image.
@@ -544,7 +564,9 @@ pub(crate) fn bootstrap_entry() {
 
          // Background update check -> drives Discord-style interactive update
          // popup and periodic 6-hour / wake checks.
-         self_update::start_background_updater(paths, upd_cfg);
+         self_update::start_background_updater(paths.clone(), upd_cfg);
+         #[cfg(target_os = "macos")]
+         self_update::forget_dead_permissions(&paths);
       });
 }
 
@@ -562,6 +584,41 @@ mod tests {
    use serde_json::json;
 
    use super::*;
+
+   #[test]
+   fn sidebar_collapse_boot_state_is_never_failed() {
+      let code = [0u8; 64];
+      let image = BinaryImage {
+         format:          BinaryFormat::MachO,
+         arch:            Arch::Arm64,
+         base_va:         0x1_0000_0000,
+         slide:           0,
+         text:            Section {
+            name:       "__text".to_owned(),
+            va:         0x1_0000_4000,
+            bytes:      &code,
+            executable: true,
+         },
+         rodata:          Vec::new(),
+         data:            Vec::new(),
+         function_starts: vec![0x1_0000_4000],
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+         build_id:        None,
+      };
+      let mut report = locate_all(&image);
+      let (state, _) = sidebar_collapse_boot_state(&report);
+      assert!(matches!(state, HookState::Skipped));
+
+      report.sidebar_collapse = Ok(phencord_sigscan::SidebarCollapseSigs {
+         width_rva:    1,
+         end_drag_rva: 2,
+         rail_rva:     3,
+         border:       1.0,
+      });
+      let (state, _) = sidebar_collapse_boot_state(&report);
+      assert!(matches!(state, HookState::Skipped));
+   }
 
    #[test]
    fn stored_signatures_replace_the_scan() {

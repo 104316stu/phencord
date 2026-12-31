@@ -67,9 +67,9 @@ It is built on version 0.3.13 of the main project and adds this on Windows:
 
 ## Plugins, themes and wallpapers
 
-### 150 plugins with the names you know
+### 151 plugins with the names you know
 
-Most of the plugins start and stop while Discord is running, and Phencord tells you when one needs a restart. All 150 built-in plugins work on at least one system, fully or partly.
+Most of the plugins start and stop while Discord is running, and Phencord tells you when one needs a restart. All 151 built-in plugins work on at least one system, fully or partly.
 
 - **FakeNitro** sends emoji and stickers from any server. Others see them as pictures.
 - **ShowHiddenChannels** lists channels you cannot open and shows who is in the voice channels. Channel names and messages stay hidden, because Discord does not send them.
@@ -96,7 +96,7 @@ The `.theme.css` files made for Vencord and BetterDiscord work too. Put one into
 
 ### Custom wallpapers
 
-Pick one of the seven built-in wallpaper themes on **User Settings > Phencord Settings > Themes**, or click **Add a picture** under **Yours** to turn your own image into a theme. Below the cards, **Wallpaper** lets you toggle **Show the wallpaper** and adjust **How much the window hides**, **Shade on the picture**, **Blur** and **Size** for each theme separately. Settings and menus stay solid and easy to read. This needs Windows or a Mac with Apple Silicon. While windows of several accounts are open, the picture is hidden.
+Pick one of the seven built-in wallpaper themes on **User Settings > Phencord Settings > Themes**, or click **Add a picture** under **Yours** to turn your own image into a theme. **Default**, the first card, brings back Discord's own look. Below the cards, **Wallpaper** lets you toggle **Show the wallpaper** and adjust **How much the window hides**, **Shade on the picture**, **Blur** and **Size** for each theme separately. Settings and menus stay solid and easy to read. This needs Windows or a Mac with Apple Silicon. While windows of several accounts are open, the picture is hidden.
 
 ### All of it without a restart
 
@@ -109,7 +109,7 @@ Pick one of the seven built-in wallpaper themes on **User Settings > Phencord Se
 
 | | Windows | Mac, Apple Silicon | Mac, Intel | Linux |
 |---|:--:|:--:|:--:|:--:|
-| Plugins that do something today, of 150 | 150 | 140 | 66 | 50 |
+| Plugins that do something today, of 151 | 151 | 141 | 66 | 50 |
 | Themes | ✓ | ✓ | - | ✓ |
 | Wallpaper | ✓ | ✓ | - | - |
 
@@ -176,7 +176,7 @@ curl -fsSL https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/in
 The files are not signed, because a certificate costs money every year. This is what you will see.
 
 - **Windows** says "Windows protected your PC". Click **More info**, then **Run anyway**. If Smart App Control is on, Windows does not run unsigned programs at all.
-- **macOS** says that it cannot check the app for malware. Allow it in **System Settings > Privacy & Security > Open Anyway**, or use the terminal command above. Later macOS asks for your Mac password, because Phencord signs the changed Discord with a key of its own, named privateKey. Discord would not start otherwise. Click **Always Allow**. macOS gets the password, not Phencord.
+- **macOS** says that it cannot check the app for malware. Allow it in **System Settings > Privacy & Security > Open Anyway**, or use the terminal command above. Later macOS asks for your Mac password, because Phencord signs the changed Discord with a key of its own, named privateKey. Discord would not start otherwise. Click **Always Allow**. macOS gets the password, not Phencord. When you update Discord from inside Discord, it takes your sign-in along and macOS asks nothing. After an update with the installer, macOS asks once more, because the new Discord has to open what the old one kept in your keychain.
 - **Linux** needs you to run `chmod +x` on the downloaded file first. It also needs a graphics driver that supports Vulkan. If the window cannot open, the terminal command prints three more commands that finish the installation without it.
 
 Do not turn off your antivirus for Phencord. If it complains, do not run the file.

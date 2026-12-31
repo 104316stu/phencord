@@ -61,6 +61,7 @@ pub use macos_plist::ensure_macos_bundle_identity;
 #[cfg(target_os = "macos")]
 pub use macos_sign::{
    MacosSignMode,
+   has_signing_key,
    sign_macos_bundle,
    sign_macos_bundle_existing_only,
    sign_macos_dylib_preserve_identity,

@@ -1,5 +1,6 @@
 //! The wall on the Themes page. Every theme is a picture that hangs on a nail,
-//! one click puts it on and another one takes it off.
+//! one click puts it on and another one takes it off. The first one is
+//! Discord's own look.
 
 use phencord_backdrop::card::{
    CARD_HEIGHT,
@@ -69,7 +70,7 @@ const GROUPS: [(Group, &str, &str); 3] = [
    (
       Group::Wallpapers,
       "With a wallpaper",
-      "Click a picture to put it on, click it again to take it off.",
+      "Click a picture to put it on. Default brings back Discord's own look.",
    ),
    (Group::Colors, "Colors only", ""),
    (
@@ -99,7 +100,7 @@ pub(super) fn gallery_plan<'a>(
    if !supports_wallpaper {
       let mut sections = vec![GallerySection {
          title:         "Colors only",
-         note:          "",
+         note:          "Default brings back Discord's own look.",
          entries:       entries
             .iter()
             .filter(|e| matches!(e.group, Group::Wallpapers | Group::Colors))
@@ -170,8 +171,7 @@ pub(super) fn render_gallery(
          s.margin(0.0, 0.0, 0.0, -PICTURE.x);
       });
       for entry in section.entries {
-         let is_on =
-            entry.kind == Kind::Theme && cfg.active_theme.as_deref() == Some(entry.file.as_str());
+         let is_on = is_on(entry, cfg, shown.as_ref());
          wall = b.push_div(wall, picture(b, entry, is_on));
       }
       if section.show_add_card {
@@ -187,6 +187,16 @@ pub(super) fn render_gallery(
    b.push_div(root, files(b))
 }
 
+/// Whether Discord looks like the card. A picture that was chosen for all
+/// themes also hangs there without one, and that is not Discord's own look.
+fn is_on(entry: &Entry, cfg: &PhencordConfig, wallpaper: Option<&BackdropConfig>) -> bool {
+   match entry.kind {
+      Kind::Default => cfg.active_theme.is_none() && !wallpaper.is_some_and(|own| own.enabled),
+      Kind::Theme => cfg.active_theme.as_deref() == Some(entry.file.as_str()),
+      Kind::Picture => false,
+   }
+}
+
 /// Whether the theme in use lays snow on parts of the window.
 pub(super) fn should_show_lying_snow_row() -> bool {
    ThemeEngine::global()
@@ -194,12 +204,16 @@ pub(super) fn should_show_lying_snow_row() -> bool {
       .is_some_and(|rules| rules.has_snow_effect())
 }
 
-fn picture(b: &Builder, entry: &Entry, is_on: bool) -> RawDiv {
-   let action = match entry.kind {
+fn click_on(entry: &Entry) -> Action {
+   match entry.kind {
+      Kind::Default => Action::WearDefault,
       Kind::Theme => Action::WearTheme(entry.file.clone()),
       Kind::Picture => Action::WearPicture(entry.file.clone()),
-   };
-   let mut frame = hanging(b, &entry.file, action);
+   }
+}
+
+fn picture(b: &Builder, entry: &Entry, is_on: bool) -> RawDiv {
+   let mut frame = hanging(b, &entry.file, click_on(entry));
    if is_on {
       frame = b.push_div(frame, ring(b));
       frame = b.push_div(frame, check(b));
@@ -567,6 +581,12 @@ mod tests {
    fn sample_entries(include_user_theme: bool) -> Vec<Entry> {
       let mut entries = vec![
          Entry {
+            file:  "default".to_owned(),
+            name:  "Default".to_owned(),
+            group: Group::Wallpapers,
+            kind:  Kind::Default,
+         },
+         Entry {
             file:  "new-year.theme.css".to_owned(),
             name:  "New Year".to_owned(),
             group: Group::Wallpapers,
@@ -603,9 +623,10 @@ mod tests {
       assert!(!plan.show_wallpaper);
       assert_eq!(plan.sections.len(), 1);
       assert_eq!(plan.sections[0].title, "Colors only");
-      assert_eq!(plan.sections[0].note, "");
+      assert!(plan.sections[0].note.starts_with("Default "));
       assert!(!plan.sections[0].show_add_card);
-      assert_eq!(plan.sections[0].entries.len(), 2);
+      assert_eq!(plan.sections[0].entries.len(), 3);
+      assert_eq!(plan.sections[0].entries[0].kind, Kind::Default);
       assert!(
          plan
             .sections
@@ -631,7 +652,61 @@ mod tests {
       assert!(supported.show_wallpaper);
       assert_eq!(supported.sections.len(), 3);
       assert_eq!(supported.sections[0].title, "With a wallpaper");
+      assert_eq!(supported.sections[0].entries[0].kind, Kind::Default);
       assert!(supported.sections[2].show_add_card);
       assert!(!gallery_plan(&with_user, true, false).show_wallpaper);
+   }
+
+   /// The files that are marked as on.
+   fn on<'a>(
+      entries: &'a [Entry],
+      theme: Option<&str>,
+      wallpaper: Option<&BackdropConfig>,
+   ) -> Vec<&'a str> {
+      let cfg = PhencordConfig {
+         active_theme: theme.map(str::to_owned),
+         ..Default::default()
+      };
+      entries
+         .iter()
+         .filter(|entry| is_on(entry, &cfg, wallpaper))
+         .map(|entry| entry.file.as_str())
+         .collect()
+   }
+
+   #[test]
+   fn a_click_does_what_the_kind_of_the_card_asks_for() {
+      let clicks: Vec<Action> = sample_entries(false).iter().map(click_on).collect();
+      assert_eq!(clicks, [
+         Action::WearDefault,
+         Action::WearTheme("new-year.theme.css".to_owned()),
+         Action::WearTheme("midnight.theme.css".to_owned()),
+         Action::WearPicture("sunset.png".to_owned()),
+      ]);
+   }
+
+   #[test]
+   fn default_is_on_only_without_a_theme_and_a_wallpaper() {
+      let entries = sample_entries(true);
+      let picture = |enabled| {
+         BackdropConfig {
+            enabled,
+            image: Some("backgrounds/cat.png".to_owned()),
+            ..Default::default()
+         }
+      };
+      let (hangs, hidden) = (picture(true), picture(false));
+      assert_eq!(on(&entries, None, None), ["default"]);
+      assert_eq!(on(&entries, None, Some(&hidden)), ["default"]);
+      // Discord's own colors on somebody's picture are not its own look.
+      assert!(on(&entries, None, Some(&hangs)).is_empty());
+      for wallpaper in [None, Some(&hangs), Some(&hidden)] {
+         assert_eq!(on(&entries, Some("midnight.theme.css"), wallpaper), [
+            "midnight.theme.css"
+         ]);
+      }
+      // A picture is no theme yet, and the theme that was on is gone.
+      assert!(on(&entries, Some("sunset.png"), None).is_empty());
+      assert!(on(&entries, Some("gone.theme.css"), None).is_empty());
    }
 }

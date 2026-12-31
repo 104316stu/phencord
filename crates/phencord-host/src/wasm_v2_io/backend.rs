@@ -109,6 +109,15 @@ pub(crate) fn set_ui_targets(plugin_id: &str, targets: &[UiTarget]) -> Result<()
    Ok(())
 }
 
+/// Collapses or restores the outer channel sidebar column for `plugin_id`.
+pub(crate) fn set_sidebar_collapsed(plugin_id: &str, collapsed: bool) -> Result<(), HostError> {
+   if crate::sidebar_collapse::set_collapsed(plugin_id, collapsed) {
+      Ok(())
+   } else {
+      Err(HostError::Unavailable)
+   }
+}
+
 /// Replaces declarative UI text scopes owned by `plugin_id`.
 pub(crate) fn set_ui_text_scopes(plugin_id: &str, scopes: &[UiTarget]) -> Result<(), HostError> {
    if scopes.len() > MAX_UI_TEXT_SCOPES {

@@ -23,7 +23,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      # A pull request from a fork becomes one commit with its title (CONTRIBUTING.md), so only the title has to be right.
       - name: Check branch name
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
@@ -44,6 +46,7 @@ jobs:
           sh scripts/check-git-conventions.sh subject "$PR_TITLE"
 
       - name: Check commit messages (Conventional Commits)
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}

@@ -109,6 +109,7 @@ def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int =
         "settings": {"Ok": settings}, "gpui": {"Ok": gpui},
         "fake_nitro": {"Ok": fill(cpr.FAKE_NITRO_FIELDS, 9000)},
         "plugin_hooks": {"Ok": ph}, "actions": {"Ok": actions}, "menus": {"Ok": menus},
+        "sidebar_collapse": {"Ok": {"width_rva": 9100, "end_drag_rva": 9101, "rail_rva": 9102, "border": 1.0}},
     }
 
 
@@ -134,4 +135,5 @@ def make_elf_report(cpr: Any, schema: int, wave3_fields: tuple[str, ...]) -> dic
     act["store"] = {k: None for k in cpr.ACTIONS_STORE_FIELDS}
     act["ops"] = {k: None for k in cpr.ACTIONS_OPS_FIELDS}
     rep["actions"]["Ok"] = act
+    rep["sidebar_collapse"] = {"Err": "sidebar_collapse: width function called by Workspace::render not found"}
     return rep

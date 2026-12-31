@@ -87,6 +87,7 @@ pub use locate_plugins::{
    PARSE_KIND_OFF,
    PluginHookSigs,
    PresenceLoopSigs,
+   SidebarCollapseSigs,
    TOOLTIP_GUILD_OFF,
    TOOLTIP_PAUSED_OFF,
    Wave3HookSigs,

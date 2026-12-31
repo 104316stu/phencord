@@ -37,6 +37,18 @@ pub(super) fn eval_ui_and_fallback_rules(
       && (platform.os != TargetOs::Windows || scan.shell_execute_slots);
 
    match plugin.id.as_str() {
+      "channelListCollapse" => {
+         if !scan.ui_tap_div {
+            push_unique(missing, "the UI layout tap hook");
+         }
+         if !scan.ui_tap_display {
+            push_unique(missing, "the element display style offset");
+         }
+         if !platform.has_desktop_os_hooks() {
+            push_unique(missing, "an OS keyboard hook");
+         }
+         true
+      },
       "vencordToolbox" => {
          if !platform.has_desktop_os_hooks() {
             push_unique(missing, "desktop clipboard and toast support");

@@ -451,13 +451,10 @@ impl PluginV2 for HideAttachments {
       self.note_view(msg, node.view_id, true);
       if self.is_hidden(msg) {
          self.log_kind(cx, node);
-         let is_box = node.matched_target_idx == TARGET_EMBED
-            && node.id_name.as_deref() == Some(EMBED_BOX);
+         let is_box =
+            node.matched_target_idx == TARGET_EMBED && node.id_name.as_deref() == Some(EMBED_BOX);
          if (node.child_count == 1 || is_box) && self.says_hidden(msg, node) {
-            let mut ops: Vec<UiOp> = (0..node.child_count)
-               .rev()
-               .map(UiOp::RemoveChild)
-               .collect();
+            let mut ops: Vec<UiOp> = (0..node.child_count).rev().map(UiOp::RemoveChild).collect();
             ops.push(UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(
                UiTextSpec {
                   text:         "Media Hidden".to_owned(),

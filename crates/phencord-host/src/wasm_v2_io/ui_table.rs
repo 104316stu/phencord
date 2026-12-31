@@ -318,10 +318,7 @@ static PUBLISHED: Mutex<Option<(Targets, Targets)>> = Mutex::new(None);
 /// unless the targets are the same. What was learned about the elements of
 /// Discord is lost with a new generation, so that the next frame lacks what
 /// plugins add to them.
-pub(super) fn publish(
-   ui_targets: &Targets,
-   ui_text_scopes: &Targets,
-) {
+pub(super) fn publish(ui_targets: &Targets, ui_text_scopes: &Targets) {
    let mut published = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner);
    if published
       .as_ref()

@@ -633,6 +633,28 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
    assert_eq!(same_channel.title, "Discord 2.0.102043 Available");
    assert!(same_channel.body.contains("supports Discord 2.0.102043"));
 
+   // The question of macOS needs room, the card holds two lines.
+   let with_note = |banner: &UpdateBannerState| {
+      let mut draft = prompt::build_prompt_draft(banner, UpdateChannel::Beta, true).unwrap();
+      prompt::add_password_note(&mut draft, banner, "macOS will ask.");
+      draft.body
+   };
+   assert_eq!(
+      with_note(&up_ready),
+      "Update both in place and restart? macOS will ask."
+   );
+   assert_eq!(
+      with_note(&sup_after_wait),
+      "Update Discord in place and restart? macOS will ask."
+   );
+   sup_after_wait.phoenix.installed_channel = Some("development".to_owned());
+   assert_eq!(
+      with_note(&sup_after_wait),
+      "Development stops working soon. Your account stays. macOS will ask."
+   );
+   // An update of Phencord alone needs no new signature of Discord.
+   assert!(!with_note(&deg_ready).contains("macOS"));
+
    wait_only.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
       current_phencord_version:  "0.3.0",
       current_commit:            "1111111",

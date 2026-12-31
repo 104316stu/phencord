@@ -1,4 +1,4 @@
-//! Built-in 150-plugin catalog loader and `docs/PLUGINS.md` promise parser.
+//! Built-in 151-plugin catalog loader and `docs/PLUGINS.md` promise parser.
 
 #![forbid(unsafe_code)]
 
@@ -66,8 +66,8 @@ impl PromisedRow {
    }
 }
 
-/// Static metadata for one of the 150 built-in plugins (native `FakeNitro` +
-/// 149 WASM plugins).
+/// Static metadata for one of the 151 built-in plugins (native `FakeNitro` +
+/// 150 WASM plugins).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BuiltInPlugin {
    pub(crate) id:        String,
@@ -259,7 +259,7 @@ pub(crate) fn parse_plugins_md(text: &str) -> Result<BTreeMap<String, PromisedRo
    Ok(out)
 }
 
-/// Loads all 150 built-in plugins (`FakeNitro` + `plugins/wasm/*`) paired with
+/// Loads all 151 built-in plugins (`FakeNitro` + `plugins/wasm/*`) paired with
 /// their promises from `docs/PLUGINS.md`.
 pub(crate) fn load_catalog_from(root: &Path) -> Result<Vec<BuiltInPlugin>, String> {
    let docs_path = root.join("docs/PLUGINS.md");

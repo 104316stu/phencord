@@ -11,6 +11,26 @@
   --phencord-bg-snow: 1;
 }
 
+/* Behind text the window hides more of the sweater, on the left where lines
+   begin more than on the right. A shade has the color of the part of the
+   window it lies on, so without a wallpaper nobody sees it. */
+#sidebar-nav::before {
+  content: url("backgrounds/new-year/shade-side.webp");
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+#chat-messages::before,
+#member-list::before,
+#friends-main::before,
+#friends-active-now::before {
+  content: url("backgrounds/new-year/shade.webp");
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
 /* What hangs and lies on Discord itself. The pictures are twice as large as
    they are shown. The edge that the snow lies on goes 16, 18 and 10 points
    under their upper side. */
@@ -147,7 +167,7 @@
 
   --text-1: #0c232b;
   --text-2: #243f48;
-  --text-3: #465e67;
+  --text-3: #3f565f;
   --text-4: #8fa4ab;
   --interactive-normal: #3b545d;
   --interactive-hover: #0c232b;
@@ -166,6 +186,15 @@
     border-radius: 8px;
   }
 
+  #sidebar-nav::before {
+    content: url("backgrounds/new-year/shade-side-light.webp");
+  }
+  #chat-messages::before,
+  #member-list::before,
+  #friends-main::before,
+  #friends-active-now::before {
+    content: url("backgrounds/new-year/shade-light.webp");
+  }
   #workspace::after {
     content: url("backgrounds/new-year/garland-light.webp");
   }

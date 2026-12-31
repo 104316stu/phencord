@@ -36,6 +36,11 @@ pub(crate) mod rest_intercept;
 #[forbid(unsafe_code)] pub(crate) mod rpc_ipc;
 pub(crate) mod self_update;
 mod settings;
+#[cfg_attr(
+   not(any(target_os = "macos", target_os = "windows")),
+   forbid(unsafe_code)
+)]
+pub(crate) mod sidebar_collapse;
 #[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 pub(crate) mod spotify;
 #[forbid(unsafe_code)] pub(crate) mod spotify_session;
@@ -78,5 +83,7 @@ pub(crate) use watcher::{
 
 /// Boots the Phencord host runtime inside the current Discord Phoenix process.
 pub fn boot() {
+   #[cfg(target_os = "macos")]
+   self_update::take_over_sign_in_if_asked();
    bootstrap::bootstrap_entry();
 }
