@@ -63,6 +63,7 @@ AREAS = (
         (
             "crates/phencord-installer/",
             "crates/phencord-launcher/",
+            "crates/phencord-setup/",
             "crates/phencord-processes/",
             "crates/phencord-updater/",
             "scripts/create-dmg.sh",
