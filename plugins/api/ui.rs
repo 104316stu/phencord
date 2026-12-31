@@ -296,6 +296,88 @@ impl Ui {
       }
    }
 
+   /// The same with every length `zoom` times as long. Plugins give lengths
+   /// for a Discord at 100%, and Discord's own elements grow with its zoom. A
+   /// text without a size has that of the text around it, which has grown.
+   pub fn scaled(self, zoom: f32) -> Self {
+      match self {
+         Self::Text {
+            text,
+            color,
+            size,
+            weight,
+         } => {
+            Self::Text {
+               text,
+               color,
+               size: size.map(|px| px * zoom),
+               weight,
+            }
+         },
+         Self::Icon { icon, size, color } => {
+            Self::Icon {
+               icon,
+               size: size * zoom,
+               color,
+            }
+         },
+         Self::Tooltip { ui, text } => {
+            Self::Tooltip {
+               ui: Box::new(ui.scaled(zoom)),
+               text,
+            }
+         },
+         Self::Picture { url, size, round } => {
+            Self::Picture {
+               url,
+               size: size * zoom,
+               round,
+            }
+         },
+         Self::IconButton {
+            icon,
+            fallback,
+            tooltip,
+            size,
+            color,
+            action,
+         } => {
+            Self::IconButton {
+               icon,
+               fallback,
+               tooltip,
+               size: size * zoom,
+               color,
+               action,
+            }
+         },
+         // Discord draws its text button itself.
+         Self::Button { .. } => self,
+         Self::Row {
+            gap,
+            padding,
+            children,
+         } => {
+            Self::Row {
+               gap:      gap * zoom,
+               padding:  padding * zoom,
+               children: children.into_iter().map(|c| c.scaled(zoom)).collect(),
+            }
+         },
+         Self::Column {
+            gap,
+            padding,
+            children,
+         } => {
+            Self::Column {
+               gap:      gap * zoom,
+               padding:  padding * zoom,
+               children: children.into_iter().map(|c| c.scaled(zoom)).collect(),
+            }
+         },
+      }
+   }
+
    pub fn row(gap: f32, children: Vec<Ui>) -> Self {
       Self::Row {
          gap,
@@ -310,5 +392,47 @@ impl Ui {
          padding: 0.0,
          children,
       }
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn scaled_changes_every_length_and_nothing_else() {
+      let button = Ui::icon_button("Language", "Translate", UiAction::new(1, 0));
+      let ui = Ui::row(4.0, vec![
+         Ui::text("a"),
+         Ui::text("b").size(12.0),
+         Ui::icon("Clock", 20.0),
+         Ui::column(2.0, vec![button.clone()]).padding(2.0),
+         Ui::button("Go", UiAction::new(2, 0)),
+      ])
+      .padding(8.0);
+      let Ui::Row {
+         gap,
+         padding,
+         children,
+      } = ui.clone().scaled(1.5)
+      else {
+         panic!("no row any more");
+      };
+      assert_eq!((gap, padding), (6.0, 12.0));
+      assert_eq!(children[0], Ui::text("a"));
+      assert_eq!(children[1], Ui::text("b").size(18.0));
+      assert_eq!(children[2], Ui::icon("Clock", 30.0));
+      let Ui::Column {
+         gap,
+         padding,
+         children: inner,
+      } = &children[3]
+      else {
+         panic!("no column any more");
+      };
+      assert_eq!((*gap, *padding), (3.0, 3.0));
+      assert!(matches!(inner[0], Ui::IconButton { size, .. } if size == 42.0));
+      assert_eq!(children[4], Ui::button("Go", UiAction::new(2, 0)));
+      assert_eq!(ui.clone().scaled(1.0), ui);
    }
 }

@@ -82,6 +82,22 @@ pub struct AncestorInfo<'a> {
 /// Between a word of a message and what a plugin puts beside it.
 const WORD_GAP_PX: f32 = 4.0;
 
+/// `ui` as large as Discord's zoom shows its own elements now.
+fn for_zoom(ui: &Ui) -> std::borrow::Cow<'_, Ui> {
+   let zoom = crate::theme_paint::Screen::now().map_or(1.0, |screen| screen.zoom());
+   zoomed(ui, zoom)
+}
+
+/// `ui` with its lengths `zoom` times as long. Untouched at 100% and for a zoom
+/// that cannot be.
+fn zoomed(ui: &Ui, zoom: f32) -> std::borrow::Cow<'_, Ui> {
+   let is_usual = (zoom - 1.0).abs() < 0.005;
+   if is_usual || !(0.5..=3.0).contains(&zoom) {
+      return std::borrow::Cow::Borrowed(ui);
+   }
+   std::borrow::Cow::Owned(ui.clone().scaled(zoom))
+}
+
 /// Whether an element with these names is picked by `target` (`ParentOf` never
 /// matches here).
 pub(super) fn matches(
@@ -428,7 +444,7 @@ impl<'a> UiNode<'a> {
       if let Some(ok) = super::node_fixture::try_test_insert(self.div, index, ui) {
          return ok;
       }
-      let Some(elem) = crate::gpui::build_ui(ui, self.plugin) else {
+      let Some(elem) = crate::gpui::build_ui(&for_zoom(ui), self.plugin) else {
          return false;
       };
       // SAFETY: `div` is live and not laid out yet; `elem` was built for this
@@ -461,7 +477,7 @@ impl<'a> UiNode<'a> {
       ui: &Ui,
       extra: crate::gpui::ChatButtonExtra,
    ) -> bool {
-      let Some(elem) = crate::gpui::build_chat_button(ui, self.plugin, extra) else {
+      let Some(elem) = crate::gpui::build_chat_button(&for_zoom(ui), self.plugin, extra) else {
          return self.insert(index, ui);
       };
       // SAFETY: `div` is live and not laid out yet; `elem` was built for this
@@ -574,5 +590,25 @@ impl<'a> UiNode<'a> {
    pub fn on_mouse_up(&mut self, action: UiMouseAction) -> bool {
       // SAFETY: `inter` belongs to `div`, which has not been laid out yet.
       unsafe { listen::push_mouse(self.inter, self.syms, self.plugin, action, true) }
+   }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+   use std::borrow::Cow;
+
+   use super::*;
+
+   #[test]
+   fn what_plugins_insert_grows_with_the_zoom_of_discord() {
+      let line = Ui::column(0.0, vec![Ui::text("Online 8h ago").size(12.0)]);
+      assert!(matches!(zoomed(&line, 1.0), Cow::Borrowed(_)));
+      assert!(matches!(zoomed(&line, f32::NAN), Cow::Borrowed(_)));
+      assert!(matches!(zoomed(&line, 40.0), Cow::Borrowed(_)));
+      let larger = zoomed(&line, 1.25).into_owned();
+      assert_eq!(
+         larger,
+         Ui::column(0.0, vec![Ui::text("Online 8h ago").size(15.0)])
+      );
    }
 }
